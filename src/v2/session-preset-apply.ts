@@ -84,7 +84,7 @@ export function parsePresetCommandInput(
   return { kind: 'apply', presetName: names[0], forceOrchestrator };
 }
 
-export interface AvailablePresets {
+interface AvailablePresets {
   names: string[];
   /** The configured default, not the session binding. */
   active: string | undefined;
