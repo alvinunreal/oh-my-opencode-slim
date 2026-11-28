@@ -25,11 +25,12 @@ The config system follows a layered architecture:
 | Abstraction | Purpose | Location |
 |-------------|---------|----------|
 | `PluginConfig` | Root configuration object with agents, presets, and feature flags | schema.ts |
-| `FeatureGates` | Frozen host-aware optional-subsystem projection: V1 defaults to managed, V2 to native; explicit V2 managed is rejected before construction | feature-gates.ts |
+| `FeatureGates` | Frozen optional-subsystem projection; defaults to native and rejects a direct managed-mode seed | feature-gates.ts |
 | `AgentOverrideConfig` | Per-agent configuration (model, temperature, skills, MCPs) | schema.ts |
 | `CouncilConfig` | Multi-LLM council configuration with councillor presets and a default preset | council-schema.ts |
 | `MultiplexerConfig` | Unified pane management configuration (tmux/zellij) | schema.ts |
 | `AgentMcpPolicy` | Per-agent default MCP lists and wildcard/exclusion parsing | agent-mcps.ts |
+| `ListFilter` | Shared `"*"` / `"!name"` list splitter and predicate (agent skills/MCPs, multiplexer pane filter) | list-filter.ts |
 | `ProviderModelIdSchema` | Zod schema enforcing `provider/model` ID format (provider segment excludes slashes/whitespace) | model-id-schema.ts |
 | Preset resolver | Preset normalization, layered merge (`mergePresetMaps`), and depth-first named-preset resolution (`resolvePresets` atomic, `PresetResolutionError` on unresolvable refs) | presets.ts |
 | `discoverProjectLocalSkillNames` | Current and ancestor `.opencode/skills` discovery from `SKILL.md` frontmatter names, symlink-confined to each location | project-skills.ts |
@@ -148,7 +149,7 @@ This allows consumers to import directly from `src/config` rather than individua
 - `getAgentOverride(config, name)`: Get agent-specific override with alias support
 - `getCustomAgentNames(config)`: List custom agents declared in config.agents
 - `loadAgentPrompt(agentName, preset?)`: Load custom prompt files for agents, searching current and ancestor locations before global directories
-- `stripOrchestratorModel` / `applyOrchestratorModelConfig` (strip-orchestrator-model.ts): Strip the orchestrator's single model/variant when a fallback chain is configured
+- `stripOrchestratorModel` / `applyOrchestratorModelConfig` (strip-orchestrator-model.ts): Omit `orchestrator.model` and `orchestrator.variant` from agent registration when `stripOrchestratorModel` is `true` and the selected resolved preset does not define `orchestrator.model`
 
 ### Runtime State
 
@@ -168,21 +169,26 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ### PluginConfig (Root Schema)
 - `preset`: Active preset name
-- `setDefaultAgent`: Whether to set default agent model
-- `autoUpdate`: Master switch for OMOS plugin update checks, notices, and automatic installs; `disabled_hooks: ["auto-update-checker"]` is the per-hook form of the same off switch
+- `setDefaultAgent`: Whether to select the orchestrator as the default agent
+- `sessionPresetRouting`: Session binding and inference routing, independently
+  selectable from Slim task controls; absent follows `backgroundJobs.mode`
+- `replaceBuiltinSubagents`: Controls replacement of undeclared host general/explore
+  agents (default true)
+- `autoUpdate`: Single master switch for OMOS plugin update checks, notices, and automatic installs; the `auto-update-checker` hook-list alias is removed
 - `presets`: Named preset groupings (map of presetName → AgentOverrideConfig)
 - `agents`: Per-agent overrides (map of agentName → AgentOverrideConfig)
 - `disabled_agents`: List of agents to disable
 - `disabled_mcps`: List of MCPs to disable
-- `disabled_tools`: List of tools to disable
+- `disabled_tools`: Tool-level cold gate, including enhanced `webfetch`; its former root `webfetch.enabled` switch is removed
 - `disabled_skills`: List of skills to disable
-- `disabled_hooks`: List of hooks to disable (`phase-reminder`, `foreground-fallback`, `chat-headers`, `cache-monitor`, `json-error-recovery`, `tool-loop-guard`, `search-path-guard`, `absolute-path-rescue`, `apply-patch`, `council-inject`)
+- `autoinvoke_skills`: Bundled skill `autoinvoke` control (`boolean`, `"*"` / `"!name"` list filter, or per-skill boolean map)
+- `disabled_hooks`: List of hooks to disable (`phase-reminder`, `foreground-fallback`, `chat-headers`, `cache-monitor`, `tool-loop-guard`, `search-path-guard`, `absolute-path-rescue`, `apply-patch`, `council-inject`)
 - `disabled_commands`: List of slash commands to disable (`interview`, `implement`, `deepwork`, `reflect`, `loop`, `preset`)
 - Enum-backed disabled keys use whole-family replacement semantics: explicit `[]` overrides a lower layer, a mixed list replaces it with the valid subset, and a list containing only unknown names is treated as unset so the lower layer applies.
 - `multiplexer`: Unified pane management config (type, layout, sizes, viewer surface)
 - `interview`: Interview feature configuration
 - `backgroundJobs`: Background job configuration
-- `backgroundJobs.concurrency`: Optional default, provider, and model caps for V1 managed background task admission. V2 rejects explicit concurrency, wall-clock, retention, and stop-confirmation settings before schema defaults; `sameProviderPolicy` applies only to V1 managed and warns as ignored on V2.
+- Removed managed settings include `backgroundJobs.concurrency`, `sameProviderPolicy`, `wallClockTimeoutMs`, and `stopConfirmationMs`. The v2 loader rejects positive concurrency and wall-clock limits; other removed keys are stripped with a warning before schema validation.
 - `fallback`: Failover/retry configuration
 - `council`: Council configuration with councillor presets and a default preset
 - `companion`: Companion animation configuration
@@ -200,16 +206,16 @@ This allows consumers to import directly from `src/config` rather than individua
 - `options`: Provider-specific model options
 - `displayName`: Custom display name for the agent
 - `color`: Agent display color as a six-digit hex value or OpenCode theme color
-- `subagents`: Built-in orchestrator only — delegation scope allowlist compiled into the `task` permission stance (`{"*": "deny", "<name>": "allow"}`); an explicit `permission.task` entry wins and skips the scoped `<Agents>` catalog. `'*'` is reserved
+- Delegation restrictions use native `subagent` rules; no separate Slim agent allowlist or scoped prompt catalog
 
 ### CouncilConfig
 - `presets`: Named council presets (map of councillor name → CouncillorConfig)
 - `default_preset`: Default preset name to use
 
 ### MultiplexerConfig
-- `type`: "auto", "tmux", "zellij", "herdr", "cmux", "kitty", "wezterm", "orca", or "none" (client-local admission)
+- `type`: "auto", "tmux", "zellij", "herdr", "rex", "cmux-tui", "kitty", "wezterm", "orca", or "none" (client-local admission)
 - `layout`: Pane layout (main-horizontal, main-vertical, tiled, even-horizontal, even-vertical)
-- `main_pane_size`: Percentage for main pane (20-80), tmux main-* layouts and the first WezTerm main-* split
+- `main_pane_size`: Percentage for main pane (20-80), tmux main-* layouts, first legacy Herdr/WezTerm main-* split, and each Rex main-* parent split (new pane gets `100 - main_pane_size`)
 - `zellij_pane_mode`: removed; stripped with a warning by the loader
 
 ## Environment Variable Support
@@ -219,7 +225,7 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ## Backward Compatibility
 
-- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, `webfetch.model`): stripped from each raw layer before validation with a `removed-key` warning; the schema itself still rejects them
+- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning; the schema itself still rejects them
 - `legacy-preset-defaults.ts` removes only the empty Explorer MCP override matching the historical Librarian/Explorer preset pair before alias merging. Loader, doctor, and the effective preset catalog share the rule; files, root overrides, and other fields remain unchanged.
 - Invalid `multiplexer` values disable pane management (`type: "none"`) with one diagnostic
 
@@ -238,5 +244,6 @@ Configuration loading is tested via:
 - `src/config/schema.test.ts`: Schema validation and type inference
 - `src/config/utils.test.ts`: Agent configuration utilities
 - `src/config/agent-mcps.test.ts`: MCP permission resolution
+- `src/config/list-filter.test.ts`: Shared `"*"` / `"!name"` list predicate
 - `src/config/council-schema.test.ts`: Council configuration validation
 - `src/config/runtime.test.ts`: RuntimeConfig seeding, derived getters, preset state, and host capture

@@ -60,7 +60,8 @@ export const DEFAULT_MODELS: Record<AgentName, string | undefined> = {
 };
 
 // Workflow reminders
-export const PHASE_REMINDER_TEXT = `!IMPORTANT! Scheduler workflow: pick the lightest workflow that fits. Direct work: execute and verify proportionately. Otherwise: plan lanes → dispatch background specialists → track task IDs → await hook-driven completion → reconcile terminal results → verify. !END!`;
+export const PHASE_REMINDER_TEXT =
+  'Use the lightest workflow: verify direct work; reconcile every writer before final checks.';
 
 export function formatSystemReminder(text: string): string {
   return `<system-reminder>\n${text}\n</system-reminder>`;
@@ -74,19 +75,12 @@ export const WRITABLE_FILE_OPERATIONS_RULES = `**File Operations Rules**:
 export const READONLY_FILE_OPERATIONS_RULES = `**File Operations Rules**:
 - READ-ONLY: inspect and report; do not modify files.`;
 
-export const NO_SHELL_READONLY_FILE_OPERATIONS_RULES = `**File Operations Rules**:
-- READ-ONLY: inspect and report; do not modify files.
-- Do not use bash or shell commands.`;
-
 // Toast duration (ms) used by all OMOS toasts
 export const TOAST_DURATION_MS = 10_000;
 
 /** Agents that are disabled by default. Users must explicitly enable them
  *  by removing from disabled_agents and configuring an appropriate model. */
 export const DEFAULT_DISABLED_AGENTS: string[] = ['observer'];
-
-/** Internal display cap for the per-session read-context path list. */
-export const DEFAULT_CONTEXT_FILE_CAP = 8;
 
 /**
  * Maximum session metadata entries retained per plugin instance.

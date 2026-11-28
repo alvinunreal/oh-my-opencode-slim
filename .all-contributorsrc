@@ -1361,6 +1361,51 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "surlymochan",
+      "name": "Nick",
+      "avatar_url": "https://avatars.githubusercontent.com/u/209239467?v=4",
+      "profile": "https://x.com/surlymochan",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "begenchgeldyev",
+      "name": "Begench",
+      "avatar_url": "https://avatars.githubusercontent.com/u/83501597?v=4",
+      "profile": "https://begenchgeldyev.com/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "Jack-mi",
+      "name": "下一块巧克力",
+      "avatar_url": "https://avatars.githubusercontent.com/u/38183377?v=4",
+      "profile": "https://github.com/Jack-mi",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "vitornp",
+      "name": "Vitor de Moraes",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1016814?v=4",
+      "profile": "https://github.com/vitornp",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "brixtonpham",
+      "name": "Brixton Pham",
+      "avatar_url": "https://avatars.githubusercontent.com/u/117471232?v=4",
+      "profile": "https://github.com/brixtonpham",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"

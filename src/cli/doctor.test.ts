@@ -125,6 +125,102 @@ describe('runDoctorCheck', () => {
     expect(runDoctorCheck(project, 'v1').ok).toBe(true);
   });
 
+  test('removed fallback keys name the invalid layer without hiding valid disables', () => {
+    const ancestor = path.join(tempDir, 'workspace');
+    const project = path.join(ancestor, 'repo');
+    const userFile = path.join(
+      tempDir,
+      'user-config',
+      'opencode',
+      'oh-my-opencode-slim.json',
+    );
+    const ancestorFile = path.join(
+      ancestor,
+      '.opencode',
+      'oh-my-opencode-slim.json',
+    );
+    const projectFile = path.join(
+      project,
+      '.opencode',
+      'oh-my-opencode-slim.json',
+    );
+    for (const file of [userFile, ancestorFile, projectFile]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+    }
+    fs.writeFileSync(
+      projectFile,
+      JSON.stringify({
+        backgroundJobs: { mode: 'off' },
+        disabled_hooks: ['foreground-fallback'],
+      }),
+    );
+    for (const invalidFile of [userFile, ancestorFile]) {
+      for (const [key, value] of [
+        ['continuationPolicy', 'retry-primary'],
+        ['initialRetryDelayMs', 0],
+      ] as const) {
+        fs.writeFileSync(
+          invalidFile,
+          JSON.stringify({
+            fallback: { [key]: value },
+            disabled_tools: ['webfetch'],
+          }),
+        );
+        const result = runDoctorCheck(project, 'v2');
+        expect(result.ok).toBe(false);
+        expect(
+          JSON.parse(formatJsonDoctorResult(result)).configs,
+        ).toContainEqual(
+          expect.objectContaining({
+            path: invalidFile,
+            ok: false,
+            error: {
+              kind: 'unsupported-host',
+              message: expect.stringContaining(`fallback.${key}`),
+            },
+          }),
+        );
+        const invalid = result.configs.find(
+          (config) => config.path === invalidFile,
+        );
+        expect(invalid?.error?.message).toContain('then run /reload');
+        expect(invalid?.config).toBeUndefined();
+        const valid = result.configs.find(
+          (config) => config.path === projectFile,
+        );
+        expect(valid?.ok).toBe(true);
+        expect(valid?.config).toMatchObject({
+          backgroundJobs: { mode: 'off' },
+          disabled_hooks: ['foreground-fallback'],
+        });
+        fs.writeFileSync(invalidFile, '{}');
+      }
+    }
+  });
+
+  test('reports the retired allowlist with its file and native replacement', () => {
+    const configDir = path.join(tempDir, 'project', '.opencode');
+    fs.mkdirSync(configDir, { recursive: true });
+    const file = path.join(configDir, 'oh-my-opencode-slim.json');
+    fs.writeFileSync(
+      file,
+      '{"agents":{"orchestrator":{"subagents":["fixer"]}}}',
+    );
+    const result = runDoctorCheck(path.dirname(configDir));
+    expect(result.ok).toBe(false);
+    expect(result.configs).toContainEqual(
+      expect.objectContaining({
+        path: file,
+        ok: false,
+        error: {
+          kind: 'unsupported-host',
+          message: expect.stringContaining('agents.orchestrator.subagents'),
+        },
+      }),
+    );
+    expect(formatJsonDoctorResult(result)).toContain('opencode.json[c]');
+  });
+
   test('checks all inherited layers and resolves presets across them', () => {
     const workspace = path.join(tempDir, 'workspace');
     const projectDir = path.join(workspace, 'repo');
@@ -176,6 +272,30 @@ describe('runDoctorCheck', () => {
     expect(runDoctorCheck(project).presetCheck?.error?.kind).toBe(
       'missing-preset',
     );
+  });
+
+  test('v2 reports an invalid explicit mode instead of silently enabling native controls', () => {
+    const bin = path.join(tempDir, 'bin');
+    const project = path.join(tempDir, 'project');
+    const configDir = path.join(project, '.opencode');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(bin, 'opencode'),
+      '#!/bin/sh\necho opencode v2.3.2\n',
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({ backgroundJobs: { mode: 'of' } }),
+    );
+    const result = runDoctorCheck(project);
+    expect(result.ok).toBe(false);
+    expect(
+      result.configs.find((config) => config.scope === 'project')?.error
+        ?.message,
+    ).toContain('Invalid backgroundJobs.mode');
   });
 
   test('interpolates environment values before validating presets', () => {
@@ -257,6 +377,47 @@ describe('runDoctorCheck', () => {
       expect(result.configs[1].warnings?.[0]).toContain(
         'should be an array; normalized',
       );
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('string retired disabled_hooks value reports the removal diagnostic', () => {
+    const projectDir = path.join(tempDir, 'project');
+    const configDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        disabled_hooks: 'auto-update-checker',
+        disabled_tools: ['webfetch'],
+        agents: { oracle: { model: 'test/model' } },
+      }),
+    );
+
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = runDoctorCheck(projectDir);
+
+      // The supported string shape reaches the removal strip, so the config
+      // stays valid and gets the canonical-switch diagnostic, not a typo.
+      expect(result.ok).toBe(true);
+      expect(result.configs[1].ok).toBe(true);
+      expect(result.configs[1].error).toBeUndefined();
+      expect(formatJsonDoctorResult(result)).toContain('use autoUpdate: false');
+      expect(result.configs[1].warnings).toHaveLength(1);
+      expect(result.configs[1].warnings?.[0]).toContain('was removed');
+      expect(result.configs[1].warnings?.[0]).toContain(
+        'use autoUpdate: false',
+      );
+      expect(result.configs[1].warnings?.[0]).not.toContain('Valid values');
+
+      const config = result.configs[1].config;
+      expect(Object.hasOwn(config ?? {}, 'disabled_hooks')).toBe(false);
+      expect(Object.hasOwn(config ?? {}, 'autoUpdate')).toBe(false);
+      expect(config?.disabled_tools).toEqual(['webfetch']);
+      expect(config?.agents?.oracle?.model).toBe('test/model');
       expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
@@ -440,6 +601,7 @@ describe('runDoctorCheck', () => {
       layout: 'tiled',
       main_pane_size: 40,
       equalize_panes: true,
+      agents: ['*'],
     });
   });
 

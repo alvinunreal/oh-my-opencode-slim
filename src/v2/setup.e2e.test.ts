@@ -43,7 +43,11 @@ import { MarketplaceStore } from '../marketplace/store';
 import { flushLoggerForTesting } from '../utils/logger';
 import { compilePermissionPolicy } from './permissions';
 import { createV2Setup } from './setup';
-import type { V2Context, V2PermissionRule } from './types';
+import type {
+  V2Context,
+  V2PermissionRule,
+  V2SessionPresetRpcHandlers,
+} from './types';
 
 type CapturedTool = {
   name: string;
@@ -53,6 +57,8 @@ type CapturedTool = {
 
 interface MockCalls {
   agentUpdates: Array<{ id: string }>;
+  /** Latest projected draft per agent id, for permission assertions. */
+  agentDrafts: Map<string, Record<string, unknown>>;
   agentRemoves: string[];
   agentDefault: string | undefined;
   agentTransformCount: number;
@@ -60,6 +66,8 @@ interface MockCalls {
   commandAdds: Array<{ name: string; definition: Record<string, unknown> }>;
   skillAdds: BundledSkillInfo[];
   mcpSets: Array<{ name: string; config: Record<string, unknown> }>;
+  /** Replay the registered MCP transform with the configured inventory. */
+  replayMcp: () => void;
   hooks: string[];
   toolBeforeCb:
     | ((event: Record<string, unknown> & { input: unknown }) => Promise<void>)
@@ -148,6 +156,9 @@ function createEventQueue() {
 function makeMockV2Context(
   projectDir: string,
   skillDraftHasAdd = true,
+  options: {
+    mcpInventory?: ReadonlyArray<readonly [string, Record<string, unknown>]>;
+  } = {},
 ): {
   ctx: V2Context;
   calls: MockCalls;
@@ -167,6 +178,7 @@ function makeMockV2Context(
   };
   const calls: MockCalls = {
     agentUpdates: [],
+    agentDrafts: new Map(),
     agentRemoves: [],
     agentDefault: undefined,
     agentTransformCount: 0,
@@ -174,6 +186,7 @@ function makeMockV2Context(
     commandAdds: [],
     skillAdds: [],
     mcpSets: [],
+    replayMcp: () => {},
     hooks: [],
     toolBeforeCb: undefined,
     toolAfterCb: undefined,
@@ -217,6 +230,7 @@ function makeMockV2Context(
     },
   };
   const events = createEventQueue();
+  const mcpInventory = options.mcpInventory ?? [];
   const reg = (label: string) => ({
     dispose: () => {
       calls.disposed.push(label);
@@ -342,15 +356,18 @@ function makeMockV2Context(
     },
     mcp: {
       transform: async (cb: (draft: unknown) => void) => {
-        cb({
-          list: () => [],
-          get: () => undefined,
+        const draft = () => ({
+          list: () => mcpInventory,
+          get: (name: string) =>
+            mcpInventory.find(([key]) => key === name)?.[1],
           set: (name: string, config: Record<string, unknown>) => {
             calls.mcpSets.push({ name, config });
           },
           update: () => {},
           remove: () => {},
         });
+        calls.replayMcp = () => cb(draft());
+        cb(draft());
         return reg('mcp.transform');
       },
       reload: async () => {},
@@ -374,10 +391,13 @@ function makeMockV2Context(
       },
       update: (id: string, fn: (agent: unknown) => void) => {
         calls.agentUpdates.push({ id });
-        fn({});
+        const draft: Record<string, unknown> = {};
+        fn(draft);
+        calls.agentDrafts.set(id, draft);
       },
       remove: (id: string) => {
         calls.agentRemoves.push(id);
+        calls.agentDrafts.delete(id);
       },
     });
   }
@@ -1068,6 +1088,25 @@ describe('createV2Setup e2e', () => {
         temperature: 0.35,
         native: true,
       });
+      // Resume a bound child with a model but no agent. The public tool
+      // bridge must preserve the override through admission and retry.
+      const agentlessChild = await launch('agentless-child', 'root', {});
+      expect(
+        stored.get(`session-preset/v1/${agentlessChild}`).explicitModel,
+      ).toBe(false);
+      await launch('agentless-resume', 'root', {
+        agent: undefined,
+        sessionID: agentlessChild,
+        model: 'manual/agentless#low',
+      });
+      expect(
+        stored.get(`session-preset/v1/${agentlessChild}`).explicitModel,
+      ).toBe(true);
+      expect(nativeInputs.at(-1)?.model).toBe('manual/agentless#low');
+      const beforeAgentlessRetry = switches.length;
+      await retry(agentlessChild, 'manual', 'agentless');
+      expect(switches).toHaveLength(beforeAgentlessRetry);
+
       const explicitChild = await launch('explicit-call', 'root', {
         model: 'manual/chosen#low',
       });
@@ -1357,6 +1396,9 @@ describe('createV2Setup e2e', () => {
       });
       afterNativePrompt = undefined;
       expect(nativeInputs.at(-1)?.model).toBe('manual/resumed#low');
+      expect(stored.get('session-preset/v1/ses_child-1').explicitModel).toBe(
+        true,
+      );
       expect(
         stored.get('session-preset/v1/ses_child-1').bundle.presetName,
       ).toBe('A');
@@ -1850,6 +1892,110 @@ describe('createV2Setup e2e', () => {
     }
   }, 20_000);
 
+  test('warns once for each unmatched explicit agent MCP in the Slim registry scope', async () => {
+    const configPath = path.join(
+      projectDir,
+      '.opencode',
+      'oh-my-opencode-slim.json',
+    );
+    const pluginConfig = {
+      companion: { enabled: false },
+      preset: 'disk-choice',
+      disabled_mcps: ['gh_grep'],
+      presets: {
+        'disk-choice': {
+          explorer: { mcps: ['disk-typo'] },
+        },
+        'runtime-choice': {
+          explorer: { mcps: ['context7', 'runtime-typo', 'runtime-typo'] },
+          designer: { mcps: ['designer-typo'] },
+          fixer: {
+            mcps: ['host-tool', 'host-off', 'host-off-flag', 'gh_grep'],
+          },
+          oracle: { mcps: ['*', '!missing-negated'] },
+        },
+      },
+    };
+    await Bun.write(configPath, JSON.stringify(pluginConfig));
+    RuntimeConfig.reset(projectDir);
+    RuntimeConfig.init(
+      projectDir,
+      pluginConfig as never,
+      'v2',
+    ).setRuntimePreset('runtime-choice');
+
+    const mcpInventory: Array<[string, Record<string, unknown>]> = [
+      ['host-tool', { type: 'local', command: ['host-tool'] }],
+      ['host-off', { type: 'local', command: ['host-off'], enabled: false }],
+      [
+        'host-off-flag',
+        { type: 'local', command: ['host-off-flag'], disabled: true },
+      ],
+    ];
+    const expectedWarnings = [
+      { agent: 'explorer', preset: 'runtime-choice', mcp: 'runtime-typo' },
+      { agent: 'designer', preset: 'runtime-choice', mcp: 'designer-typo' },
+    ];
+    const warningRecords = () =>
+      readPluginLog()
+        .split('\n')
+        .filter((line) => line.includes('MCP not found in Slim agent registry'))
+        .map(
+          (line) =>
+            JSON.parse(line.slice(line.indexOf('{'))) as {
+              agent: string;
+              preset: string | null;
+              mcp: string;
+            },
+        );
+
+    const { ctx, calls } = makeMockV2Context(projectDir, true, {
+      mcpInventory,
+    });
+    const cleanupFirst = await createV2Setup()(ctx);
+    let cleanupSecond: (() => Promise<void>) | undefined;
+    let firstDisposed = false;
+    try {
+      await flushLoggerForTesting();
+      expect(warningRecords()).toEqual(expectedWarnings);
+      // The removed built-in is never injected by Slim, and host-owned keys
+      // stay untouched.
+      expect(calls.mcpSets.map((m) => m.name)).toEqual(['context7']);
+
+      const permissionActions = (agent: string) =>
+        (
+          (calls.agentDrafts.get(agent)?.permissions ?? []) as Array<
+            Record<string, unknown>
+          >
+        ).map((rule) => rule.action);
+      expect(permissionActions('explorer')).toContain('context7_*');
+      expect(permissionActions('explorer')).not.toContain('runtime-typo_*');
+      expect(permissionActions('designer')).not.toContain('designer-typo_*');
+
+      await ctx.agent.reload?.();
+      calls.replayMcp();
+      calls.replayMcp();
+      await flushLoggerForTesting();
+      expect(warningRecords()).toEqual(expectedWarnings);
+      await cleanupFirst();
+      firstDisposed = true;
+
+      // A new registry setup is a new diagnostic scope. A live profile
+      // refresh reuses the existing registry and does not re-run this check.
+      const second = makeMockV2Context(projectDir, true, { mcpInventory });
+      cleanupSecond = await createV2Setup()(second.ctx);
+      await flushLoggerForTesting();
+      expect(warningRecords()).toEqual([
+        ...expectedWarnings,
+        ...expectedWarnings,
+      ]);
+    } finally {
+      if (!firstDisposed) await cleanupFirst();
+      await cleanupSecond?.();
+      RuntimeConfig.reset(projectDir);
+    }
+  }, 20_000);
+
   test('preset wrapper readiness arms on registry replay, not registration', async () => {
     // The v2 registry replays transforms on the next read after a change,
     // never at registration (the skills test below relies on the same
@@ -2111,6 +2257,26 @@ describe('createV2Setup e2e', () => {
     expect(calls.disposed).toContain('skill.transform');
   }, 20_000);
 
+  test('bundled skills forward configured autoinvoke_skills to ctx.skill.transform', async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        autoinvoke_skills: ['*', '!deepwork'],
+      }),
+    );
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      calls.rebuildSkills();
+      const deepwork = calls.skillAdds.find((skill) => skill.id === 'deepwork');
+      const reflect = calls.skillAdds.find((skill) => skill.id === 'reflect');
+      expect(deepwork?.autoinvoke).toBe(false);
+      expect(reflect?.autoinvoke).toBe(true);
+    } finally {
+      await cleanup();
+    }
+  }, 20_000);
+
   test('retries a throwing legacy skill cleanup on a later rebuild', async () => {
     const legacyDir = path.join(configDir, '.oh-my-opencode-slim');
     await mkdir(legacyDir, { recursive: true });
@@ -2174,10 +2340,11 @@ describe('createV2Setup e2e', () => {
     await cleanup();
   }, 20_000);
 
-  test('v2 context bridge preserves live model variant into Companion state', async () => {
+  test('v2 context bridge preserves Companion attribution and variant with sidebar disabled', async () => {
     await Bun.write(
       path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
       JSON.stringify({
+        sidebar: false,
         companion: {
           enabled: true,
           binaryPath: path.join(fixtureRoot, 'missing-companion-bin'),
@@ -2368,6 +2535,101 @@ describe('createV2Setup e2e', () => {
     expect(calls.commandAdds.map((c) => c.name)).toContain('deepwork');
 
     await cleanup();
+  }, 20_000);
+
+  test('preset read declares only a confirmed location mismatch', async () => {
+    const { ctx } = makeMockV2Context(projectDir);
+    const elsewhere = path.join(fixtureRoot, 'other-worktree');
+    // Genuine failures must still throw even when their message matches.
+    const failure = new Error('Session preset session/location mismatch');
+    ctx.session.get = async ({ sessionID }) => {
+      if (sessionID === 'host-failure') throw failure;
+      if (sessionID === 'unknown') return undefined;
+      if (sessionID === 'wrong-id')
+        return { id: 'another', directory: elsewhere };
+      if (sessionID === 'unknown-location') return { id: sessionID };
+      return {
+        id: sessionID,
+        location: {
+          directory: [
+            'wrong-location',
+            'moved-child',
+            'unverified-child',
+          ].includes(sessionID)
+            ? elsewhere
+            : projectDir,
+        },
+        parentID:
+          sessionID === 'moved-child'
+            ? 'parent'
+            : sessionID === 'unverified-child'
+              ? 'host-failure'
+              : undefined,
+      };
+    };
+    let handlers: V2SessionPresetRpcHandlers | undefined;
+    const get = jest.fn(async (key: string) => {
+      if (key.endsWith('/kv-failure')) throw failure;
+      return undefined;
+    });
+    const cleanup = await createV2Setup()({
+      ...ctx,
+      rpc: {
+        register: async (contract, registered) => {
+          expect(
+            contract.methods.read.errors.session_location_mismatch.parse(null),
+          ).toBeNull();
+          handlers = registered;
+          return { dispose() {} };
+        },
+      },
+      storage: {
+        get,
+        set: async () => {},
+        remove: async () => {},
+        scan: async () => ({ entries: [] }),
+      },
+    });
+    try {
+      if (!handlers) throw new Error('Preset RPC not registered');
+      const { read: readPreset } = handlers;
+      const signal = new AbortController().signal;
+      const error = jest.fn(
+        (type: 'session_location_mismatch', message: string, data: null) => ({
+          type,
+          message,
+          data,
+        }),
+      );
+      const read = (sessionID: string) =>
+        readPreset({ sessionID }, { signal, error });
+      expect(await read('wrong-location')).toEqual({
+        type: 'session_location_mismatch',
+        message: failure.message,
+        data: null,
+      });
+      expect(get).not.toHaveBeenCalledWith('session-preset/v1/wrong-location');
+      expect(await read('moved-child')).toMatchObject({ status: 'unbound' });
+      for (const id of [
+        'unknown',
+        'wrong-id',
+        'unknown-location',
+        'unverified-child',
+      ]) {
+        await expect(read(id)).rejects.toThrow(failure.message);
+      }
+      await expect(read('host-failure')).rejects.toBe(failure);
+      await expect(read('kv-failure')).rejects.toBe(failure);
+      await expect(
+        handlers.apply(
+          { sessionID: 'wrong-location', presetName: 'ignored' },
+          { signal },
+        ),
+      ).rejects.toThrow(failure.message);
+      expect(error).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanup();
+    }
   }, 20_000);
 
   test('reduced ctx (no agent.transform) skips gracefully', async () => {
@@ -3993,6 +4255,9 @@ describe('createV2Setup e2e', () => {
         presets: {
           'marketplace-test': {
             marketplace: { agents: ['team/v2-marketplace'] },
+            'v2-marketplace-agent': {
+              mcps: ['package-mcp', 'explicit-typo'],
+            },
           },
         },
       }),
@@ -4070,6 +4335,25 @@ describe('createV2Setup e2e', () => {
     const cleanup = await createV2Setup()(ctx);
     try {
       await calls.activatePlugins();
+      await flushLoggerForTesting();
+      const warnings = readPluginLog()
+        .split('\n')
+        .filter((line) => line.includes('MCP not found in Slim agent registry'))
+        .map(
+          (line) =>
+            JSON.parse(line.slice(line.indexOf('{'))) as {
+              agent: string;
+              preset: string | null;
+              mcp: string;
+            },
+        );
+      expect(warnings).toEqual([
+        {
+          agent: 'v2-marketplace-agent',
+          preset: 'marketplace-test',
+          mcp: 'explicit-typo',
+        },
+      ]);
       expect(packageAgent).toBeDefined();
       expect(packageAgent?.model).toMatchObject({
         providerID: 'provider',
@@ -4103,6 +4387,12 @@ describe('createV2Setup e2e', () => {
         packageRules.some(
           (rule) =>
             rule.action === 'host-only-mcp_*' && rule.effect === 'allow',
+        ),
+      ).toBe(false);
+      expect(
+        packageRules.some(
+          (rule) =>
+            rule.action === 'explicit-typo_*' && rule.effect === 'allow',
         ),
       ).toBe(false);
 
@@ -4654,23 +4944,6 @@ describe('createV2Setup e2e', () => {
       await cleanup();
     }
     expect(calls.disposed).toContain('mcp.transform');
-  }, 20_000);
-
-  test('missing MCP transform degrades gracefully (v1 host embedded v2 core)', async () => {
-    const { ctx } = makeMockV2Context(projectDir);
-    const mcp = ctx.mcp as unknown as { transform?: unknown };
-    mcp.transform = undefined;
-
-    // Should succeed with degraded MCP snapshot instead of failing
-    const cleanup = await createV2Setup()(ctx);
-    await flushLoggerForTesting();
-    const logText = readPluginLog();
-    expect(logText).toContain(
-      '[v2] ctx.mcp.transform unavailable; skipping MCP snapshot (v1 host embedded v2 core)',
-    );
-    expect(logText).toContain('[v2] agents registered');
-
-    await cleanup();
   }, 20_000);
 
   test('backgroundJobs.mode off still applies configured agent options to requests', async () => {

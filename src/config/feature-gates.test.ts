@@ -1,10 +1,75 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  type FeatureGateConfig,
   resolveFeatureGates,
   UnsupportedHostConfigError,
   validateExplicitHostConfig,
 } from './feature-gates';
 import type { PluginConfig } from './schema';
+
+test('retired delegation settings refuse to load without a host version', () => {
+  const scope = { orchestrator: { subagents: [] } };
+  const cases = [
+    [{ routingBlock: true }, 'routingBlock'],
+    [{ routingBlock: false }, 'routingBlock'],
+    [{ agents: scope }, 'agents.orchestrator.subagents'],
+    [{ presets: { old: scope } }, 'presets.old.orchestrator.subagents'],
+    [
+      { presets: { old: { extends: 'base', agents: scope } } },
+      'presets.old.agents.orchestrator.subagents',
+    ],
+  ] as const;
+  for (const [config, key] of cases) {
+    const validate = () =>
+      validateExplicitHostConfig(config, undefined, '/config/slim.json');
+    expect(validate).toThrow(UnsupportedHostConfigError);
+    expect(validate).toThrow(`/config/slim.json: ${key} was removed`);
+    expect(validate).toThrow('then run /reload');
+  }
+});
+
+test('agent names and provider options are not retired keys', () => {
+  const config = {
+    agents: { subagents: { model: 'test/model' } },
+    presets: {
+      flat: {
+        agents: { model: 'test/model', options: { subagents: [] } },
+        orchestrator: { permission: { task: { '*': 'deny', fixer: 'allow' } } },
+      },
+      wrapped: { agents: { subagents: { model: 'test/model' } } },
+    },
+  };
+  expect(() => validateExplicitHostConfig(config, 'v2')).not.toThrow();
+});
+
+test('removed fallback keys refuse startup even without task controls', () => {
+  for (const fallback of [
+    { continuationPolicy: 'retry-primary' },
+    { initialRetryDelayMs: 0 },
+    { continuationPolicy: undefined, initialRetryDelayMs: 100 },
+  ]) {
+    for (const backgroundJobs of [undefined, { mode: 'off' }]) {
+      const validate = () =>
+        validateExplicitHostConfig(
+          { fallback, backgroundJobs, disabled_hooks: ['foreground-fallback'] },
+          'v2',
+          '/config/slim.json',
+        );
+      expect(validate).toThrow(UnsupportedHostConfigError);
+      expect(validate).toThrow('/config/slim.json');
+      expect(validate).toThrow('then run /reload');
+      for (const key of Object.keys(fallback)) {
+        expect(validate).toThrow(`fallback.${key}`);
+      }
+    }
+  }
+  expect(() =>
+    validateExplicitHostConfig(
+      { fallback: { enabled: false, maxRetries: 7, retryDelayMs: 125 } },
+      'v2',
+    ),
+  ).not.toThrow();
+});
 
 test('explicit positive managed limits are refused with their full paths', () => {
   const cases = [
@@ -65,33 +130,13 @@ test('reports every positive managed limit in one error', () => {
 });
 
 describe('resolveFeatureGates', () => {
-  test('defaults every optional subsystem on with managed background jobs on v1 / undefined host', () => {
-    for (const host of [undefined, 'v1']) {
-      const gates = resolveFeatureGates({}, host);
-
-      expect(gates).toEqual({
-        backgroundJobsMode: 'managed',
-        managedJobs: true,
-        presetRouting: true,
-        tui: true,
-        sidebar: true,
-        interview: true,
-        marketplace: true,
-        webfetch: true,
-        liveConfigRefresh: true,
-        updateChecker: true,
-      });
-      expect(Object.isFrozen(gates)).toBe(true);
-    }
-  });
-
-  test('defaults background jobs to native on v2 with managedJobs false', () => {
-    const gates = resolveFeatureGates({}, 'v2');
+  test('defaults background jobs to native on v2', () => {
+    const gates = resolveFeatureGates({});
 
     expect(gates).toEqual({
       backgroundJobsMode: 'native',
-      managedJobs: false,
       presetRouting: true,
+      replaceBuiltinSubagents: true,
       tui: true,
       sidebar: true,
       interview: true,
@@ -105,39 +150,51 @@ describe('resolveFeatureGates', () => {
 
   test('throws UnsupportedHostConfigError when mode is explicitly managed on v2', () => {
     expect(() =>
-      resolveFeatureGates({ backgroundJobs: { mode: 'managed' } }, 'v2'),
+      resolveFeatureGates({ backgroundJobs: { mode: 'managed' } }),
     ).toThrow(UnsupportedHostConfigError);
     expect(() =>
-      resolveFeatureGates({ backgroundJobs: { mode: 'managed' } }, 'v2'),
+      resolveFeatureGates({ backgroundJobs: { mode: 'managed' } }),
     ).toThrow(/Unsupported backgroundJobs\.mode "managed" on OpenCode v2/);
-
-    // v1 and undefined host still accept managed normally
-    expect(
-      resolveFeatureGates({ backgroundJobs: { mode: 'managed' } }, 'v1')
-        .managedJobs,
-    ).toBe(true);
-    expect(
-      resolveFeatureGates({ backgroundJobs: { mode: 'managed' } }).managedJobs,
-    ).toBe(true);
   });
 
-  test('accepts explicit native and off modes across v1 and v2', () => {
-    for (const host of [undefined, 'v1', 'v2']) {
-      const native = resolveFeatureGates(
-        { backgroundJobs: { mode: 'native' } },
-        host,
-      );
-      expect(native.backgroundJobsMode).toBe('native');
-      expect(native.managedJobs).toBe(false);
-      expect(native.presetRouting).toBe(true);
+  test('accepts explicit native and off modes on v2', () => {
+    const native = resolveFeatureGates({ backgroundJobs: { mode: 'native' } });
+    expect(native.backgroundJobsMode).toBe('native');
+    expect(native.presetRouting).toBe(true);
 
-      const off = resolveFeatureGates(
-        { backgroundJobs: { mode: 'off' } },
-        host,
+    const off = resolveFeatureGates({ backgroundJobs: { mode: 'off' } });
+    expect(off.backgroundJobsMode).toBe('off');
+    expect(off.presetRouting).toBe(false);
+  });
+
+  test('session preset routing is independent of native task controls', () => {
+    expect(
+      resolveFeatureGates({
+        backgroundJobs: { mode: 'off' },
+        sessionPresetRouting: true,
+      }),
+    ).toMatchObject({ backgroundJobsMode: 'off', presetRouting: true });
+    expect(
+      resolveFeatureGates({
+        backgroundJobs: { mode: 'native' },
+        sessionPresetRouting: false,
+      }),
+    ).toMatchObject({ backgroundJobsMode: 'native', presetRouting: false });
+    expect(
+      resolveFeatureGates({ replaceBuiltinSubagents: false })
+        .replaceBuiltinSubagents,
+    ).toBe(false);
+  });
+
+  test('rejects invalid explicit modes before sanitization or runtime seeding', () => {
+    for (const mode of ['of', null, false, 42, {}]) {
+      const config = { backgroundJobs: { mode } };
+      expect(() =>
+        validateExplicitHostConfig(config, 'v2', '/config/slim.json'),
+      ).toThrow('Invalid backgroundJobs.mode');
+      expect(() => resolveFeatureGates(config as FeatureGateConfig)).toThrow(
+        'Invalid backgroundJobs.mode',
       );
-      expect(off.backgroundJobsMode).toBe('off');
-      expect(off.managedJobs).toBe(false);
-      expect(off.presetRouting).toBe(false);
     }
   });
 
@@ -176,48 +233,46 @@ describe('resolveFeatureGates', () => {
     ).toBe(false);
   });
 
-  test('disables the update checker via autoUpdate or the disabled hook', () => {
+  test('disables the update checker only on autoUpdate: false', () => {
     expect(resolveFeatureGates({ autoUpdate: false }).updateChecker).toBe(
       false,
     );
-    expect(
-      resolveFeatureGates({ disabled_hooks: ['auto-update-checker'] })
-        .updateChecker,
-    ).toBe(false);
+    expect(resolveFeatureGates({ autoUpdate: true }).updateChecker).toBe(true);
+    // The retired disabled_hooks alias has no effect on the gate.
     expect(
       resolveFeatureGates({
-        autoUpdate: false,
+        autoUpdate: true,
         disabled_hooks: ['auto-update-checker'],
-      }).updateChecker,
-    ).toBe(false);
+      } as FeatureGateConfig).updateChecker,
+    ).toBe(true);
 
     // Unrelated hooks and an explicit autoUpdate: true keep checking on.
     expect(
       resolveFeatureGates({
         autoUpdate: true,
         disabled_hooks: ['cache-monitor'],
-      }).updateChecker,
+      } as FeatureGateConfig).updateChecker,
     ).toBe(true);
   });
 
   test('keeps webfetch enabled by default', () => {
     expect(resolveFeatureGates().webfetch).toBe(true);
-    expect(resolveFeatureGates({ webfetch: {} }).webfetch).toBe(true);
-    expect(resolveFeatureGates({ webfetch: { enabled: true } }).webfetch).toBe(
-      true,
-    );
+    expect(resolveFeatureGates({ disabled_tools: [] }).webfetch).toBe(true);
+    expect(
+      resolveFeatureGates({ disabled_tools: ['ast_grep_search'] }).webfetch,
+    ).toBe(true);
   });
 
-  test('disables webfetch on the config switch', () => {
-    expect(resolveFeatureGates({ webfetch: { enabled: false } }).webfetch).toBe(
-      false,
-    );
-  });
-
-  test('disables webfetch when disabled_tools lists it', () => {
+  test('disables webfetch only when disabled_tools lists it', () => {
     expect(resolveFeatureGates({ disabled_tools: ['webfetch'] }).webfetch).toBe(
       false,
     );
+    // The retired root webfetch block is not a gate input.
+    expect(
+      resolveFeatureGates({
+        webfetch: { enabled: false },
+      } as unknown as FeatureGateConfig).webfetch,
+    ).toBe(true);
   });
 
   test('keeps webfetch enabled for unrelated disabled tools', () => {
@@ -233,7 +288,7 @@ describe('resolveFeatureGates', () => {
       const gates = resolveFeatureGates({
         disabled_tools: value as unknown as readonly string[],
         disabled_hooks: value as unknown as readonly string[],
-      });
+      } as FeatureGateConfig);
       expect(gates.webfetch).toBe(true);
       expect(gates.updateChecker).toBe(true);
     }
@@ -245,18 +300,18 @@ describe('resolveFeatureGates', () => {
       sidebar: true,
       interview: { enabled: false },
       marketplace: { enabled: false },
-      webfetch: { enabled: false },
+      disabled_tools: ['webfetch'],
       liveConfigRefresh: false,
       autoUpdate: false,
       backgroundJobs: { mode: 'native' },
-      disabled_hooks: ['auto-update-checker'],
+      disabled_hooks: ['cache-monitor'],
     };
 
     const gates = resolveFeatureGates(config);
     expect(gates).toEqual({
       backgroundJobsMode: 'native',
-      managedJobs: false,
       presetRouting: true,
+      replaceBuiltinSubagents: true,
       tui: false,
       sidebar: false,
       interview: false,

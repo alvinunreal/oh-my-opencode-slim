@@ -145,24 +145,28 @@ describe('PluginConfigSchema ACP wrapper models', () => {
   });
 });
 
-describe('PluginConfigSchema fallback continuation policy', () => {
-  it('defaults to retrying the primary and accepts sticky fallback mode', () => {
-    expect(PluginConfigSchema.parse({ fallback: {} }).fallback).toMatchObject({
-      continuationPolicy: 'retry-primary',
+describe('PluginConfigSchema fallback settings', () => {
+  it('keeps only effective native fallback settings', () => {
+    expect(PluginConfigSchema.parse({ fallback: {} }).fallback).toEqual({
+      enabled: true,
+      maxRetries: 3,
+      retryDelayMs: 500,
     });
     expect(
       PluginConfigSchema.parse({
-        fallback: { continuationPolicy: 'stick-to-fallback' },
+        fallback: { enabled: false, maxRetries: 7, retryDelayMs: 125 },
       }).fallback,
-    ).toMatchObject({ continuationPolicy: 'stick-to-fallback' });
+    ).toEqual({ enabled: false, maxRetries: 7, retryDelayMs: 125 });
   });
 
-  it('rejects unknown continuation policies', () => {
-    expect(
-      PluginConfigSchema.safeParse({
-        fallback: { continuationPolicy: 'sometimes' },
-      }).success,
-    ).toBe(false);
+  it('rejects removed fallback keys instead of pretending they work', () => {
+    for (const fallback of [
+      { continuationPolicy: 'retry-primary' },
+      { initialRetryDelayMs: 0 },
+      { continuationPolicy: 'stick-to-fallback', initialRetryDelayMs: 100 },
+    ]) {
+      expect(PluginConfigSchema.safeParse({ fallback }).success).toBe(false);
+    }
   });
 
   it('accepts any positive finite v2 reprobe interval in hours', () => {
@@ -360,13 +364,11 @@ describe('PluginConfigSchema disabled_hooks and disabled_commands', () => {
       'deepwork-goal',
       'chat-headers',
       'cache-monitor',
-      'json-error-recovery',
       'tool-loop-guard',
       'search-path-guard',
       'absolute-path-rescue',
       'apply-patch',
       'council-inject',
-      'auto-update-checker',
     ]);
     expect(DISABLED_COMMANDS_VALUES).toEqual([
       'implement',
@@ -385,11 +387,11 @@ describe('PluginConfigSchema disabled_hooks and disabled_commands', () => {
     // editor completion.
     expect(
       PluginConfigSchema.safeParse({
-        disabled_hooks: ['auto-update-checker', 'phase-reminder'],
+        disabled_hooks: ['council-inject', 'phase-reminder'],
       }).success,
     ).toBe(true);
     expect(
-      PluginConfigSchema.safeParse({ disabled_hooks: ['update-checker'] })
+      PluginConfigSchema.safeParse({ disabled_hooks: ['auto-update-checker'] })
         .success,
     ).toBe(false);
     expect(
@@ -402,36 +404,39 @@ describe('PluginConfigSchema disabled_hooks and disabled_commands', () => {
     ).toBe(false);
   });
 
-  it('auto-update-checker gates update checking and installation together', () => {
-    const result = PluginConfigSchema.safeParse({
-      disabled_hooks: ['auto-update-checker'],
-    });
+  it('accepts autoUpdate as the only update switch', () => {
+    for (const autoUpdate of [false, true]) {
+      const result = PluginConfigSchema.safeParse({ autoUpdate });
 
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.disabled_hooks).toEqual(['auto-update-checker']);
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.autoUpdate).toBe(autoUpdate);
+      }
     }
   });
 });
 
 describe('PluginConfigSchema webfetch', () => {
-  it('defaults the enhanced webfetch tool to enabled', () => {
-    const result = PluginConfigSchema.safeParse({ webfetch: {} });
+  it('accepts the canonical disabled_tools switch on and off', () => {
+    for (const disabled_tools of [[], ['ast_grep_search'], ['webfetch']]) {
+      const result = PluginConfigSchema.safeParse({ disabled_tools });
 
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.webfetch?.enabled).toBe(true);
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.disabled_tools).toEqual(disabled_tools);
+        expect('webfetch' in result.data).toBe(false);
+      }
     }
   });
 
-  it('rejects the removed dedicated model key (strict schema)', () => {
-    const result = PluginConfigSchema.safeParse({
-      webfetch: {
-        model: 'openai/gpt-4o-mini',
-      },
-    });
-
-    expect(result.success).toBe(false);
+  it('rejects the removed webfetch config block in a direct parse', () => {
+    for (const webfetch of [
+      {},
+      { enabled: false },
+      { model: 'openai/gpt-4o-mini' },
+    ]) {
+      expect(PluginConfigSchema.safeParse({ webfetch }).success).toBe(false);
+    }
   });
 });
 
@@ -456,7 +461,36 @@ describe('MultiplexerConfigSchema', () => {
       layout: 'main-vertical',
       main_pane_size: 60,
       equalize_panes: true,
+      agents: ['*'],
     });
+  });
+
+  it('defaults agents to ["*"] and keeps the three documented shapes', () => {
+    expect(MultiplexerConfigSchema.parse({}).agents).toEqual(['*']);
+    expect(
+      MultiplexerConfigSchema.parse({ agents: ['*', '!explorer'] }).agents,
+    ).toEqual(['*', '!explorer']);
+    expect(
+      MultiplexerConfigSchema.parse({ agents: ['oracle', 'fixer'] }).agents,
+    ).toEqual(['oracle', 'fixer']);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('disables pane management for a non-array agents value', () => {
+    const result = PluginConfigSchema.safeParse({
+      multiplexer: { type: 'tmux', agents: 'explorer' },
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.multiplexer?.type).toBe('none');
+      // The invalid key is dropped, so the documented default applies.
+      expect(result.data.multiplexer?.agents).toEqual(['*']);
+    }
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const message = warnSpy.mock.calls[0]?.[0] as string;
+    expect(message).toContain('Invalid multiplexer config value');
+    expect(message).toContain('agents');
   });
 
   it('defaults equalize_panes to true and preserves an explicit false', () => {
@@ -510,6 +544,7 @@ describe('MultiplexerConfigSchema', () => {
       'tmux',
       'zellij',
       'herdr',
+      'rex',
       'kitty',
       'wezterm',
       'orca',
@@ -1096,6 +1131,11 @@ describe('PluginConfigSchema removed legacy keys', () => {
     expect(parsed.main_pane_size).toBe(40);
   });
 
+  it('accepts rex and lists it in the invalid multiplexer value message', () => {
+    expect(MultiplexerConfigSchema.parse({ type: 'rex' }).type).toBe('rex');
+    expect(MULTIPLEXER_INVALID_VALUE_MESSAGE).toContain('rex');
+  });
+
   it('lists orca in the invalid multiplexer value message', () => {
     expect(MULTIPLEXER_INVALID_VALUE_MESSAGE).toContain('orca');
     const result = MultiplexerConfigSchema.safeParse({ type: 'bogus' });
@@ -1106,20 +1146,44 @@ describe('PluginConfigSchema removed legacy keys', () => {
   });
 });
 
-describe('AgentOverrideConfigSchema.subagents', () => {
-  it('accepts a delegation-scope allowlist', () => {
-    const result = PluginConfigSchema.safeParse({
-      agents: {
-        orchestrator: { model: 'x/y', subagents: ['fixer', '@writer'] },
-      },
-    });
-    expect(result.success).toBe(true);
+describe('PluginConfigSchema autoinvoke_skills', () => {
+  it('accepts boolean, string array, and boolean map shapes', () => {
+    expect(
+      PluginConfigSchema.parse({ autoinvoke_skills: false }).autoinvoke_skills,
+    ).toBe(false);
+    expect(
+      PluginConfigSchema.parse({
+        autoinvoke_skills: ['*', '!deepwork'],
+      }).autoinvoke_skills,
+    ).toEqual(['*', '!deepwork']);
+    expect(
+      PluginConfigSchema.parse({
+        autoinvoke_skills: { deepwork: false, reflect: true },
+      }).autoinvoke_skills,
+    ).toEqual({ deepwork: false, reflect: true });
   });
 
-  it('rejects the reserved * wildcard as a specialist name', () => {
-    const result = PluginConfigSchema.safeParse({
-      agents: { orchestrator: { model: 'x/y', subagents: ['fixer', '*'] } },
-    });
-    expect(result.success).toBe(false);
+  it('rejects invalid autoinvoke_skills values', () => {
+    expect(
+      PluginConfigSchema.safeParse({ autoinvoke_skills: 'deepwork' }).success,
+    ).toBe(false);
+    expect(
+      PluginConfigSchema.safeParse({
+        autoinvoke_skills: { deepwork: 'no' },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('retired config keys', () => {
+  it('does not advertise routingBlock or agent subagents', () => {
+    const schema = z.toJSONSchema(PluginConfigSchema, { io: 'input' });
+    expect(schema.properties).not.toHaveProperty('routingBlock');
+    expect(PluginConfigSchema.parse({ routingBlock: false })).toEqual({});
+    expect(
+      PluginConfigSchema.safeParse({
+        agents: { orchestrator: { model: 'x/y', subagents: ['fixer'] } },
+      }).success,
+    ).toBe(false);
   });
 });

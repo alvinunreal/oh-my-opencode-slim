@@ -111,6 +111,25 @@ export interface V2SessionContextEvent {
   tools: Record<string, unknown>;
 }
 /**
+ * v2 `session.generate` hook payload (official `SessionGenerate`): an
+ * auxiliary `session.generate` request with the SAME shape as the context
+ * event — readonly `sessionID`/`agent`/`model` and mutable `system`,
+ * `messages`, `options`, `tools` — plus no `result` (unlike compaction and
+ * title, the generate hook cannot supply the answer). Upstream builds the
+ * request system from the same base transcript as the primary loop, so the
+ * plugin shapes it with the identical system/profile steps to keep the
+ * prompt prefix cacheable.
+ */
+export interface V2SessionGenerateEvent {
+  readonly sessionID: string;
+  readonly agent: string;
+  readonly model: Record<string, unknown>;
+  options?: V2SessionContextEvent['options'];
+  system: V2SessionContextEvent['system'];
+  messages: V2SessionContextEvent['messages'];
+  tools: Record<string, unknown>;
+}
+/**
  * v2 `session.prompt` hook payload: fires ONCE per admitted input (endpoint
  * prompts AND subagent-tool child prompts; synthetic/shell/compaction
  * inputs skip it). `messageID` is the eventual inbox User id — the v1
@@ -196,7 +215,7 @@ export interface V2PermissionRule {
   readonly effect: 'allow' | 'deny' | 'ask';
 }
 /** Pending native permission request fields consumed by the thin controls. */
-export interface V2PermissionRequest {
+interface V2PermissionRequest {
   readonly id: string;
   readonly sessionID: string;
   readonly action: string;
@@ -213,14 +232,32 @@ interface V2McpDraft {
   update(name: string, update: (c: Record<string, unknown>) => void): void;
   remove(name: string): void;
 }
-/** Only this plugin's error-free, event-free Zod contract is registered.
- * Infer handler inputs from its schemas without exposing dev-only host types.
- * The host also supplies an error factory; these handlers only use signal. */
+type PresetRpcMethods = typeof sessionPresetRpc.methods;
+type PresetReadErrors = PresetRpcMethods['read']['errors'];
+type PresetReadError = {
+  readonly type: keyof PresetReadErrors;
+  readonly message: string;
+  readonly data: z.input<PresetReadErrors[keyof PresetReadErrors]>;
+};
+
+/** The read handler returns the host's opaque error value unchanged, without
+ * exposing the dev-only package's branded type in this mirror. */
 export type V2SessionPresetRpcHandlers = {
-  readonly [Name in keyof typeof sessionPresetRpc.methods]: (
-    input: z.output<(typeof sessionPresetRpc.methods)[Name]['input']>,
+  readonly read: <E extends PresetReadError>(
+    input: z.output<PresetRpcMethods['read']['input']>,
+    context: {
+      readonly signal: AbortSignal;
+      readonly error: (
+        type: PresetReadError['type'],
+        message: string,
+        data: PresetReadError['data'],
+      ) => E;
+    },
+  ) => Promise<z.input<PresetRpcMethods['read']['output']> | E>;
+  readonly apply: (
+    input: z.output<PresetRpcMethods['apply']['input']>,
     context: { readonly signal: AbortSignal },
-  ) => Promise<z.input<(typeof sessionPresetRpc.methods)[Name]['output']>>;
+  ) => Promise<z.input<PresetRpcMethods['apply']['output']>>;
 };
 
 /** Native v2 event subscribe options (host `shared-events.SubscribeOptions`
@@ -306,6 +343,12 @@ export interface V2Context {
     hook(
       name: 'compaction',
       cb: (event: V2SessionCompactionEvent) => Promise<void>,
+    ): Promise<V2Registration>;
+    /** v2 session.generate hook — auxiliary `session.generate` request with
+     * the context payload (see V2SessionGenerateEvent). */
+    hook(
+      name: 'generate',
+      cb: (event: V2SessionGenerateEvent) => Promise<void>,
     ): Promise<V2Registration>;
     /** v2 session.get — SessionInfo by id (runtime-probed). */
     get?(input: { sessionID: string }): Promise<unknown>;

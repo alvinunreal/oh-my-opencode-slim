@@ -116,7 +116,7 @@ function currentSessionID(ctx: V2PresetTuiContext): string | undefined {
  * action, and no restart. Neither path writes the global default. Never
  * throws — failures are surfaced as a toast and logged.
  *
- * When session-scoped preset routing is off (`backgroundJobs.mode: off`),
+ * When session-scoped preset routing is disabled,
  * `/preset <name>` is refused with a clear message; bare `/preset` still
  * opens the manager for global preset editing.
  */
@@ -137,8 +137,7 @@ export async function runPresetFlow(
     if (requested) {
       if (!presetRoutingEnabled) {
         toast(
-          `Session preset binding is unavailable: backgroundJobs.mode is "off". ` +
-            `Use bare /preset to open the manager and edit global presets.`,
+          'Session preset routing is disabled. Use bare /preset to edit global presets.',
         );
         return;
       }
@@ -447,9 +446,8 @@ export async function runSetup(
     // but has no UI channel on V2 — `client.tui.showToast` is a no-op in the
     // shim — so the TUI owns the message. Scheduled off the startup path and
     // silent on every failure; see ./update-notice.
-    // The shared update-checker gate is off for `autoUpdate: false` or
-    // `disabled_hooks: ["auto-update-checker"]`: no timer, no notice, no
-    // network.
+    // The shared update-checker gate is off for `autoUpdate: false`: no
+    // timer, no notice, no network.
     if (
       process.env[PANE_VIEWER_ENV] !== '1' &&
       gatesRead.gates.updateCheckerEnabled

@@ -9,13 +9,13 @@ import { createAgents } from './index';
 import { buildResolvedAgentRegistry } from './registry';
 
 // Re-pin recipe:
-// Run this suite on the base commit (8d202cbd) and print serialize(run()) per scenario.
+// Run this suite on the base commit (908f9a1f) with v2 options and print serialize(run()) per scenario.
 // Re-pin only for intentional byte changes.
 const DIR = 'runtime-key-order-registry';
 
 function runtimeFor(config: Parameters<typeof RuntimeConfig.init>[1]) {
   RuntimeConfig.reset(DIR);
-  return RuntimeConfig.init(DIR, config);
+  return RuntimeConfig.init(DIR, config, 'v2');
 }
 
 function build(
@@ -23,13 +23,14 @@ function build(
   hostSnapshot: Record<string, unknown>,
   options: Record<string, unknown> = {},
 ) {
-  const definitions = createAgents(
-    runtime,
-    options as Parameters<typeof createAgents>[1],
-  );
+  const definitions = createAgents(runtime, {
+    hostFlavor: 'v2',
+    ...options,
+  } as Parameters<typeof createAgents>[1]);
   return buildResolvedAgentRegistry(runtime, {
     hostSnapshot,
     definitions,
+    hostFlavor: 'v2',
     ...options,
   } as Parameters<typeof buildResolvedAgentRegistry>[1]);
 }
@@ -147,15 +148,15 @@ function serialize(registry: ReturnType<typeof build>) {
 const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
   default: {
     keys: ['orchestrator', 'explorer', 'oracle', 'designer', 'fixer'],
-    sha256: 'bf454a869c6fc841549b1b5ea012a8687352dfe4d7cb4fb2922e17e8d867edbc',
+    sha256: 'fef33c009ba2349899bb8d050a6ba813e2410e2ff2f96db7341676e85bef74d2',
   },
   'host override': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: '9fb563164d1e0e84fd818f9c1093d42d3b0b0e1bf8ececd325438a7dd8f80187',
+    sha256: '2b7bcf9a1cfc2b313c7a2881548be6ce594546aebe89939bcd94ea5193caa52e',
   },
   preset: {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: '0f3c360d5d87e84cb340bdd13b90879d8d367a073a59c904981bfd563c933756',
+    sha256: '2c3eb0eb20dc21d4f00aa56da009e5a4269bb475974f59d5b78f1639ccea5399',
   },
   'marketplace orchestrator': {
     keys: [
@@ -166,7 +167,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'orchestrator-agent',
     ],
-    sha256: '1939b4e36063e53f6d0f3898e7c3560510b2ed49c470292f8f2a2542eab96aee',
+    sha256: '353fd9b9b3bcf9253fd7466ee4e6417711d290f2c9460fcdcabfa4667cd4c538',
   },
   'marketplace builtin': {
     keys: [
@@ -178,7 +179,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'writer-agent',
     ],
-    sha256: '3ed76169ed36bd874f22de275f7b31dcddf562f5e50873998d761c30abe829d8',
+    sha256: '94c47a3cfdb8df7aac02a5847611472eddb9632a3efbbae34cf4691c3fb86b82',
   },
   'orchestrator display alias': {
     keys: [
@@ -190,7 +191,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'orchestrator-agent',
       'Lead',
     ],
-    sha256: 'b3c45089302797746322ae20334309290ba4cbedf3f0c2b8d4d14ecc3abae061',
+    sha256: 'e6bddaad7f54a0fb832b267fafc56aa651fb2fb8a321aacaf55e3c4b53d99ecf',
   },
   'session follow': {
     keys: [
@@ -201,7 +202,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'follows-session',
     ],
-    sha256: 'cecf3bb347ebf884da5a2c7b479fc5e0827cc9d2cc09761f90c42e143c4ead55',
+    sha256: '547a1bf7f5a53674ee7a268f3bcea0bbcbf784e0a129e6024a4ea5450eb92be8',
   },
   'aliased council': {
     keys: [
@@ -215,11 +216,11 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'councillor-alpha',
       'panel',
     ],
-    sha256: 'c3598f79e7ab3f1c053e496ec0499e9e1afae29dee235f461d5a5c355bc847ae',
+    sha256: '45f3c2123fe8d1c0cb27a1d0cc676dab8ea97cb51e0fdaacff49a4911e5cc90f',
   },
   'empty host model': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: 'f879d253122670f20c3e290fc0eef09397a1322a8c255437a85eabe28a7a4011',
+    sha256: '749befee6c3a3e4b8b358157393390facd881f3c9f76d39c02d3c8d47ee1bcc3',
   },
 };
 

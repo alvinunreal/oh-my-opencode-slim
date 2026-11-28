@@ -50,6 +50,90 @@ describe('loadPluginConfig', () => {
     expect(config).toEqual({});
   });
 
+  test('a nearer layer cannot silently discard an inherited delegation restriction', () => {
+    const ancestor = path.join(tempDir, 'ancestor');
+    const projectDir = path.join(ancestor, 'repo');
+    const file = writeProjectConfig(ancestor, {
+      presets: { old: { agents: { orchestrator: { subagents: ['fixer'] } } } },
+    });
+    writeProjectConfig(projectDir, {
+      backgroundJobs: { mode: 'off' },
+      preset: 'new',
+      presets: { new: {} },
+    });
+    const load = () =>
+      loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true });
+    expect(load).toThrow(UnsupportedHostConfigError);
+    expect(load).toThrow(`${file}: presets.old.agents.orchestrator.subagents`);
+    expect(load).toThrow('agents.<id>.permissions in opencode.json[c]');
+  });
+
+  describe('removed native fallback settings', () => {
+    const cases = [
+      ['continuationPolicy', 'retry-primary'],
+      ['initialRetryDelayMs', 0],
+    ] as const;
+
+    test('a closer off mode cannot hide a removed user-layer setting', () => {
+      const projectDir = path.join(tempDir, 'project');
+      const globalDir = path.join(userConfigDir, 'opencode');
+      fs.mkdirSync(globalDir, { recursive: true });
+      const userPath = path.join(globalDir, 'oh-my-opencode-slim.json');
+      writeProjectConfig(projectDir, {
+        backgroundJobs: { mode: 'off' },
+        disabled_hooks: ['foreground-fallback'],
+      });
+      for (const [key, value] of cases) {
+        fs.writeFileSync(
+          userPath,
+          JSON.stringify({
+            disabled_tools: ['webfetch'],
+            fallback: { [key]: value },
+          }),
+        );
+        const warnings: ConfigLoadWarning[] = [];
+        const load = () =>
+          loadPluginConfig(projectDir, {
+            hostFlavor: 'v2',
+            silent: true,
+            onWarning: (warning) => warnings.push(warning),
+          });
+        expect(load).toThrow(UnsupportedHostConfigError);
+        expect(load).toThrow(userPath);
+        expect(load).toThrow(`fallback.${key}`);
+        expect(warnings).toHaveLength(0);
+      }
+    });
+
+    test('inherited project settings fail before a nearer fallback override', () => {
+      const ancestor = path.join(tempDir, 'ancestor');
+      const projectDir = path.join(ancestor, 'repo');
+      writeProjectConfig(projectDir, {
+        backgroundJobs: { mode: 'off' },
+        fallback: { enabled: false, retryDelayMs: 125 },
+      });
+      for (const [key, value] of cases) {
+        const file = writeProjectConfig(ancestor, {
+          fallback: { [key]: value },
+          disabled_tools: ['webfetch'],
+        });
+        const load = () =>
+          loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true });
+        expect(load).toThrow(file);
+        expect(load).toThrow(`fallback.${key}`);
+        expect(load).toThrow('then run /reload');
+      }
+      writeProjectConfig(ancestor, { disabled_tools: ['webfetch'] });
+      expect(
+        loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true }),
+      ).toMatchObject({
+        disabled_tools: ['webfetch'],
+        backgroundJobs: { mode: 'off' },
+        fallback: { enabled: false, retryDelayMs: 125 },
+      });
+    });
+  });
+
   describe('host-aware background jobs retirement matrix', () => {
     test('migrates managed mode in every reader without discarding the layer', () => {
       const projectDir = path.join(tempDir, 'project');
@@ -171,12 +255,11 @@ describe('loadPluginConfig', () => {
         path.join(globalDir, 'oh-my-opencode-slim.json'),
         JSON.stringify({
           autoUpdate: false,
-          webfetch: { enabled: false },
+          disabled_tools: ['webfetch'],
           backgroundJobs: { childInputWake: false },
         }),
       );
       writeProjectConfig(projectDir, {
-        webfetch: {},
         backgroundJobs: { childInputWakeKinds: { question: true } },
       });
       for (const hostFlavor of ['v1', 'v2']) {
@@ -184,22 +267,24 @@ describe('loadPluginConfig', () => {
           hostFlavor,
           silent: true,
         });
-        expect(resolveFeatureGates(config, hostFlavor)).toMatchObject({
+        expect(resolveFeatureGates(config)).toMatchObject({
           updateChecker: false,
           webfetch: false,
         });
         expect(config.backgroundJobs).not.toHaveProperty('childInputWake');
       }
+      // A nearer empty disabled_tools list replaces the whole family and
+      // re-enables webfetch; a nearer autoUpdate: true re-enables updates.
       writeProjectConfig(projectDir, {
         autoUpdate: true,
-        webfetch: { enabled: true },
+        disabled_tools: [],
       });
       for (const hostFlavor of ['v1', 'v2']) {
         const config = loadPluginConfig(projectDir, {
           hostFlavor,
           silent: true,
         });
-        expect(resolveFeatureGates(config, hostFlavor)).toMatchObject({
+        expect(resolveFeatureGates(config)).toMatchObject({
           updateChecker: true,
           webfetch: true,
         });
@@ -555,7 +640,7 @@ describe('loadPluginConfig', () => {
     expect(config.agents?.oracle?.temperature).toBe(0.9);
   });
 
-  test('deep-merges webfetch settings across user and project configs', () => {
+  test('project disabled_tools replaces the user list wholesale', () => {
     const userConfigPath = path.join(userConfigDir, 'opencode');
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
@@ -564,21 +649,22 @@ describe('loadPluginConfig', () => {
     fs.writeFileSync(
       path.join(userConfigPath, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        webfetch: { enabled: false },
+        disabled_tools: ['webfetch'],
       }),
     );
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        webfetch: { enabled: true },
+        disabled_tools: ['ast_grep_search'],
       }),
     );
 
     const config = loadPluginConfig(projectDir, { silent: true });
 
-    expect(config.webfetch).toEqual({
-      enabled: true,
-    });
+    // Top-level arrays are replaced entirely: the project list does not
+    // carry `webfetch` over, so the enhanced webfetch turns back on.
+    expect(config.disabled_tools).toEqual(['ast_grep_search']);
+    expect(resolveFeatureGates(config).webfetch).toBe(true);
   });
 
   test('retains user interview settings when project partially overrides them', () => {
@@ -682,7 +768,7 @@ describe('loadPluginConfig', () => {
     expect(config.marketplace).toEqual({ enabled: false });
   });
 
-  test('does not let a defaulted project webfetch enabled override user false', () => {
+  test('nearer empty disabled_tools re-enables webfetch', () => {
     const userConfigPath = path.join(userConfigDir, 'opencode');
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
@@ -691,24 +777,48 @@ describe('loadPluginConfig', () => {
     fs.writeFileSync(
       path.join(userConfigPath, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        webfetch: { enabled: false },
+        disabled_tools: ['webfetch'],
       }),
     );
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        webfetch: {},
+        disabled_tools: [],
       }),
     );
 
     const config = loadPluginConfig(projectDir, { silent: true });
 
-    expect(config.webfetch).toEqual({
-      enabled: false,
-    });
+    expect(config.disabled_tools).toEqual([]);
+    expect(resolveFeatureGates(config).webfetch).toBe(true);
   });
 
-  test('a project-layer backgroundJobs bad key sanitizes away without overriding a valid user value (#1291)', () => {
+  test('nearer disabled_tools keeps webfetch cold when listed again', () => {
+    const userConfigPath = path.join(userConfigDir, 'opencode');
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(userConfigPath, { recursive: true });
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(userConfigPath, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        disabled_tools: [],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        disabled_tools: ['webfetch', 'ast_grep_search'],
+      }),
+    );
+
+    const config = loadPluginConfig(projectDir, { silent: true });
+
+    expect(config.disabled_tools).toEqual(['webfetch', 'ast_grep_search']);
+    expect(resolveFeatureGates(config).webfetch).toBe(false);
+  });
+
+  test('a v2 project-layer invalid mode is reported even above a valid user off mode', () => {
     const userConfigPath = path.join(userConfigDir, 'opencode');
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
@@ -727,9 +837,9 @@ describe('loadPluginConfig', () => {
       }),
     );
 
-    const config = loadPluginConfig(projectDir, { silent: true });
-
-    expect(config.backgroundJobs?.mode).toBe('off');
+    expect(() =>
+      loadPluginConfig(projectDir, { silent: true, hostFlavor: 'v2' }),
+    ).toThrow('Invalid backgroundJobs.mode');
   });
 
   test('a project backgroundJobs layer without mode keeps the user mode off', () => {
@@ -957,6 +1067,22 @@ describe('loadPluginConfig', () => {
       main_pane_size: 60,
       viewer: 'tui',
       equalize_panes: true,
+      agents: ['*'],
+    });
+  });
+
+  test('loads an explicit Rex multiplexer type', () => {
+    const projectDir = path.join(tempDir, 'project-rex');
+    writeProjectConfig(projectDir, {
+      multiplexer: { type: 'rex', layout: 'even-horizontal' },
+    });
+
+    expect(loadPluginConfig(projectDir, { silent: true }).multiplexer).toEqual({
+      type: 'rex',
+      layout: 'even-horizontal',
+      main_pane_size: 60,
+      equalize_panes: true,
+      agents: ['*'],
     });
   });
 
@@ -981,6 +1107,7 @@ describe('loadPluginConfig', () => {
         main_pane_size: 60,
         viewer: 'tui',
         equalize_panes: true,
+        agents: ['*'],
       });
     } finally {
       warnSpy.mockRestore();
@@ -1015,6 +1142,7 @@ describe('loadPluginConfig', () => {
       main_pane_size: 40,
       viewer: 'mini',
       equalize_panes: true,
+      agents: ['*'],
     });
   });
 });
@@ -1261,31 +1389,6 @@ describe('onWarning callback', () => {
     ]);
   });
 
-  test('routingBlock never derives a v2 default (no boardInjection-style flip)', () => {
-    const projectDir = path.join(tempDir, 'project');
-    // Unset on v2 stays unset: the native subagent roster carries agent
-    // identity only, and the block's Delegate/Don't routing criteria have
-    // no native equivalent — a derived false would be a silent routing
-    // downgrade dressed up as deduplication.
-    const v2Config = loadPluginConfig(projectDir, {
-      silent: true,
-      hostFlavor: 'v2',
-    });
-    expect(v2Config.routingBlock).toBeUndefined();
-
-    const projectConfigDir = path.join(projectDir, '.opencode');
-    fs.mkdirSync(projectConfigDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
-      JSON.stringify({ routingBlock: false }),
-    );
-    const explicitOff = loadPluginConfig(projectDir, {
-      silent: true,
-      hostFlavor: 'v2',
-    });
-    expect(explicitOff.routingBlock).toBe(false);
-  });
-
   test('deleted board tuning keys load with one removed warning each, unmigrated', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
@@ -1462,6 +1565,45 @@ describe('onWarning callback', () => {
     expect(warnings[0]?.message).toContain(
       'must be an array; ignoring invalid value',
     );
+  });
+
+  test('merges record autoinvoke_skills across layers and replaces with array/boolean overrides', () => {
+    const userConfigDir = path.join(tempDir, 'user-config');
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(userConfigDir, { recursive: true });
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    process.env.OPENCODE_CONFIG_DIR = userConfigDir;
+
+    fs.writeFileSync(
+      path.join(userConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        autoinvoke_skills: { deepwork: false, reflect: false },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        autoinvoke_skills: { reflect: true, codemap: false },
+      }),
+    );
+
+    expect(loadPluginConfig(projectDir).autoinvoke_skills).toEqual({
+      deepwork: false,
+      reflect: true,
+      codemap: false,
+    });
+
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        autoinvoke_skills: ['*', '!deepwork'],
+      }),
+    );
+    expect(loadPluginConfig(projectDir).autoinvoke_skills).toEqual([
+      '*',
+      '!deepwork',
+    ]);
   });
 
   test('normalizes string disabled_commands instead of rejecting the config', () => {
@@ -1666,7 +1808,6 @@ describe('onWarning callback', () => {
         disabled_hooks: [
           'chat-headers',
           'cache-monitor',
-          'json-error-recovery',
           'tool-loop-guard',
           'search-path-guard',
           'absolute-path-rescue',
@@ -1683,7 +1824,6 @@ describe('onWarning callback', () => {
     expect(config.disabled_hooks).toEqual([
       'chat-headers',
       'cache-monitor',
-      'json-error-recovery',
       'tool-loop-guard',
       'search-path-guard',
       'absolute-path-rescue',
@@ -1692,14 +1832,16 @@ describe('onWarning callback', () => {
     expect(warnings).toHaveLength(0);
   });
 
-  test('accepts the auto-update-checker hook value without stripping', () => {
+  test('strips the retired auto-update-checker hook with a removed diagnostic', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
     fs.mkdirSync(projectConfigDir, { recursive: true });
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        disabled_hooks: ['auto-update-checker'],
+        disabled_hooks: ['auto-update-checker', 'phase-reminder'],
+        disabled_tools: ['webfetch'],
+        agents: { oracle: { model: 'test/model' } },
       }),
     );
 
@@ -1708,8 +1850,124 @@ describe('onWarning callback', () => {
       onWarning: (warning) => warnings.push(warning),
     });
 
-    expect(config.disabled_hooks).toEqual(['auto-update-checker']);
-    expect(warnings).toHaveLength(0);
+    // The retired value never reaches the value enum or the gate; valid
+    // siblings and unrelated settings in the same file still load.
+    expect(config.disabled_hooks).toEqual(['phase-reminder']);
+    expect(config.disabled_tools).toEqual(['webfetch']);
+    expect(config.agents?.oracle?.model).toBe('test/model');
+    expect(warnings.map((warning) => warning.kind)).toEqual(['removed-key']);
+    expect(warnings[0]?.message).toContain('use autoUpdate: false');
+    expect(resolveFeatureGates(config).updateChecker).toBe(true);
+  });
+
+  test.each([
+    ['array', ['auto-update-checker']],
+    ['string', 'auto-update-checker'],
+  ] as const)(
+    'a disabled_hooks %s holding only the retired update alias is unset',
+    (shape, disabledHooks) => {
+      const projectDir = path.join(tempDir, `project-${shape}`);
+      const projectConfigDir = path.join(projectDir, '.opencode');
+      fs.mkdirSync(projectConfigDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          disabled_hooks: disabledHooks,
+          disabled_tools: ['webfetch'],
+          agents: { oracle: { model: 'test/model' } },
+        }),
+      );
+
+      const warnings: ConfigLoadWarning[] = [];
+      const config = loadPluginConfig(projectDir, {
+        onWarning: (warning) => warnings.push(warning),
+      });
+
+      // The retired value is dropped, not translated: no canonical off
+      // switch appears and updates stay on. Unrelated settings survive.
+      expect(config.disabled_hooks).toBeUndefined();
+      expect(Object.hasOwn(config, 'disabled_hooks')).toBe(false);
+      expect(config.autoUpdate).toBeUndefined();
+      expect(resolveFeatureGates(config).updateChecker).toBe(true);
+      expect(config.disabled_tools).toEqual(['webfetch']);
+      expect(config.agents?.oracle?.model).toBe('test/model');
+      expect(warnings.map((warning) => warning.kind)).toEqual(['removed-key']);
+      expect(warnings[0]?.message).toContain('was removed');
+      expect(warnings[0]?.message).toContain('use autoUpdate: false');
+    },
+  );
+
+  test('a retired-only project disabled_hooks value leaves the user list in place', () => {
+    const userConfigPath = path.join(tempDir, 'opencode');
+    const projectDir = path.join(tempDir, 'project-retired-string');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(userConfigPath, { recursive: true });
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(userConfigPath, 'oh-my-opencode-slim.json'),
+      JSON.stringify({ disabled_hooks: ['phase-reminder'] }),
+    );
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({ disabled_hooks: 'auto-update-checker' }),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    // Deleting the retired-only key treats it as unset, so the lower
+    // layer's valid list survives the merge instead of being replaced.
+    expect(config.disabled_hooks).toEqual(['phase-reminder']);
+    expect(warnings.map((warning) => warning.kind)).toEqual(['removed-key']);
+    expect(warnings[0]?.message).toContain('use autoUpdate: false');
+  });
+
+  test('an explicit autoUpdate: false still disables updates', () => {
+    const projectDir = path.join(tempDir, 'project-canonical-off');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
+      }),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(config.disabled_hooks).toBeUndefined();
+    expect(config.autoUpdate).toBe(false);
+    expect(resolveFeatureGates(config).updateChecker).toBe(false);
+    expect(warnings.map((warning) => warning.kind)).toEqual(['removed-key']);
+  });
+
+  test('normalizes a valid string disabled_hooks value without a removal warning', () => {
+    const projectDir = path.join(tempDir, 'project-valid-string-hook');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        disabled_hooks: 'phase-reminder',
+        agents: { oracle: { model: 'test/model' } },
+      }),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(config.disabled_hooks).toEqual(['phase-reminder']);
+    expect(config.agents?.oracle?.model).toBe('test/model');
+    expect(warnings.map((warning) => warning.kind)).toEqual(['normalized']);
+    expect(warnings[0]?.message).toContain('should be an array; normalized');
   });
 
   test('retains an explicit interview.enabled across the layer pass', () => {
@@ -2035,7 +2293,7 @@ describe('deepMerge behavior', () => {
     expect(config.agents?.oracle?.model).toBe('user/model');
   });
 
-  test('merges fallback timeout from user and project', () => {
+  test('merges fallback enablement from user and project', () => {
     const userOpencodeDir = path.join(userConfigDir, 'opencode');
     fs.mkdirSync(userOpencodeDir, { recursive: true });
     fs.writeFileSync(
@@ -2105,7 +2363,6 @@ describe('deepMerge behavior', () => {
         enabled: false,
         maxRetries: 7,
         retryDelayMs: 200,
-        initialRetryDelayMs: 0,
       });
       expect(config.council?.default_preset).toBe('review');
       expect(config.council?.presets.review.alpha.models).toEqual([
@@ -2121,7 +2378,7 @@ describe('deepMerge behavior', () => {
     }
   });
 
-  test('fallback delay keys alone produce no deprecation warning', () => {
+  test('the active fallback retry delay produces no deprecation warning', () => {
     const userOpencodeDir = path.join(userConfigDir, 'opencode');
     fs.mkdirSync(userOpencodeDir, { recursive: true });
     fs.writeFileSync(
@@ -2129,7 +2386,6 @@ describe('deepMerge behavior', () => {
       JSON.stringify({
         fallback: {
           enabled: true,
-          initialRetryDelayMs: 100,
           retryDelayMs: 400,
         },
       }),
@@ -2141,7 +2397,6 @@ describe('deepMerge behavior', () => {
     });
 
     expect(warnings).toHaveLength(0);
-    expect(config.fallback?.initialRetryDelayMs).toBe(100);
     expect(config.fallback?.retryDelayMs).toBe(400);
   });
 });
@@ -3426,17 +3681,22 @@ describe('removed config keys', () => {
     expect(config.backgroundJobs?.mode).toBe('native');
   });
 
-  test('SF-01: drops webfetch.model without losing the other file settings', () => {
+  test('SF-01: drops the retired webfetch block without losing the other file settings', () => {
     const { config, warnings } = load({
       webfetch: { model: 'test/retired-model', enabled: false },
+      disabled_tools: ['webfetch'],
       sidebar: false,
     });
 
     expect(config.agents?.oracle?.model).toBe('test/preset-oracle');
-    expect(config.webfetch).toEqual({ enabled: false });
+    expect('webfetch' in config).toBe(false);
+    expect(config.disabled_tools).toEqual(['webfetch']);
     expect(config.sidebar).toBe(false);
+    expect(resolveFeatureGates(config).webfetch).toBe(false);
     expect(warnings.map((warning) => warning.kind)).toEqual(['removed-key']);
-    expect(warnings[0]?.message).toContain('"webfetch.model" was removed');
+    expect(warnings[0]?.message).toBe(
+      'webfetch config was removed; use disabled_tools: ["webfetch"] to use the native host tool',
+    );
   });
 
   test('reports every removed key in one file', () => {
@@ -3479,6 +3739,18 @@ describe('removed config keys', () => {
     expect(config.agents?.oracle?.model).toBe('test/preset-oracle');
     expect(config.disabled_hooks).toBeUndefined();
     expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
+  });
+
+  test('a stale json-error-recovery member is dropped with a removal warning', () => {
+    const { config, warnings } = load({
+      disabled_hooks: ['json-error-recovery', 'tool-loop-guard'],
+    });
+
+    expect(config.disabled_hooks).toEqual(['tool-loop-guard']);
+    expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
+    expect(warnings[0]?.message).toContain(
+      'json-error-recovery is no longer a hook',
+    );
   });
 
   test('unknown invalid keys still reject the file', () => {

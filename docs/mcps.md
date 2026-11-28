@@ -14,9 +14,8 @@ Enable the built-in tool by setting these environment variables in your shell pr
 env OPENCODE_ENABLE_EXA=true OPENCODE_ENABLE_PARALLEL=true opencode
 ```
 
-The oh-my-opencode-slim installer sets `OPENCODE_ENABLE_EXA=1` alongside its
-background-subagents export when you accept the environment setup. Parallel
-search remains opt-in.
+The oh-my-opencode-slim installer sets `OPENCODE_ENABLE_EXA=1` when you accept
+the environment setup. Parallel search remains opt-in.
 
 The built-in tool is Exa-backed (optionally Parallel), needs no API key, and is only available when using the `opencode` provider OR when those flags are set. Control access per agent with `permission: { "websearch": "allow" }` (all tools are allowed by default).
 
@@ -31,7 +30,7 @@ The built-in tool is Exa-backed (optionally Parallel), needs no API key, and is 
 
 ### User-defined entries win
 
-If you define an MCP server with the same name in `opencode.json` / `opencode.jsonc` (for example `mcp.gh_grep`), your entry is used as-is and the plugin does not inject its built-in for that key. A partial entry is used as-is too: fields missing from your entry are not back-filled from the built-in. `disabled_mcps` omits the built-in and filters Slim's agent capability selection; it does not remove an existing user server. Disable that server in the host MCP configuration (`mcp.servers.<name>.disabled` on v2, `mcp.<name>.enabled: false` on v1).
+If you define an MCP server with the same name in the host configuration, your entry is used as-is and the plugin does not inject its built-in for that key. A partial entry is used as-is too: fields missing from your entry are not back-filled from the built-in. `disabled_mcps` omits the built-in and filters Slim's agent capability selection; it does not remove an existing user server. Disable that server in the host MCP configuration with `mcp.servers.<name>.disabled`.
 
 ---
 
@@ -88,10 +87,11 @@ Control which MCPs each agent can use via the `mcps` array in your preset config
 ```
 
 > **Tip:** Omit `mcps` to inherit defaults. Explicit lists, including `[]`,
-> override them. One historical exception repairs the same-preset pair
-> `librarian.mcps: ["context7", "gh_grep"]` + `explorer.mcps: []` on load.
-> See [Librarian merge configuration updates](configuration.md#updating-configurations-after-the-librarian-merge)
-> for the exact rule and intentional deny-all syntax.
+> override them. The loader's existing repair applies only to the same-preset
+> pair `librarian.mcps: ["context7", "gh_grep"]` + `explorer.mcps: []`: it drops
+> the empty Explorer list so the retained list is inherited, with a warning and
+> no file write. Customized pairs are untouched. Use `explorer.mcps: ["!*"]`
+> for intentional deny-all in that exact legacy shape; use `explorer` in new config.
 
 ---
 
@@ -113,3 +113,26 @@ An explicit `agents.<name>.mcps` list replaces the agent's defaults.
 MCP availability, native core-tool permissions, and host restrictions remain
 separate. For installed packages, see
 [Marketplace customization](marketplace.md#customize-an-installed-agent).
+
+---
+
+## Unknown MCP names in agent selections
+
+If a resolved agent's `mcps` list names an MCP missing from Slim's registry
+snapshot, the plugin logs once per registry setup:
+
+```
+[plugin] MCP not found in Slim agent registry {"agent":"explorer","preset":"my-preset","mcp":"my-mcp"}
+```
+
+`preset` is the active resolved preset (`null` when none). This includes
+marketplace agents customized with an explicit `agents.<runtime-name>.mcps`
+list. Wildcards, `!name` exclusions, host-declared names (including
+host-disabled entries), built-ins, and `disabled_mcps` entries never warn. A
+live profile refresh reuses the existing registry, so the check runs again only
+on the next registry setup.
+
+The v2 host replays MCP transforms in registration order, so Slim sees only the
+inventory configured up to its own snapshot; a name added by a later plugin is
+not visible here. The warning is diagnostic only: it makes no connectivity
+claim and does not change permissions or runtime selection.

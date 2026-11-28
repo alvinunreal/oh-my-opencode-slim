@@ -3,7 +3,7 @@
  *
  * Compile-time assertions binding the hand-mirrored v2 plugin context in
  * `./types.ts` to the official `@opencode/plugin` types (pinned to the
- * audited version in devDependencies; baseline `2.3.0`). Enforcement
+ * audited version in devDependencies; baseline `2.3.2`). Enforcement
  * point is `bun run typecheck`: this file must NOT carry a test suffix,
  * because tsconfig excludes test-suffixed files (`*.test.ts`) from tsc —
  * a test-suffixed guard silently checks nothing.
@@ -28,7 +28,7 @@
  * only). Add such names to `MirrorSessionHookNames` explicitly; layer
  * 2a then fails until the name is official — which is the intended
  * alarm. Deleting this file goes unnoticed by `bun test`; it is
- * referenced from docs/opencode-v2-compatibility.md instead.
+ * referenced from src/v2/codemap.md instead.
  */
 
 import type { RpcCallOptions } from '@opencode/client';
@@ -57,21 +57,20 @@ type Equal<A, B> =
 
 /** The deliberately narrow RPC mirror supports only our portable Zod
  * contract. Keep handler inference, cancellation and client location options
- * pinned to the official 2.3.0 API without exporting its dev-only types. */
+ * pinned to the official 2.3.2 API without exporting its dev-only types. */
 type PresetRpc = typeof sessionPresetRpc;
 type _presetRpcPortable = Expect<
   PresetRpc extends Rpc.PortableDefinition ? true : false
 >;
 type _presetRpcNoEvents = Expect<Equal<keyof PresetRpc['events'], never>>;
-type _presetRpcNoErrors = Expect<
+type _presetRpcReadOnlyError = Expect<
   Equal<
-    {
-      [K in keyof PresetRpc['methods']]: 'errors' extends keyof PresetRpc['methods'][K]
-        ? true
-        : false;
-    }[keyof PresetRpc['methods']],
-    false
+    keyof PresetRpc['methods']['read']['errors'],
+    'session_location_mismatch'
   >
+>;
+type _presetRpcApplyNoErrors = Expect<
+  Equal<Extract<keyof PresetRpc['methods']['apply'], 'errors'>, never>
 >;
 type _rpcRegistrationCompatible = Expect<
   RpcDomain extends NonNullable<V2Context['rpc']> ? true : false
@@ -90,15 +89,16 @@ type _rpcHandlerInputs = Expect<
     }
   >
 >;
-type _rpcHandlerOutputs = Expect<
+type _rpcApplyHandlerOutput = Expect<
   Equal<
-    {
-      [K in keyof PresetRpc['methods']]: ReturnType<
-        V2SessionPresetRpcHandlers[K]
-      >;
-    },
-    { [K in keyof PresetRpc['methods']]: ReturnType<RpcHandlers<PresetRpc>[K]> }
+    ReturnType<V2SessionPresetRpcHandlers['apply']>,
+    ReturnType<RpcHandlers<PresetRpc>['apply']>
   >
+>;
+type _rpcReadHandlerCompatible = Expect<
+  V2SessionPresetRpcHandlers['read'] extends RpcHandlers<PresetRpc>['read']
+    ? true
+    : false
 >;
 type _rpcHandlerSignal = Expect<
   Equal<
@@ -140,7 +140,8 @@ type MirrorSessionHookNames =
   | 'context'
   | 'prompt'
   | 'model.request'
-  | 'compaction';
+  | 'compaction'
+  | 'generate';
 
 /** The official names the mirror's `session.hook` signature accepts.
  * `cb: never` neutralizes callback contravariance so only the name

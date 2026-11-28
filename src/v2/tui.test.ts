@@ -569,7 +569,7 @@ describe('v2 tui preset plugin', () => {
 
       expect(rpc).not.toHaveBeenCalled();
       expect(stub.toasts).toHaveLength(1);
-      expect(stub.toasts[0]).toContain('backgroundJobs.mode is "off"');
+      expect(stub.toasts[0]).toContain('Session preset routing is disabled');
       expect(stub.toasts[0]).toContain('bare /preset');
     });
 
@@ -637,14 +637,27 @@ describe('v2 tui preset plugin', () => {
       slotDisposeCalls: () => number;
     }
 
-    function makeSetupCtx(options: { keymap?: boolean } = {}): SetupStub {
-      const { keymap = true } = options;
+    function makeSetupCtx(
+      options: { keymap?: boolean; sessionDirectory?: string } = {},
+    ): SetupStub {
+      const { keymap = true, sessionDirectory } = options;
       const slotClaims: Array<{ append?: string; render?: () => unknown }> = [];
       const layers: SetupStub['layers'] = [];
       let slotDisposeCalls = 0;
       let keymapDisposed = false;
       const ctx: Record<string, unknown> = {
         location: { directory: projectDir },
+        ...(sessionDirectory && {
+          data: {
+            session: {
+              get: (id: string) => ({
+                id,
+                time: { created: 0 },
+                location: { directory: sessionDirectory },
+              }),
+            },
+          },
+        }),
         renderer: { requestRender: () => {} },
         theme: {
           categorical: [
@@ -652,7 +665,7 @@ describe('v2 tui preset plugin', () => {
               100: '#001100',
               200: '#002200',
               300: '#003300',
-              400: '#004400',
+              400: RGBA.fromHex('#004400'),
               500: RGBA.fromInts(210, 80, 90),
               600: '#006600',
               700: '#007700',
@@ -663,7 +676,7 @@ describe('v2 tui preset plugin', () => {
               100: '#110000',
               200: '#220000',
               300: '#330000',
-              400: '#440000',
+              400: RGBA.fromHex('#440000'),
               500: RGBA.fromInts(80, 170, 100),
               600: '#660000',
               700: '#770000',
@@ -905,10 +918,34 @@ describe('v2 tui preset plugin', () => {
       }
     });
 
+    test('the retired hook alias does not skip the update notice', async () => {
+      writeUserConfig({ disabled_hooks: ['auto-update-checker'] });
+      const originalFetch = globalThis.fetch;
+      let requests = 0;
+      globalThis.fetch = (async () => {
+        requests += 1;
+        return new Response('{"version":"1.0.0"}');
+      }) as typeof fetch;
+      jest.useFakeTimers();
+      let cleanup: (() => void) | undefined;
+      try {
+        cleanup = (await tui2Plugin.setup(
+          makeSetupCtx().ctx as unknown as V2TuiPluginContext,
+        )) as (() => void) | undefined;
+        jest.advanceTimersByTime(1_500);
+        for (let i = 0; i < 30; i += 1) await Promise.resolve();
+        expect(requests).toBeGreaterThan(0);
+      } finally {
+        cleanup?.();
+        jest.useRealTimers();
+        globalThis.fetch = originalFetch;
+      }
+    });
+
     test('v2 cleanup returns a promise to the host', async () => {
       writeUserConfig({
         sidebar: false,
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
       });
       const cleanup = await tui2Plugin.setup(
         makeSetupCtx().ctx as unknown as V2TuiPluginContext,
@@ -918,8 +955,8 @@ describe('v2 tui preset plugin', () => {
       await done;
     });
 
-    test('sidebar shows a differing session preset beside the default and rejects stale route/workspace responses', async () => {
-      writeUserConfig(makeConfig() as unknown as Record<string, unknown>);
+    test('sidebar routes preset reads to the visible session directory and rejects stale locations', async () => {
+      writeUserConfig({ ...makeConfig(), multiplexer: { type: 'none' } });
       process.env.XDG_DATA_HOME = path.join(configHome, 'sidebar-data');
       process.env.OPENCODE_LOG_DIR = path.join(configHome, 'logs');
       process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '60000';
@@ -931,34 +968,50 @@ describe('v2 tui preset plugin', () => {
         type: 'session',
         sessionID: 'root-a',
       });
-      const [directory, setDirectory] = createSignal(projectDir);
+      const workspaceA = path.join(projectDir, 'session-worktree-a');
+      const workspaceC = path.join(projectDir, 'session-worktree-c');
+      const [sessionDirectory, setSessionDirectory] = createSignal<string>();
       const stub = makeSetupCtx();
       const ui = stub.ctx.ui as { router: { current: () => unknown } };
       ui.router.current = route;
-      Object.defineProperty(stub.ctx, 'location', {
-        get: () => ({ directory: directory() }),
-      });
-      let notifyRendered = () => {};
-      const rendered = new Promise<void>((resolve) => {
-        notifyRendered = resolve;
-      });
-      stub.ctx.renderer = { requestRender: () => notifyRendered() };
-      let notifySecondRead = () => {};
-      const secondRead = new Promise<void>((resolve) => {
-        notifySecondRead = resolve;
-      });
-      let finishSecondRead: (value: unknown) => void = () => {};
-      const pending = new Promise((resolve) => {
-        finishSecondRead = resolve;
-      });
+      stub.ctx.location = {
+        directory: projectDir,
+        workspaceID: 'ui-workspace',
+      };
+      const firstLookup = Promise.withResolvers<void>();
+      const nextRead = Promise.withResolvers<void>();
+      const pendingA = Promise.withResolvers<unknown>();
+      const pendingC = Promise.withResolvers<unknown>();
+      let onSession = (_event: unknown) => {};
+      stub.ctx.data = {
+        on: (type: string, handler: (event: unknown) => void) => {
+          if (type === 'session.created') onSession = handler;
+        },
+        session: {
+          get: (id: string) => ({
+            id,
+            time: { created: 0 },
+            get location() {
+              firstLookup.resolve();
+              const directory = sessionDirectory();
+              return directory ? { directory } : undefined;
+            },
+          }),
+        },
+      };
       const requests: unknown[] = [];
       stub.ctx.client = {
         rpc: () => ({
-          read: async (input: { sessionID: string }, options: unknown) => {
+          read: async (
+            input: { sessionID: string },
+            options: { location: { directory: string } },
+          ) => {
             requests.push({ input, options });
             if (input.sessionID === 'root-b') {
-              notifySecondRead();
-              return pending;
+              nextRead.resolve();
+              return options.location.directory === workspaceA
+                ? pendingA.promise
+                : pendingC.promise;
             }
             return {
               sessionID: input.sessionID,
@@ -986,7 +1039,8 @@ describe('v2 tui preset plugin', () => {
         cleanup = await tui2Plugin.setup(
           stub.ctx as unknown as V2TuiPluginContext,
         );
-        await rendered;
+        await firstLookup.promise;
+        expect(requests).toHaveLength(0);
         const sidebar = stub.slotClaims.find(
           (slot) => slot.append === 'sidebar.content',
         );
@@ -996,12 +1050,34 @@ describe('v2 tui preset plugin', () => {
           height: 32,
         });
         await screen.renderOnce();
+        expect(screen.captureCharFrame()).toContain('Preset balanced');
+        expect(screen.captureCharFrame()).toContain('team-b');
+
+        setSessionDirectory(workspaceA);
+        onSession({ data: { sessionID: 'root-a' } });
+        await waitFor(async () => {
+          await screen?.renderOnce();
+          return screen?.captureCharFrame().includes('team-a') ?? false;
+        });
+        expect(requests[0]).toEqual({
+          input: { sessionID: 'root-a' },
+          options: {
+            location: { directory: workspaceA },
+            signal: expect.any(AbortSignal),
+          },
+        });
         expect(screen.captureCharFrame()).toContain(
           'Preset server-alpha · default balanced',
         );
         expect(screen.captureCharFrame()).toContain('team-a');
         expect(screen.captureCharFrame()).not.toContain('team-b');
 
+        setSessionDirectory(workspaceC);
+        await screen.renderOnce();
+        expect(screen.captureCharFrame()).not.toContain('server-alpha');
+        expect(screen.captureCharFrame()).not.toContain('team-a');
+
+        setSessionDirectory(workspaceA);
         setRoute({ type: 'session', sessionID: 'root-b' });
         await screen.renderOnce();
         expect(screen.captureCharFrame()).not.toContain('server-alpha');
@@ -1009,15 +1085,12 @@ describe('v2 tui preset plugin', () => {
         // Loading binding: the default shows alone.
         expect(screen.captureCharFrame()).toContain('Preset balanced');
         expect(screen.captureCharFrame()).not.toContain('· default');
-        writeUserConfig({
-          ...makeConfig(),
-          preset: 'cheap',
-        } as unknown as Record<string, unknown>);
-        await notifyConfigChanged(projectDir, 'test-route-refresh');
-        await secondRead;
-        setRoute({ type: 'session', sessionID: 'root-c' });
-        setDirectory(configHome);
-        finishSecondRead({
+        onSession({ data: { sessionID: 'root-b' } });
+        await nextRead.promise;
+        const inFlightCount = requests.length;
+        setSessionDirectory(workspaceC);
+        onSession({ data: { sessionID: 'root-b' } });
+        pendingA.resolve({
           sessionID: 'root-b',
           status: 'bound',
           presetName: 'late-beta',
@@ -1028,32 +1101,102 @@ describe('v2 tui preset plugin', () => {
             inheritance: {},
           },
         });
+        await waitFor(() => requests.length > inFlightCount);
+        expect(requests[inFlightCount]).toMatchObject({
+          input: { sessionID: 'root-b' },
+          options: { location: { directory: workspaceC } },
+        });
+        // Revisiting the old location before the new read settles must not
+        // reveal a stale response cached by the completed read.
+        setSessionDirectory(workspaceA);
         await screen.renderOnce();
         expect(screen.captureCharFrame()).not.toContain('late-beta');
         expect(screen.captureCharFrame()).not.toContain('late-team');
         expect(screen.captureCharFrame()).not.toContain('server-alpha');
-        expect(requests[1]).toEqual({
-          input: { sessionID: 'root-b' },
-          options: {
-            location: { directory: projectDir },
-            signal: expect.any(AbortSignal),
-          },
-        });
         setRoute({ type: 'home', sessionID: '' });
         await screen.renderOnce();
         expect(screen.captureCharFrame()).toContain('Preset');
         expect(screen.captureCharFrame()).not.toContain('· default');
       } finally {
-        finishSecondRead({
-          sessionID: 'root-b',
-          status: 'unbound',
-          presetName: null,
-          affects: 'future-children-only',
-        });
+        pendingA.resolve(undefined);
+        pendingC.resolve(undefined);
         cleanup?.();
         screen?.renderer.destroy();
       }
     });
+
+    test.each([true, false])(
+      'sidebar discards a route changed during model-name hydration (new location known: %s)',
+      async (locationKnown) => {
+        writeUserConfig({
+          ...makeConfig(),
+          autoUpdate: false,
+          multiplexer: { type: 'none' },
+        });
+        process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '60000';
+        const stub = makeSetupCtx();
+        let sessionID = 'root-a';
+        (stub.ctx.ui as { router: { current: () => unknown } }).router.current =
+          () => ({ type: 'session', sessionID });
+        let onSession = (_event: unknown) => {};
+        stub.ctx.data = {
+          on: (type: string, handler: (event: unknown) => void) => {
+            if (type === 'session.created') onSession = handler;
+          },
+          session: {
+            get: (id: string) => ({
+              id,
+              time: { created: 0 },
+              location:
+                id === 'root-a' || locationKnown
+                  ? { directory: projectDir }
+                  : undefined,
+            }),
+          },
+        };
+        const started = Promise.withResolvers<void>();
+        const models = Promise.withResolvers<unknown[]>();
+        const reads: string[] = [];
+        let renders = 0;
+        stub.ctx.renderer = { requestRender: () => renders++ };
+        stub.ctx.client = {
+          model: {
+            list: () => {
+              started.resolve();
+              return models.promise;
+            },
+          },
+          rpc: () => ({
+            read: async ({ sessionID }: { sessionID: string }) => {
+              reads.push(sessionID);
+              return {
+                sessionID,
+                status: 'unbound',
+                presetName: null,
+                affects: 'future-children-only',
+              };
+            },
+          }),
+        };
+        const cleanup = await tui2Plugin.setup(
+          stub.ctx as unknown as V2TuiPluginContext,
+        );
+        try {
+          await started.promise;
+          sessionID = 'root-b';
+          models.resolve([]);
+          await tick();
+          expect({ reads, renders }).toEqual({ reads: [], renders: 0 });
+
+          onSession({ data: { sessionID } });
+          await waitFor(() => renders > 0);
+          expect(reads).toEqual(locationKnown ? ['root-b'] : []);
+        } finally {
+          models.resolve([]);
+          await cleanup?.();
+        }
+      },
+    );
 
     test('sidebar projects session observations before the session team', async () => {
       writeUserConfig({ ...makeConfig(), compactSidebar: false });
@@ -1090,7 +1233,7 @@ describe('v2 tui preset plugin', () => {
         },
         projectDir,
       );
-      const stub = makeSetupCtx();
+      const stub = makeSetupCtx({ sessionDirectory: projectDir });
       (stub.ctx.ui as { router: { current: () => unknown } }).router.current =
         () => ({ type: 'session', sessionID: 'root-a' });
       let notifyRendered = () => {};
@@ -1494,12 +1637,12 @@ describe('v2 tui preset plugin', () => {
       writeUserConfig({
         ...makeConfig(),
         disabled_commands: ['preset'],
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
         multiplexer: { type: 'none' },
       });
       process.env.XDG_DATA_HOME = path.join(configHome, 'disabled-preset-data');
       process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '10';
-      const stub = makeSetupCtx();
+      const stub = makeSetupCtx({ sessionDirectory: projectDir });
       const ui = stub.ctx.ui as {
         router: { current: () => unknown };
         dialog?: unknown;
@@ -1588,12 +1731,12 @@ describe('v2 tui preset plugin', () => {
     test('enabled preset keeps the sidebar row activation and session-preset reads', async () => {
       writeUserConfig({
         ...makeConfig(),
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
         multiplexer: { type: 'none' },
       });
       process.env.XDG_DATA_HOME = path.join(configHome, 'enabled-preset-data');
       process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '60000';
-      const stub = makeSetupCtx();
+      const stub = makeSetupCtx({ sessionDirectory: projectDir });
       const ui = stub.ctx.ui as {
         router: { current: () => unknown };
         dialog?: unknown;
@@ -1666,7 +1809,7 @@ describe('v2 tui preset plugin', () => {
     test('preset gate follows the project switch instead of the setup directory', async () => {
       writeUserConfig({
         ...makeConfig(),
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
         multiplexer: { type: 'none' },
       });
       // The first project disables the command; the second does not.
@@ -1686,7 +1829,7 @@ describe('v2 tui preset plugin', () => {
       process.env.XDG_DATA_HOME = path.join(configHome, 'switch-preset-data');
       process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '10';
       const [directory, setDirectory] = createSignal(projectDir);
-      const stub = makeSetupCtx();
+      const stub = makeSetupCtx({ sessionDirectory: otherProject });
       const ui = stub.ctx.ui as {
         router: { current: () => unknown };
         dialog?: unknown;
@@ -1755,12 +1898,12 @@ describe('v2 tui preset plugin', () => {
     test('disabling preset while idle repaints the row and stops binding reads', async () => {
       writeUserConfig({
         ...makeConfig(),
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
         multiplexer: { type: 'none' },
       });
       process.env.XDG_DATA_HOME = path.join(configHome, 'idle-preset-data');
       process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '10';
-      const stub = makeSetupCtx();
+      const stub = makeSetupCtx({ sessionDirectory: projectDir });
       const ui = stub.ctx.ui as {
         router: { current: () => unknown };
         dialog?: unknown;
@@ -1813,7 +1956,7 @@ describe('v2 tui preset plugin', () => {
         writeUserConfig({
           ...makeConfig(),
           disabled_commands: ['preset'],
-          disabled_hooks: ['auto-update-checker'],
+          autoUpdate: false,
           multiplexer: { type: 'none' },
         });
         await waitFor(() => !frame().includes('▸'));
@@ -1892,7 +2035,7 @@ describe('v2 tui preset plugin', () => {
       expect(cleanup).toBeUndefined();
     });
 
-    test('renders only configured agent colors and the brand in the interactive hue', async () => {
+    test('falls back to configured hex without a roster and keeps the interactive brand hue', async () => {
       const stub = makeSetupCtx();
       writeUserConfig(makeConfig() as unknown as Record<string, unknown>);
       recordTuiSessionParent('oracle-live', 'root', projectDir);
@@ -1961,8 +2104,7 @@ describe('v2 tui preset plugin', () => {
         expect(brand).toBeDefined();
         expect(activeIndicator).toBeDefined();
         expect(mutedText).toBeDefined();
-        // Unconfigured agents stay muted even though the host ships a
-        // categorical palette; a configured color tints label and model.
+        // Without a roster, only configured hex colors tint agent rows.
         expect(namedAgent?.fg).toEqual(mutedText?.fg);
         expect(model?.fg).toEqual(mutedText?.fg);
         expect(secondAgent?.fg.r).toBeCloseTo(1);
@@ -1977,81 +2119,129 @@ describe('v2 tui preset plugin', () => {
       }
     });
 
-    test('resolves documented theme-token agent colors on v2 hosts', async () => {
-      const stub = makeSetupCtx();
-      writeUserConfig(makeConfig() as unknown as Record<string, unknown>);
-      recordTuiSessionParent('oracle-live', 'root', projectDir);
-      recordTuiAgentActivity(
-        {
-          sessionID: 'oracle-live',
-          agentName: 'oracle',
-          active: true,
-          details: { status: 'busy' },
-        },
-        projectDir,
-      );
-      recordTuiAgentModels(
-        {
-          agentModels: {
-            oracle: 'openai/gpt-5-mini',
-            explorer: 'anthropic/claude-haiku',
-            fixer: 'anthropic/claude-sonnet',
-            designer: 'anthropic/claude-opus',
-          },
-          agentDisplayNames: { oracle: 'Oracle' },
-          agentColors: {
-            oracle: 'info',
-            explorer: 'error',
-            fixer: 'primary',
-            designer: 'secondary',
-          },
-        },
-        projectDir,
-      );
-      let cleanup: (() => void) | undefined;
-      let screen: Awaited<ReturnType<typeof testRender>> | undefined;
-      try {
-        cleanup = (await tui2Plugin.setup(
-          stub.ctx as unknown as V2TuiPluginContext,
-        )) as (() => void) | undefined;
-        (stub.ctx.ui as { router: { current: () => unknown } }).router.current =
-          () => ({ type: 'session', sessionID: 'root' });
-        const sidebarSlot = stub.slotClaims.find(
-          (slot) => slot.append === 'sidebar.content',
-        );
-        expect(sidebarSlot).toBeDefined();
-        screen = await testRender(() => sidebarSlot?.render?.() as never, {
-          width: 160,
-          height: 24,
+    test.each([true, false])(
+      'uses live host agent colors with compactSidebar=%s',
+      async (compactSidebar) => {
+        const stub = makeSetupCtx();
+        writeUserConfig({ ...makeConfig(), compactSidebar });
+        const [agents, setAgents] = createSignal<
+          | { id: string; mode?: string; hidden?: boolean; color?: string }[]
+          | undefined
+        >([
+          { id: 'designer', hidden: true, color: '#ffaa00' },
+          { id: 'outside-sidebar', mode: 'subagent' },
+          { id: 'explorer', color: '#cc3388' },
+          { id: 'fixer' },
+          { id: 'Oracle' },
+          { id: 'oracle', hidden: true, color: '#ffaa00' },
+        ]);
+        const defaultLocation = {
+          directory: projectDir,
+          workspaceID: 'default',
+        };
+        const location = jest.fn(() => defaultLocation);
+        const list = jest.fn((_location: unknown) => agents());
+        const first = RGBA.fromHex('#b63355');
+        const second = RGBA.fromHex('#3399cc');
+        const changed = RGBA.fromHex('#5669aa');
+        const [palette, setPalette] = createSignal<
+          readonly { 400: RGBA }[] | undefined
+        >([{ 400: first }, { 400: RGBA.fromHex('#b63355') }, { 400: second }]);
+        stub.ctx.data = { location: { default: location, agent: { list } } };
+        const baseTheme = stub.ctx.theme as object;
+        Object.defineProperty(stub.ctx, 'theme', {
+          get: () => ({ ...baseTheme, categorical: palette() }),
         });
-        await screen.renderOnce();
+        recordTuiAgentModels(
+          {
+            agentModels: {
+              oracle: 'openai/gpt-5-mini',
+              explorer: 'anthropic/claude-haiku',
+              fixer: 'anthropic/claude-sonnet',
+              designer: 'anthropic/claude-opus',
+            },
+            agentDisplayNames: { oracle: 'Oracle' },
+            agentColors: {
+              oracle: 'info',
+              explorer: '#ff0000',
+              fixer: '#235678',
+            },
+          },
+          projectDir,
+        );
+        let cleanup: (() => void) | undefined;
+        let screen: Awaited<ReturnType<typeof testRender>> | undefined;
+        try {
+          cleanup = (await tui2Plugin.setup(
+            stub.ctx as unknown as V2TuiPluginContext,
+          )) as (() => void) | undefined;
+          (
+            stub.ctx.ui as { router: { current: () => unknown } }
+          ).router.current = () => ({ type: 'session', sessionID: 'root' });
+          const sidebarSlot = stub.slotClaims.find(
+            (slot) => slot.append === 'sidebar.content',
+          );
+          expect(sidebarSlot).toBeDefined();
+          screen = await testRender(() => sidebarSlot?.render?.() as never, {
+            width: 160,
+            height: 40,
+          });
+          await screen.renderOnce();
 
-        const spans = screen.captureSpans().lines.flatMap((line) => line.spans);
-        const style = (needle: string) =>
-          spans.find((span) => span.text.includes(needle))?.fg;
-        // `primary`/`secondary` resolve from text.action and `info`/`error`
-        // from text.feedback instead of falling back to muted text.
-        expect(style('Oracle')).toEqual(
-          expect.objectContaining({
-            r: 14 / 255,
-            g: 165 / 255,
-            b: 233 / 255,
-          }),
-        );
-        expect(style('explorer')).toEqual(
-          expect.objectContaining({ r: 225 / 255, g: 29 / 255, b: 72 / 255 }),
-        );
-        expect(style('fixer')).toEqual(
-          expect.objectContaining({ r: 10 / 255, g: 20 / 255, b: 30 / 255 }),
-        );
-        expect(style('designer')).toEqual(
-          expect.objectContaining({ r: 40 / 255, g: 50 / 255, b: 60 / 255 }),
-        );
-      } finally {
-        cleanup?.();
-        screen?.renderer.destroy();
-      }
-    });
+          const style = (needle: string) =>
+            screen
+              ?.captureSpans()
+              .lines.flatMap((line) => line.spans)
+              .find((span) => span.text.includes(needle))
+              ?.fg.toInts();
+          expect(style('Oracle')).toEqual(second.toInts());
+          expect(list).toHaveBeenCalledWith(stub.ctx.location);
+          expect(style('gpt-5-mini')).toEqual(second.toInts());
+          expect(style('explorer')).toEqual(RGBA.fromHex('#cc3388').toInts());
+          expect(style('claude-haiku')).toEqual(
+            RGBA.fromHex('#cc3388').toInts(),
+          );
+          expect(style('fixer')).toEqual(first.toInts());
+          expect(style('designer')).toEqual(RGBA.fromHex('#ffaa00').toInts());
+          expect(style('claude-opus')).toEqual(
+            RGBA.fromHex('#ffaa00').toInts(),
+          );
+
+          setPalette([{ 400: first }, { 400: changed }]);
+          await screen.renderOnce();
+          expect(style('Oracle')).toEqual(changed.toInts());
+
+          setAgents([
+            { id: 'Oracle', color: '#2f9852' },
+            { id: 'oracle', hidden: true, color: '#ffaa00' },
+            { id: 'explorer' },
+          ]);
+          await screen.renderOnce();
+          expect(style('Oracle')).toEqual(RGBA.fromHex('#2f9852').toInts());
+          expect(style('explorer')).toEqual(changed.toInts());
+          expect(style('fixer')).toEqual(RGBA.fromHex('#235678').toInts());
+          expect(style('claude-sonnet')).toEqual(
+            RGBA.fromHex('#235678').toInts(),
+          );
+
+          setPalette(undefined);
+          await screen.renderOnce();
+          expect(style('Oracle')).toEqual(RGBA.fromHex('#2f9852').toInts());
+          expect(style('fixer')).toEqual(RGBA.fromHex('#235678').toInts());
+
+          delete stub.ctx.location;
+          setAgents(undefined);
+          await screen.renderOnce();
+          expect(location).toHaveBeenCalled();
+          expect(list).toHaveBeenCalledWith(defaultLocation);
+          expect(style('Oracle')).toEqual(RGBA.fromHex('#8a8a8a').toInts());
+          expect(style('explorer')).toEqual(RGBA.fromHex('#ff0000').toInts());
+        } finally {
+          cleanup?.();
+          screen?.renderer.destroy();
+        }
+      },
+    );
 
     test('sidebar subagent rows render session titles from the host session store', async () => {
       writeUserConfig(makeConfig() as unknown as Record<string, unknown>);
@@ -2697,7 +2887,7 @@ describe('v2 tui preset plugin', () => {
     async function assertProjectPaneAdmission(sidebar: boolean) {
       writeUserConfig({
         sidebar,
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
       });
       const projectB = path.join(projectDir, 'project-b');
       for (const [directory, type] of [
@@ -2803,7 +2993,7 @@ describe('v2 tui preset plugin', () => {
       writeUserConfig({
         ...makeConfig(),
         sidebar: true,
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
       });
       process.env.XDG_DATA_HOME = path.join(configHome, 'sidebar-project-data');
       process.env.TMUX_PANE = '%test';
@@ -2848,6 +3038,13 @@ describe('v2 tui preset plugin', () => {
       });
       const handlers = new Map<string, (event: unknown) => void>();
       stub.ctx.data = {
+        session: {
+          get: (id: string) => ({
+            id,
+            time: { created: 0 },
+            location: { directory },
+          }),
+        },
         on: (type: string, handler: (event: unknown) => void) => {
           handlers.set(type, handler);
           return () => handlers.delete(type);
@@ -2936,13 +3133,13 @@ describe('v2 tui preset plugin', () => {
     test('sidebar updates the default preset changed in the preset manager', async () => {
       writeUserConfig({
         ...makeConfig(),
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
         multiplexer: { type: 'none' },
       });
       process.env.XDG_DATA_HOME = path.join(configHome, 'preset-sidebar-data');
       delete process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS;
       delete process.env.OH_MY_OPENCODE_SLIM_PANE_VIEWER;
-      const stub = makeSetupCtx();
+      const stub = makeSetupCtx({ sessionDirectory: projectDir });
       const ui = stub.ctx.ui as {
         router: { current: () => unknown };
         dialog?: unknown;
@@ -3089,7 +3286,7 @@ describe('v2 tui preset plugin', () => {
     test('pane wiring retries a transient initial shared server failure', async () => {
       writeUserConfig({
         sidebar: false,
-        disabled_hooks: ['auto-update-checker'],
+        autoUpdate: false,
         multiplexer: { type: 'tmux' },
       });
       process.env.TMUX_PANE = '%1';
@@ -3299,7 +3496,10 @@ describe('v2 tui preset plugin', () => {
         cleanup = (await tui2Plugin.setup(
           stub.ctx as unknown as V2TuiPluginContext,
         )) as (() => void) | undefined;
-        expect([...subscriptions.keys()].sort()).toEqual(expectedEvents);
+        expect([...subscriptions.keys()].sort()).toEqual([
+          'agent.updated',
+          ...expectedEvents,
+        ]);
 
         // Disabling panes must dispose the live wiring instead of leaving it
         // creating panes for the rest of the process lifetime.
@@ -3318,6 +3518,7 @@ describe('v2 tui preset plugin', () => {
         cleanup?.();
         cleanup = undefined;
       }
+      expect(unsubscribed).toContain('agent.updated');
     });
 
     test('disposes the pane wiring on hot reload with the sidebar disabled', async () => {

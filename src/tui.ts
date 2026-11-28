@@ -1,4 +1,3 @@
-import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type ColorInput, parseColor, RGBA } from '@opentui/core';
 import type { JSX } from '@opentui/solid';
@@ -33,6 +32,7 @@ import {
 } from './multiplexer/client/v2-host';
 import { PANE_VIEWER_ENV } from './multiplexer/shared';
 import {
+  type HostSessionInfo,
   type HostSessionViews,
   overlayHostSessions,
 } from './tui-host-sessions';
@@ -300,8 +300,8 @@ function unwrapAgentList(response: unknown): unknown[] {
 function remoteAgentName(entry: unknown): string | undefined {
   if (!entry || typeof entry !== 'object') return undefined;
   const rec = entry as { name?: unknown; id?: unknown };
-  if (typeof rec.name === 'string') return rec.name;
   if (typeof rec.id === 'string') return rec.id;
+  if (typeof rec.name === 'string') return rec.name;
   return undefined;
 }
 
@@ -335,32 +335,50 @@ function isRemoteSidebarAgent(name: string): boolean {
 }
 
 function modelsFromAgentList(response: unknown): Record<string, string> {
-  const models: Record<string, string> = {};
+  const models = new Map<string, string>();
   for (const entry of unwrapAgentList(response)) {
     const name = remoteAgentName(entry);
     const model = remoteModelId(
       (entry as { model?: unknown } | undefined)?.model,
     );
     if (!name || !model) continue;
-    if (isRemoteSidebarAgent(name)) {
-      models[name] = model;
-    }
+    models.set(name, model);
   }
-  return models;
+  return Object.fromEntries(models);
+}
+
+function agentNamesFromAgentList(response: unknown): string[] {
+  const names = new Set<string>();
+  for (const entry of unwrapAgentList(response)) {
+    const name = remoteAgentName(entry);
+    if (name) names.add(name);
+  }
+  return [...names];
+}
+
+/** One live-registry read for the sidebar. */
+export interface RemoteAgentRegistry {
+  /** Models keyed by host identity; custom agents only fill existing rows. */
+  models: Record<string, string>;
+  /** Every agent the live registry reports, sidebar-eligible or not. */
+  names: readonly string[];
 }
 
 /**
  * Remote-attach fallback (#1133): the server-side plugin writes
  * tui-state.json on the server's filesystem, which a remote TUI cannot
  * see, so every model renders as "pending". Resolve agent models through
- * the host SDK instead. Only fills gaps — local snapshot entries win.
+ * the host SDK instead. `names` is the full live roster: the sidebar
+ * reconciles its persisted map against it so a renamed or removed agent
+ * stops rendering (#1943). Custom host agents only fill qualified rows;
+ * the host does not identify which plugin owns an agent.
  *
  * v1 TUI (`api.client`, `@opencode-ai/sdk/v2`): `app.agents({ directory })`
  * with `{ name, model: { providerID, modelID } }`.
  * v2 TUI: `agent.list({ location: { directory } })` or
  * `v2.agent.list(...)` with `{ id, model: { providerID, id } }`.
  */
-export async function fetchRemoteAgentModels(
+export async function fetchRemoteAgentRegistry(
   client: unknown,
   directory: string,
   scheduleTimeout: (callback: () => void, delay: number) => () => void = (
@@ -370,7 +388,7 @@ export async function fetchRemoteAgentModels(
     const timer = setTimeout(callback, delay);
     return () => clearTimeout(timer);
   },
-): Promise<Record<string, string>> {
+): Promise<RemoteAgentRegistry> {
   const rec = client as
     | {
         app?: { agents?: unknown };
@@ -378,13 +396,13 @@ export async function fetchRemoteAgentModels(
         v2?: { agent?: { list?: unknown } };
       }
     | undefined;
-  if (!rec) return {};
+  if (!rec) return { models: {}, names: [] };
 
   const v1Agents = asFunction(rec.app?.agents);
   const v2Receiver = rec.agent ?? rec.v2?.agent;
   const receiver = v1Agents ? rec.app : v2Receiver;
   const list = v1Agents ?? asFunction(v2Receiver?.list);
-  if (!list) return {};
+  if (!list) return { models: {}, names: [] };
   const controller = new AbortController();
   let cancelTimeout: (() => void) | undefined;
   try {
@@ -399,9 +417,13 @@ export async function fetchRemoteAgentModels(
       v1Agents ? { directory } : { location: { directory } },
       { signal: controller.signal },
     );
-    return modelsFromAgentList(await Promise.race([request, timeout]));
+    const response = await Promise.race([request, timeout]);
+    return {
+      models: modelsFromAgentList(response),
+      names: agentNamesFromAgentList(response),
+    };
   } catch {
-    return {};
+    return { models: {}, names: [] };
   } finally {
     cancelTimeout?.();
   }
@@ -412,14 +434,109 @@ export function applyRemoteAgentModels(
   snapshot: TuiSnapshot,
   remote: Record<string, string>,
 ): TuiSnapshot {
-  if (Object.keys(remote).length === 0) return snapshot;
-  return {
-    ...snapshot,
-    agentModels: { ...remote, ...snapshot.agentModels },
-  };
+  const missing: Array<[string, string]> = [];
+  for (const [name, model] of Object.entries(remote)) {
+    const current = Object.hasOwn(snapshot.agentModels, name)
+      ? snapshot.agentModels[name]
+      : undefined;
+    if (
+      (current !== undefined || isRemoteSidebarAgent(name)) &&
+      (!current || current === 'Unknown')
+    )
+      missing.push([name, model]);
+  }
+  return missing.length === 0
+    ? snapshot
+    : {
+        ...snapshot,
+        agentModels: {
+          ...snapshot.agentModels,
+          ...Object.fromEntries(missing),
+        },
+      };
 }
 
+/** Drop rows whose agent the live registry no longer reports (#1943). */
+function pruneMissingAgents(
+  snapshot: TuiSnapshot,
+  live: ReadonlySet<string>,
+): TuiSnapshot {
+  const { canonicalName } = createTeamDisplayIdentity(
+    snapshot.agentDisplayNames,
+  );
+  const isLive = (name: string) =>
+    live.has(name) || live.has(canonicalName(name));
+  const stale = Object.keys(snapshot.agentModels).filter(
+    (name) => !isLive(name),
+  );
+  // Stale display aliases must not turn a genuinely new canonical ID back
+  // into its removed predecessor during the team projection.
+  const agentDisplayNames = Object.fromEntries(
+    Object.entries(snapshot.agentDisplayNames).filter(([name]) => isLive(name)),
+  );
+  if (
+    stale.length === 0 &&
+    Object.keys(agentDisplayNames).length ===
+      Object.keys(snapshot.agentDisplayNames).length
+  )
+    return snapshot;
+  const agentModels = { ...snapshot.agentModels };
+  const agentVariants = { ...snapshot.agentVariants };
+  for (const name of stale) {
+    delete agentModels[name];
+    delete agentVariants[name];
+  }
+  return { ...snapshot, agentModels, agentVariants, agentDisplayNames };
+}
+
+/**
+ * Reconcile the persisted sidebar map with the live registry (#1943):
+ * agents the registry no longer reports lose their row, missing live agents
+ * are filled in, and a locally recorded model still wins for an agent in
+ * both (#1133). An empty read is a failed/timed-out fetch and changes
+ * nothing.
+ */
+export function reconcileAgentModels(
+  snapshot: TuiSnapshot,
+  remote: RemoteAgentRegistry,
+): TuiSnapshot {
+  if (!registryResolved(remote)) return snapshot;
+  const pruned = pruneMissingAgents(snapshot, new Set(remote.names));
+  const removed = Object.keys(snapshot.agentModels).filter(
+    (name) => !Object.hasOwn(pruned.agentModels, name),
+  );
+  let next = applyRemoteAgentModels(pruned, remote.models);
+  for (const name of removed) {
+    // A unique case-only rename inherits the row, not its old model or variant.
+    const matches = remote.names.filter(
+      (live) => live.toLowerCase() === name.toLowerCase(),
+    );
+    const renamed = matches[0];
+    if (matches.length !== 1 || Object.hasOwn(next.agentModels, renamed))
+      continue;
+    const model = Object.hasOwn(remote.models, renamed)
+      ? remote.models[renamed]
+      : undefined;
+    if (model) {
+      next = {
+        ...next,
+        agentModels: { ...next.agentModels, [renamed]: model },
+      };
+    }
+  }
+  return next;
+}
+
+/** A read that found live agents; only those may prune or fill rows. */
+function registryResolved(registry: RemoteAgentRegistry): boolean {
+  return registry.names.length > 0;
+}
+
+/** Retry window for a read that came back failed or empty. */
 const REMOTE_RETRY_MS = 5_000;
+
+/** Re-read interval for a resolved registry: the roster rarely changes. */
+const REMOTE_REGISTRY_TTL_MS = 60_000;
 
 const MODEL_NAMES_TTL_MS = 60_000;
 
@@ -431,36 +548,53 @@ export interface ModelNamesCache {
   at?: number;
 }
 
-interface RemoteModelCache {
+export interface RemoteModelCache {
   directory?: string;
-  models?: Record<string, string>;
+  registry?: RemoteAgentRegistry;
   at?: number;
 }
 
-async function hydrateRemoteModels(
+export interface HydrateRemoteModelsOptions {
+  /** Config edit or directory switch: read now, whatever the cache says. */
+  force?: boolean;
+  now?: () => number;
+}
+
+/**
+ * Merge the live registry into the sidebar map. A populated snapshot is not
+ * a reason to stop refreshing (#1943), but a resolved read is reused for
+ * `REMOTE_REGISTRY_TTL_MS`; a failed or empty read retries after
+ * `REMOTE_RETRY_MS` and reconciles nothing. `force` (a config change the
+ * poll observed, or a directory switch, whose cache entry cannot match
+ * anyway) reads immediately so a renamed agent is pruned on that poll.
+ */
+export async function hydrateRemoteModels(
   snapshot: TuiSnapshot,
   client: unknown,
   directory: string,
   cache: RemoteModelCache,
+  options: HydrateRemoteModelsOptions = {},
 ): Promise<TuiSnapshot> {
-  if (Object.keys(snapshot.agentModels).length > 0) return snapshot;
-  const now = Date.now();
-  const cached =
-    cache.directory === directory && cache.models !== undefined
-      ? cache.models
-      : undefined;
-  const cacheFresh =
+  const now = options.now ?? Date.now;
+  const at = now();
+  const cached = cache.directory === directory ? cache.registry : undefined;
+  const window =
+    cached !== undefined && registryResolved(cached)
+      ? REMOTE_REGISTRY_TTL_MS
+      : REMOTE_RETRY_MS;
+  if (
     cached !== undefined &&
-    (Object.keys(cached).length > 0 ||
-      (cache.at !== undefined && now - cache.at < REMOTE_RETRY_MS));
-  if (cached !== undefined && cacheFresh) {
-    return applyRemoteAgentModels(snapshot, cached);
+    cache.at !== undefined &&
+    !options.force &&
+    at - cache.at < window
+  ) {
+    return reconcileAgentModels(snapshot, cached);
   }
-  const models = await fetchRemoteAgentModels(client, directory);
+  const registry = await fetchRemoteAgentRegistry(client, directory);
   cache.directory = directory;
-  cache.models = models;
-  cache.at = now;
-  return applyRemoteAgentModels(snapshot, models);
+  cache.registry = registry;
+  cache.at = at;
+  return reconcileAgentModels(snapshot, registry);
 }
 
 /**
@@ -1214,8 +1348,7 @@ function statusDot(
 
 interface AgentRowOptions {
   label: string;
-  /** Configured agent color (`agents.<name>.color`); unset = muted. */
-  color?: string;
+  color: unknown;
   model: string;
   modelName?: string;
   variant?: string;
@@ -1246,7 +1379,7 @@ function agentHeaderCells({
     statusDot(active, hasHistory, now, theme),
     text(
       {
-        fg: agentColor(color, theme),
+        fg: color,
         wrapMode: 'none',
         truncate: true,
         flexShrink: 1,
@@ -1307,9 +1440,7 @@ function agentRow(options: AgentRowOptions): JSX.Element {
   if (modelParts.provider) {
     detailRows.push(detailRow('provider', modelParts.provider));
   }
-  detailRows.push(
-    detailRow('model', modelParts.model, agentColor(options.color, theme)),
-  );
+  detailRows.push(detailRow('model', modelParts.model, options.color));
   if (modelName && modelName !== modelParts.model) {
     detailRows.push(detailRow('name', modelName));
   }
@@ -1343,7 +1474,7 @@ function agentRow(options: AgentRowOptions): JSX.Element {
 }
 
 function compactAgentRow(options: AgentRowOptions): JSX.Element {
-  const { model, modelName, theme, onClick, hoverBackground, hasSelectedText } =
+  const { model, modelName, onClick, hoverBackground, hasSelectedText } =
     options;
   const displayedModel = modelName ?? splitSidebarModelId(model).model;
   const row = box(
@@ -1366,7 +1497,7 @@ function compactAgentRow(options: AgentRowOptions): JSX.Element {
       box({ flexDirection: 'row', flexGrow: 1, shouldFill: false }),
       text(
         {
-          fg: agentColor(options.color, theme),
+          fg: options.color,
           wrapMode: 'none',
           truncate: true,
           flexShrink: 1,
@@ -1555,9 +1686,15 @@ export function projectSidebarTeam(
   const models = projectValues(team.agentModels);
   const variants = projectValues(team.agentVariants);
   const inherited = projectValues(team.inheritance);
+  const existingModels = projectValues(snapshot.agentModels);
+  const existingVariants = projectValues(snapshot.agentVariants);
+  for (const [name, variant] of Object.entries(existingVariants)) {
+    if (!models[name] && !inherited[name] && variants[name] === undefined)
+      variants[name] = variant;
+  }
   // Applying a team preset does not change the main agent's live model.
-  const rootModel = projectValues(snapshot.agentModels).orchestrator;
-  const rootVariant = projectValues(snapshot.agentVariants).orchestrator;
+  const rootModel = existingModels.orchestrator;
+  const rootVariant = existingVariants.orchestrator;
   if (rootVariant === undefined) delete variants.orchestrator;
   else variants.orchestrator = rootVariant;
   const names = new Set(
@@ -1579,7 +1716,7 @@ export function projectSidebarTeam(
           ? (rootModel ?? 'Unknown')
           : inherited[name]
             ? `Inherits ${inherited[name]}`
-            : (models[name] ?? 'Unknown'),
+            : models[name] || existingModels[name] || 'Unknown',
       ]),
     ),
     agentVariants: variants,
@@ -1630,6 +1767,7 @@ export function renderSidebar(
     secondary?: unknown;
     error?: unknown;
     info?: unknown;
+    resolveAgentColor?: (id: string, configured?: string) => unknown;
   },
   configInvalid: boolean,
   compactSidebar: boolean,
@@ -1641,7 +1779,11 @@ export function renderSidebar(
   resolveSessionTitle?: (sessionID: string) => string | undefined,
   /** `sidebarShowHiddenAgents`: include internal Council agents as rows. */
   showHiddenAgents = false,
+  registry?: RemoteAgentRegistry,
 ): JSX.Element {
+  // Session observations and saved teams are candidates, not authority for
+  // roster membership. Reconcile only after both have projected their rows.
+  if (registry) snapshot = reconcileAgentModels(snapshot, registry);
   const configStatusRow = buildConfigStatusRow(configInvalid, theme);
   const hoverBackground = resolveHoverBackground({
     background: theme.background,
@@ -1657,7 +1799,17 @@ export function renderSidebar(
       )
     : null;
   const activeAgents = getActiveSidebarAgentNames(snapshot, visibleRootID);
-  const sidebarAgentNames = getSidebarAgentNames(snapshot, showHiddenAgents);
+  const live =
+    registry && registryResolved(registry)
+      ? new Set(registry.names)
+      : undefined;
+  const { canonicalName } = createTeamDisplayIdentity(
+    snapshot.agentDisplayNames,
+  );
+  const sidebarAgentNames = getSidebarAgentNames(
+    snapshot,
+    showHiddenAgents,
+  ).filter((name) => !live || live.has(name) || live.has(canonicalName(name)));
   const targetsByAgent = new Map(
     getSidebarAgentTargets(snapshot, visibleRootID).map((group) => [
       group.agentName,
@@ -1773,12 +1925,17 @@ export function renderSidebar(
               !expanded && mergedTargets.length === 1 && sessions.length === 1
                 ? sidebarSiblingAnnotation(sessions[0])
                 : undefined;
+            // OpenCode registers display names as visible IDs. Only the
+            // native color lookup uses that ID; sidebar state stays canonical.
+            const displayName = snapshot.agentDisplayNames?.[agentName];
             const rowOptions: AgentRowOptions = {
-              // Label only: every lookup below stays keyed by the canonical
-              // agent ID so models, activity, expansion and history keep
-              // resolving.
-              label: snapshot.agentDisplayNames?.[agentName] || agentName,
-              color: snapshot.agentColors?.[agentName],
+              label: displayName || agentName,
+              color: theme.resolveAgentColor
+                ? theme.resolveAgentColor(
+                    displayName || agentName,
+                    snapshot.agentColors?.[agentName],
+                  )
+                : agentColor(snapshot.agentColors?.[agentName], theme),
               model,
               modelName: modelNames?.get(model),
               variant,
@@ -1914,13 +2071,10 @@ export function renderUpdateBadge(latest: string, color: unknown): JSX.Element {
 // client-side field for the render path (the thin entry uses the light
 // `readTuiGatesOnly` instead and never pulls the multiplexer client).
 export {
-  configStateOfGates,
   loadTuiGates,
   readConfigState,
   retainLastGoodConfigState,
-  type SidebarConfigState,
   type TuiGatesRead,
-  type TuiGatesSnapshot,
 } from './tui-gates';
 
 import {
@@ -1952,59 +2106,11 @@ export function readTuiGates(
   };
 }
 
-const DEFAULT_SIDEBAR_SLOT_ORDER = 900;
-
-/** Extract the spec string from a plugin-list entry: `"spec"` or `[spec, options]`. */
-function pluginSpecOf(entry: unknown): string | undefined {
-  if (typeof entry === 'string') return entry;
-  if (Array.isArray(entry) && typeof entry[0] === 'string') return entry[0];
-  return undefined;
-}
-
-/**
- * Position slim's sidebar section according to its index in the host's
- * effective plugin list (`tuiConfig.plugin`): index 0 → 110 (right after
- * the host's context section, above most third-party plugins), each later
- * index one band of 100 later. This only moves slim's own slot; other
- * plugins retain their own order, and no relative ordering with them is
- * guaranteed. v1 hosts only — the v2 slot claim API has no order
- * parameter. When the spec is absent or the list is unavailable, the
- * historic default (900) applies.
- */
-export function resolveSidebarSlotOrder(
-  pluginList: unknown,
-  pluginName: string,
-): number {
-  if (!Array.isArray(pluginList)) return DEFAULT_SIDEBAR_SLOT_ORDER;
-  const index = pluginList.findIndex((entry) => {
-    const spec = pluginSpecOf(entry);
-    if (spec === undefined) return false;
-    if (spec === pluginName) return true;
-    if (spec.startsWith('file://')) {
-      // Filesystem checkout: match by exact path or basename. A trailing
-      // slash is tolerated; directory names are taken literally.
-      const stripped = spec.replace(/^file:\/\//, '');
-      return stripped === pluginName || path.basename(stripped) === pluginName;
-    }
-    if (path.isAbsolute(spec)) {
-      // Plain local path, as the installer writes for source installs.
-      return path.basename(spec) === pluginName;
-    }
-    // npm spec: strip a trailing @version (never contains a slash). A
-    // scoped package (@scope/name) is a different package and must not
-    // match by basename.
-    const stripped = spec.replace(/@[^/]*$/, '');
-    if (stripped.startsWith('@')) return false;
-    return stripped === pluginName;
-  });
-  if (index === -1) return DEFAULT_SIDEBAR_SLOT_ORDER;
-  return 110 + index * 100;
-}
-
 // Mirrors the OpenCode v2 TUI context surface (dist/tui/context.d.ts);
 // declared locally because the pinned @opencode-ai/plugin dep ships v1
 // types only.
 interface V2TuiThemeTokens {
+  categorical?: readonly { 400?: RGBA }[];
   hue?: {
     interactive: Record<
       100 | 200 | 300 | 400 | 500 | 600 | 700 | 800 | 900,
@@ -2016,15 +2122,9 @@ interface V2TuiThemeTokens {
     muted?: unknown;
     default?: unknown;
     subdued?: unknown;
-    action?: {
-      primary?: { base: unknown };
-      secondary?: { base: unknown };
-    };
     feedback?: {
       success?: { base: unknown };
       warning?: { base: unknown };
-      error?: { base: unknown };
-      info?: { base: unknown };
     };
   };
   background: {
@@ -2046,12 +2146,30 @@ interface V2TuiSlotClaim {
   render: (input: { sessionID: string }) => JSX.Element;
 }
 
+interface V2TuiLocation {
+  directory: string;
+  workspaceID?: string;
+}
+
 interface V2TuiContext extends V2PresetManagerContext {
-  location?: { directory: string };
+  location?: V2TuiLocation;
   client?: unknown;
   data?: V2PresetManagerContext['data'] & {
+    location?: NonNullable<V2PresetManagerContext['data']>['location'] & {
+      default?: () => V2TuiLocation;
+      agent?: {
+        list?: (
+          location?: V2TuiLocation,
+        ) =>
+          | readonly { id: string; hidden?: boolean; color?: string }[]
+          | undefined;
+      };
+    };
     on?: (type: string, handler: (event: unknown) => void) => unknown;
-    session?: NonNullable<HostSessionViews['session']> & {
+    session?: Omit<NonNullable<HostSessionViews['session']>, 'get'> & {
+      get?: (
+        id: string,
+      ) => (HostSessionInfo & { location?: { directory: string } }) | undefined;
       list?: () => Array<{ id?: string; title?: string }>;
     };
   };
@@ -2073,35 +2191,39 @@ interface V2TuiContext extends V2PresetManagerContext {
   };
 }
 
-/** Map v2 theme tokens onto the flat shape `renderSidebar` consumes (v2 has no `accent` token). */
-function v2ThemeView(theme: V2TuiThemeTokens): {
-  accent: unknown;
-  background: unknown;
-  borderActive: unknown;
-  text: unknown;
-  textMuted: unknown;
-  success?: unknown;
-  warning?: unknown;
-  primary?: unknown;
-  secondary?: unknown;
-  error?: unknown;
-  info?: unknown;
-} {
+function v2ThemeView(ctx: V2TuiContext): Parameters<typeof renderSidebar>[2] {
+  const theme = ctx.theme;
   const feedback = theme.text.feedback;
+  const textMuted = theme.text.muted ?? theme.text.subdued;
+  const location = ctx.data?.location;
+  const roster = location?.agent?.list?.(ctx.location ?? location.default?.());
+  const agents = roster?.filter((agent) => !agent.hidden) ?? [];
+  const palette: RGBA[] = [];
+  for (const scale of theme.categorical ?? []) {
+    // The plugin context does not expose the legacy design toggle (step 200).
+    const color = scale[400];
+    if (color && !palette.some((entry) => entry.equals(color))) {
+      palette.push(color);
+    }
+  }
   return {
     accent: theme.hue?.interactive[200],
     background: theme.background.base ?? theme.background.default,
     borderActive: theme.border.base ?? theme.border.default,
     text: theme.text.base ?? theme.text.default,
-    textMuted: theme.text.muted ?? theme.text.subdued,
+    textMuted,
     success: feedback?.success?.base ?? theme.success,
     warning: feedback?.warning?.base ?? theme.warning,
-    // Documented agent colors (`agents.<name>.color`) resolve against these
-    // flat tokens; v2 splits them across text.action and text.feedback.
-    primary: theme.text.action?.primary?.base,
-    secondary: theme.text.action?.secondary?.base,
-    error: feedback?.error?.base,
-    info: feedback?.info?.base,
+    resolveAgentColor: (id, configured) => {
+      const index = agents.findIndex((agent) => agent.id === id);
+      const explicit = roster?.find((agent) => agent.id === id)?.color;
+      if (explicit?.startsWith('#')) return explicit;
+      if (index < 0 && configured?.startsWith('#')) return configured;
+      if (roster?.length && palette.length) {
+        return palette[Math.max(index, 0) % palette.length];
+      }
+      return configured?.startsWith('#') ? configured : textMuted;
+    },
   };
 }
 
@@ -2110,6 +2232,7 @@ interface SidebarRuntimeAdapter {
   version: string;
   getDirectory: () => string;
   getVisibleSession: () => string | undefined;
+  getSessionDirectory?: (sessionID: string) => string | undefined;
   client?: unknown;
   renderer: { requestRender: () => void; getSelection?: () => unknown };
   theme: () => Parameters<typeof renderSidebar>[2];
@@ -2144,6 +2267,7 @@ interface SidebarRuntimeAdapter {
   ) => { model: string; variant?: string | undefined } | undefined;
   getHostSessions?: () => HostSessionViews | undefined;
   subscribeSessionChanges?: (handler: () => void) => () => void;
+  subscribeAgentChanges?: (handler: () => void) => (() => void) | undefined;
   /** v2 hosts only: synchronous session-title lookup against the
    * in-memory session store. Expanded subagent rows prefer the title
    * over the board alias; absent/blank titles keep the alias fallback. */
@@ -2281,6 +2405,8 @@ function createSidebarRuntime(
     disabledCommands: gatesRead.gates.disabledCommands,
   });
   let configRenderPending = false;
+  // Config content changes and host catalog updates bypass the registry TTL.
+  let registryRefreshPending = false;
   const applyConfigState = (fresh = false): boolean => {
     const read = readTuiGates(configDirectory, adapter.hostFlavor, fresh);
     if (read.readFailed) return false;
@@ -2291,6 +2417,8 @@ function createSidebarRuntime(
     ) {
       return false;
     }
+    if (read.fingerprint !== gatesRead.fingerprint)
+      registryRefreshPending = true;
     gatesRead = read;
     const next = retainLastGoodConfigState(
       {
@@ -2344,6 +2472,10 @@ function createSidebarRuntime(
   let disposed = false;
   let unregisterConfigListener = () => {};
   const remoteCache: RemoteModelCache = {};
+  const [remoteRegistry, setRemoteRegistry] = createSignal<{
+    directory: string;
+    registry?: RemoteAgentRegistry;
+  }>();
   const modelNamesCache: ModelNamesCache = { names: new Map() };
   const [modelNames, setModelNames] = createSignal<ReadonlyMap<string, string>>(
     modelNamesCache.names,
@@ -2396,13 +2528,18 @@ function createSidebarRuntime(
         log('[v2][tui] config state read failed', String(err));
       }
     }
+    const forceRemoteRefresh = directoryChanged || registryRefreshPending;
+    // Consume this change before awaiting so a newer notification can queue
+    // another forced read.
+    registryRefreshPending = false;
     nextSnapshot = await hydrateRemoteModels(
       nextSnapshot,
       adapter.client,
       currentDirectory,
       remoteCache,
+      { force: forceRemoteRefresh },
     );
-    if (disposed) return;
+    if (disposed || currentSession !== adapter.getVisibleSession()) return;
     // Fold the live picker selection in BEFORE the change check so a new
     // selection triggers requestRender on this poll (server-side state only
     // learns the switch when the next prompt commits it).
@@ -2416,7 +2553,11 @@ function createSidebarRuntime(
       SIDEBAR_FINISHED_CAP,
     );
     await hydrateModelNames(adapter.client, currentDirectory, modelNamesCache);
-    if (!isRefreshCurrent(currentDirectory, adapter.getDirectory())) {
+    if (
+      disposed ||
+      !isRefreshCurrent(currentDirectory, adapter.getDirectory()) ||
+      currentSession !== adapter.getVisibleSession()
+    ) {
       return;
     }
     const namesBefore = modelNames();
@@ -2427,11 +2568,19 @@ function createSidebarRuntime(
     if (modelNamesCache.names !== namesBefore) {
       setModelNames(modelNamesCache.names);
     }
-    if (adapter.readSessionPreset && currentSession && presetEnabled) {
+    const presetDirectory = currentSession
+      ? adapter.getSessionDirectory?.(currentSession)
+      : undefined;
+    if (
+      adapter.readSessionPreset &&
+      currentSession &&
+      presetDirectory &&
+      presetEnabled
+    ) {
       let state: SessionPresetState | undefined;
       try {
         state = await adapter.readSessionPreset(
-          currentDirectory,
+          presetDirectory,
           currentSession,
         );
       } catch {
@@ -2440,22 +2589,39 @@ function createSidebarRuntime(
       if (
         disposed ||
         currentDirectory !== adapter.getDirectory() ||
-        currentSession !== adapter.getVisibleSession()
+        currentSession !== adapter.getVisibleSession() ||
+        presetDirectory !== adapter.getSessionDirectory?.(currentSession)
       )
         return;
       const previous = sessionPreset();
       if (
-        previous?.directory !== currentDirectory ||
+        previous?.directory !== presetDirectory ||
         previous?.sessionID !== currentSession ||
         JSON.stringify(previous?.state) !== JSON.stringify(state)
       ) {
         setSessionPreset({
-          directory: currentDirectory,
+          directory: presetDirectory,
           sessionID: currentSession,
           state,
         });
         stateChanged = true;
       }
+    } else if (sessionPreset()) {
+      setSessionPreset(undefined);
+      stateChanged = true;
+    }
+    const previousRegistry = remoteRegistry();
+    if (
+      previousRegistry?.directory !== currentDirectory ||
+      (previousRegistry.registry !== remoteCache.registry &&
+        JSON.stringify(previousRegistry.registry) !==
+          JSON.stringify(remoteCache.registry))
+    ) {
+      setRemoteRegistry({
+        directory: currentDirectory,
+        registry: remoteCache.registry,
+      });
+      stateChanged = true;
     }
     const snapshotChanged =
       directoryChanged || !snapshotSectionsEqual(nextSnapshot, snapshot());
@@ -2476,6 +2642,12 @@ function createSidebarRuntime(
   const unsubscribeSessionChanges = sidebarEnabled
     ? adapter.subscribeSessionChanges?.(scheduleRefresh)
     : undefined;
+  const unsubscribeAgentChanges = sidebarEnabled
+    ? adapter.subscribeAgentChanges?.(() => {
+        registryRefreshPending = true;
+        scheduleRefresh();
+      })
+    : undefined;
   const bindConfigListener = () => {
     unregisterConfigListener();
     if (!adapter.subscribeConfigChanges) return;
@@ -2489,7 +2661,7 @@ function createSidebarRuntime(
           log('[v2][tui] config state read failed', String(err));
           return { ok: false, reason: String(err) };
         }
-        if (changed && sidebarEnabled) {
+        if ((changed || registryRefreshPending) && sidebarEnabled) {
           adapter.renderer.requestRender();
           scheduleRefresh();
         }
@@ -2542,9 +2714,12 @@ function createSidebarRuntime(
           const visible = adapter.getVisibleSession();
           const currentSnapshot = snapshot();
           const projection = sessionPreset();
+          const registry = remoteRegistry();
           const isCurrentProjection =
-            projection?.directory === adapter.getDirectory() &&
-            projection.sessionID === visible;
+            projection !== undefined &&
+            visible !== undefined &&
+            projection.sessionID === visible &&
+            projection.directory === adapter.getSessionDirectory?.(visible);
           // Only a settled binding that differs from the default is shown;
           // unbound, loading, or unreadable sessions show the default alone.
           const boundPreset =
@@ -2589,6 +2764,9 @@ function createSidebarRuntime(
             modelNames(),
             adapter.resolveSessionTitle,
             showHiddenAgents,
+            registry?.directory === adapter.getDirectory()
+              ? registry.registry
+              : undefined,
           );
         }),
       )
@@ -2607,6 +2785,7 @@ function createSidebarRuntime(
       disposed = true;
       unregisterConfigListener();
       unsubscribeSessionChanges?.();
+      unsubscribeAgentChanges?.();
       disposeSlot?.();
       if (renderTimer !== undefined) clearInterval(renderTimer);
       if (animationTimer !== undefined) clearInterval(animationTimer);
@@ -2769,12 +2948,29 @@ async function setup(
       hostFlavor: 'v2',
       getDirectory: () => ctx.location?.directory ?? process.cwd(),
       getVisibleSession: () => resolveRouteSessionId(ctx.ui.router.current()),
+      getSessionDirectory: (sessionID) =>
+        ctx.data?.session?.get?.(sessionID)?.location?.directory,
       getHostSessions: () => ({
         visibleSessionID: resolveRouteSessionId(ctx.ui.router.current()),
         session: ctx.data?.session,
       }),
       subscribeSessionChanges: (handler) =>
         subscribeV2SessionEvents(ctx.data, handler),
+      subscribeAgentChanges: (handler) => {
+        // A replacement location announces its catalog after /reload.
+        const off = ctx.data?.on?.('agent.updated', (event) => {
+          const location = (event as { location?: V2TuiContext['location'] })
+            ?.location;
+          if (
+            location?.directory ===
+              (ctx.location?.directory ?? process.cwd()) &&
+            location.workspaceID === ctx.location?.workspaceID
+          ) {
+            handler();
+          }
+        });
+        return typeof off === 'function' ? (off as () => void) : undefined;
+      },
       resolveSessionTitle: (sessionID) => {
         const session = ctx.data?.session;
         // get() reads the same in-memory store as list(); scan list() only
@@ -2800,7 +2996,7 @@ async function setup(
       },
       client: ctx.client,
       renderer: ctx.renderer,
-      theme: () => v2ThemeView(ctx.theme),
+      theme: () => v2ThemeView(ctx),
       navigate: makeRouteNavigator(ctx.ui.router, 'navigate', true),
       registerSlot: (render) =>
         ctx.ui.slot({ append: 'sidebar.content', render }),
@@ -2813,7 +3009,8 @@ async function setup(
         void reconcilePaneWiring();
       },
       readSessionPreset: gatesRead.gates.presetRouting
-        ? (directory, sessionID) => readSessionPreset(ctx, sessionID, directory)
+        ? (directory, sessionID) =>
+            readSessionPreset({ client: ctx.client }, sessionID, directory)
         : undefined,
       getPresetRow: (directory, presetName, sessionPreset) => {
         const name = presetName ?? '(none)';

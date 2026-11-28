@@ -103,22 +103,6 @@ export const AgentOverrideConfigSchema = z
       'Agent display color as #RRGGBB or an OpenCode theme color',
     ),
     description: z.string().min(1).optional(),
-    subagents: z
-      .array(z.string().min(1))
-      .refine((names) => names.every((name) => name.trim().length > 0), {
-        message: 'specialist names must not be empty or whitespace-only',
-      })
-      .refine(
-        (names) => names.every((name) => name.trim().replace(/^@/, '') !== '*'),
-        {
-          message:
-            "'*' is reserved for the delegation-scope wildcard and is not a specialist name",
-        },
-      )
-      .optional()
-      .describe(
-        "Built-in orchestrator only: allowed specialist names for its delegation scope (allowlist). Compiled into the `task` permission stance; an explicit `permission.task` entry wins. Rendered as the agent's scoped <Agents> catalog. Entries accept internal names, display names, or @-mentions. `'*'` is reserved.",
-      ),
     permission: PermissionConfigSchema.optional(), // tool-level permission rules enforced by the SDK
   })
   .strict();
@@ -129,6 +113,7 @@ export const MultiplexerTypeSchema = z.enum([
   'tmux',
   'zellij',
   'herdr',
+  'rex',
   'kitty',
   'wezterm',
   'orca',
@@ -177,15 +162,24 @@ const MultiplexerViewerSchema = z.enum(['tui', 'mini']);
 export type MultiplexerViewer = z.infer<typeof MultiplexerViewerSchema>;
 
 /**
+ * Which subagents get a pane, in the shared `"*"` / `"!name"` list syntax.
+ * `["*"]` (default) opens a pane for every child, `["*", "!explorer"]` skips
+ * the excluded ones, and `["oracle", "fixer"]` opens panes only for the
+ * listed names. The filtered-out child still runs; only its pane is skipped.
+ */
+const MultiplexerAgentsSchema = z.array(z.string());
+
+/**
  * Invalid `type` / `layout` / `main_pane_size` / `cmux_tui_binary` / `viewer` /
- * `equalize_panes` values disable pane management with one diagnostic.
+ * `equalize_panes` / `agents` values disable pane management with one
+ * diagnostic.
  */
 export const MULTIPLEXER_INVALID_VALUE_MESSAGE =
   'Invalid multiplexer config value; pane management is disabled. Expected ' +
-  'type (auto|tmux|zellij|herdr|kitty|wezterm|orca|cmux-tui|none), layout ' +
+  'type (auto|tmux|zellij|herdr|rex|kitty|wezterm|orca|cmux-tui|none), layout ' +
   '(main-horizontal|main-vertical|tiled|even-horizontal|even-vertical), ' +
   'main_pane_size (20-80), cmux_tui_binary (non-empty string), ' +
-  'viewer (tui|mini), equalize_panes (boolean).';
+  'viewer (tui|mini), equalize_panes (boolean), agents (string array).';
 
 export const MULTIPLEXER_RENAMED_TYPE_MESSAGE =
   'multiplexer.type "cmux" was renamed to "cmux-tui"; update your config.';
@@ -257,6 +251,12 @@ function invalidMultiplexerKeys(config: Record<string, unknown>): string[] {
   ) {
     invalid.push('equalize_panes');
   }
+  if (
+    'agents' in config &&
+    !MultiplexerAgentsSchema.safeParse(config.agents).success
+  ) {
+    invalid.push('agents');
+  }
   return invalid;
 }
 
@@ -265,9 +265,9 @@ function invalidMultiplexerKeys(config: Record<string, unknown>): string[] {
  *
  * Semantics (spec "配置面"):
  * - an invalid `type` / `layout` / `main_pane_size` / `cmux_tui_binary` /
- *   `viewer` / `equalize_panes` value (or a non-object `multiplexer` value)
- *   disables pane management (`type: "none"`) with a once-per-process
- *   diagnostic instead of failing the whole plugin config;
+ *   `viewer` / `equalize_panes` / `agents` value (or a non-object
+ *   `multiplexer` value) disables pane management (`type: "none"`) with a
+ *   once-per-process diagnostic instead of failing the whole plugin config;
  * - the old `cmux` type value is a hard rename to `cmux-tui` (no alias): it
  *   goes through the same invalid-value path, plus a specific
  *   once-per-process diagnostic naming the replacement.
@@ -335,6 +335,12 @@ export const MultiplexerConfigStrictSchema = z.object({
   equalize_panes: MultiplexerEqualizePanesSchema.default(true).describe(
     'Herdr only: re-equalize the agent panes after each spawn and ' +
       'agent-pane close. Set false to keep manual pane sizes.',
+  ),
+  agents: MultiplexerAgentsSchema.default(['*']).describe(
+    'Which subagents get a pane: ["*"] (default) opens one for every child, ' +
+      '["*", "!explorer"] opens one for every child except the excluded ' +
+      'names, and ["oracle", "fixer"] opens one only for the listed names. A ' +
+      'filtered-out subagent still runs; only its pane is skipped.',
   ),
   zellij_pane_mode: z
     .never({ error: 'multiplexer.zellij_pane_mode was removed' })
@@ -522,7 +528,7 @@ const BackgroundJobsConfigStrictSchema = z.object({
     .enum(['native', 'off'])
     .optional()
     .describe(
-      'Background-task lifecycle mode. "native" (default on OpenCode v2) relies on host delegation, with task_status, task_cancel, task_reply and task_report. Cancellation reports request acceptance, not confirmed interruption. "off" registers no Slim task tools and disables session-preset routing on v2. Agent inference settings still register normally.',
+      'Slim task controls: "native" (default) exposes task_status, task_cancel, task_reply and task_report; "off" registers none. Both use the native OpenCode lifecycle. Session preset routing defaults to on in native and off in off; sessionPresetRouting overrides that default.',
     ),
   enabled: z
     .never({
@@ -644,7 +650,7 @@ function emitBackgroundJobsDiagnostic(message: string): void {
 }
 
 /** Issue #1291: drop invalid `backgroundJobs` keys instead of rejecting the whole config layer. */
-export function sanitizeBackgroundJobsConfig(value: unknown): unknown {
+function sanitizeBackgroundJobsConfig(value: unknown): unknown {
   if (value === undefined) return value;
   if (!isPlainConfigObject(value)) {
     emitBackgroundJobsDiagnostic(
@@ -670,8 +676,6 @@ export const BackgroundJobsConfigSchema = z.preprocess(
   BackgroundJobsConfigStrictSchema,
 );
 
-export type BackgroundJobsConfig = z.infer<typeof BackgroundJobsConfigSchema>;
-
 /** Resolved background-task lifecycle mode. */
 export type BackgroundJobsMode = 'managed' | 'native' | 'off';
 
@@ -684,22 +688,10 @@ export const FailoverConfigSchema = z
       .min(0)
       .default(3)
       .describe(
-        'Number of current-model retries allowed before Slim switches to ' +
-          'the next fallback model (or aborts when no chain is configured). ' +
-          'The budget is shared across the whole fallback chain and is not ' +
-          'reset by a model switch; it resets only on a successful ' +
-          'assistant response, session deletion, or a new user turn. 0 ' +
-          'switches immediately.',
-      ),
-    initialRetryDelayMs: z
-      .number()
-      .int()
-      .min(0)
-      .default(0)
-      .describe(
-        'Delay in milliseconds before triggering the first fallback on a ' +
-          'failover-worthy error. Gives intercepting plugins time to recover ' +
-          'the current model before the fallback chain advances. 0 disables.',
+        'Host retries tolerated before a model switch. Shared across the ' +
+          'fallback chain and user turns; successful execution or response, ' +
+          'session deletion, or fresh descent from the configured primary ' +
+          're-arms it. 0 switches immediately.',
       ),
     retryDelayMs: z
       .number()
@@ -707,18 +699,8 @@ export const FailoverConfigSchema = z
       .min(0)
       .default(500)
       .describe(
-        'Delay in milliseconds between consecutive fallback attempts ' +
-          'after the initial trigger. 0 disables.',
-      ),
-    continuationPolicy: z
-      .enum(['retry-primary', 'stick-to-fallback'])
-      .default('retry-primary')
-      .describe(
-        'Model policy for unpinned OpenCode v1 internal continuations ' +
-          '(for example, background completion and lifecycle wakes) after ' +
-          'a confirmed fallback. "retry-primary" lets the host try the ' +
-          'configured primary again; "stick-to-fallback" keeps the ' +
-          'confirmed fallback until a new external user turn.',
+        'Delay in milliseconds for the native retry decision when Slim ' +
+          'switches or reconciles fallback. 0 disables that delay.',
       ),
     reprobe: z
       .object({
@@ -780,17 +762,6 @@ const CompanionConfigSchema = z.object({
 
 export type CompanionConfig = z.infer<typeof CompanionConfigSchema>;
 
-export const WebfetchConfigSchema = z
-  .object({
-    enabled: z
-      .boolean()
-      .default(true)
-      .describe(
-        'When false, skip loading this enhanced webfetch and its JSDOM probe so OpenCode uses its built-in version. disabled_tools: ["webfetch"] has the same cold behavior.',
-      ),
-  })
-  .strict();
-
 const AcpAgentPermissionModeSchema = z.enum(['ask', 'allow', 'reject']);
 
 export const MAX_ACP_TIMEOUT_MS = 2_147_483_647;
@@ -847,13 +818,11 @@ export const DISABLED_HOOKS_VALUES = [
   'deepwork-goal',
   'chat-headers',
   'cache-monitor',
-  'json-error-recovery',
   'tool-loop-guard',
   'search-path-guard',
   'absolute-path-rescue',
   'apply-patch',
   'council-inject',
-  'auto-update-checker',
 ] as const;
 
 /** Valid `disabled_commands` entries; single source for the enum and the loader. */
@@ -871,6 +840,18 @@ const RawPluginConfigSchema = z
   .object({
     preset: z.string().optional(),
     setDefaultAgent: z.boolean().optional(),
+    sessionPresetRouting: z
+      .boolean()
+      .optional()
+      .describe(
+        'Enable per-session preset binding and inference routing independently of Slim task controls. When absent, follows backgroundJobs.mode (native enables routing, off disables it). The static preset still applies at startup.',
+      ),
+    replaceBuiltinSubagents: z
+      .boolean()
+      .optional()
+      .describe(
+        'Hide undeclared OpenCode general and explore subagents in favor of Slim specialists. Set false to leave the host roster untouched. Default true.',
+      ),
     questionTimeoutMs: z
       .union([z.literal(0), z.number().int().min(60_000).max(2_147_483_647)])
       .optional()
@@ -905,25 +886,19 @@ const RawPluginConfigSchema = z
       .boolean()
       .optional()
       .describe(
-        'v2 only: master switch for the live config-file watcher that reloads runtime model/preset profiles when oh-my-opencode-slim.json(c) changes on disk. When false, v2 does not watch config files and file edits apply only after a restart; explicit /preset writes still refresh the current generation where applicable. Defaults to true.',
+        'Master switch for the config-file watcher that reloads model/preset profiles. With no session-preset, sidebar, or retry consumer, no watcher or profile seed is constructed. Set false to apply file edits only after restart; explicit preset applications remain available.',
       ),
     stripOrchestratorModel: z
       .boolean()
       .optional()
       .describe(
-        'When true, omit orchestrator.model and orchestrator.variant from the SDK config so OpenCode uses the session model selected with /model after subagent dispatch. An explicitly selected preset that sets orchestrator.model is preserved. Defaults to false.',
-      ),
-    routingBlock: z
-      .boolean()
-      .optional()
-      .describe(
-        "When false, removes the <Agents> routing block from the built-in orchestrator prompt. The host's native subagent roster (appended to the subagent tool description) still lists every enabled agent, but it carries no Delegate/Don't routing criteria — set false only to drop stock routing claims that drift against custom agent prompts, or to trim tokens. No effect when an orchestrator.md override already replaces the whole prompt. Defaults to true.",
+        'When true, omit the orchestrator model and variant from agent registration unless the selected resolved preset defines orchestrator.model. This does not clear session selections or remove configured fallback entries. Defaults to false.',
       ),
     autoUpdate: z
       .boolean()
       .optional()
       .describe(
-        'Master switch for OMOS plugin updates: when false, all update checks, update notices, and automatic installation stay off. Listing "auto-update-checker" in disabled_hooks independently disables the same update hook — neither setting strengthens or weakens the other. Defaults to true.',
+        'Master switch for OMOS plugin updates: when false, all update checks, update notices, and automatic installation stay off. Defaults to true.',
       ),
     presets: z.record(z.string(), PresetSchema).optional(),
     agents: z.record(z.string(), AgentOverrideConfigSchema).optional(),
@@ -966,13 +941,23 @@ const RawPluginConfigSchema = z
       .describe(
         'Skill names to disable completely. Disabled skills are not granted to agents, even when referenced by presets or agent overrides.',
       ),
+    autoinvoke_skills: z
+      .union([
+        z.boolean(),
+        z.array(z.string()),
+        z.record(z.string(), z.boolean()),
+      ])
+      .optional()
+      .describe(
+        'Control whether registered bundled skills are advertised in the model\'s <available_skills> system prompt list (OpenCode Skill.Info.autoinvoke). Accepts a boolean for all bundled skills, a list using the shared "*" / "!name" filter syntax (e.g. ["*", "!deepwork"] or ["codemap"]), or a map of skill names (or "*") to booleans. Skills with autoinvoke set to false remain registered and manually invocable.',
+      ),
     disabled_hooks: z
       .array(z.enum(DISABLED_HOOKS_VALUES))
       .optional()
       .describe(
         'Hook names to disable completely. Valid values: ' +
           DISABLED_HOOKS_VALUES.join(', ') +
-          '. "phase-reminder" is not registered, so orchestrator phase reminders are never injected; "foreground-fallback" prevents the fallback manager and its retry hook from being constructed at all, so no automatic intervention runs on any host (fallback.enabled = false still leaves the retry bookkeeping registered on v2 hosts, where a live per-session enable can switch it back on); "chat-headers" is not registered, so the Copilot x-initiator header is never stamped (v1 chat.headers and the v2 model.request bridge); "cache-monitor" stops the prompt-cache bust watchdog, so cache warnings are never logged; the on-demand tool guards ("json-error-recovery", "tool-loop-guard", "search-path-guard", "absolute-path-rescue", "apply-patch" — v1 apply_patch / v2 patch) stop intercepting tool calls entirely, so malformed output, repeated identical calls, and invalid or guessed paths surface raw to the model; "council-inject" is not registered, so the keyword-triggered Council Mode injection is never appended to orchestrator messages; "auto-update-checker" stops the same OMOS update hook that autoUpdate: false covers — all update checks, update notices, and automatic installation — so either switch alone turns it off. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
+          '. "phase-reminder" is not registered, so orchestrator phase reminders are never injected; "foreground-fallback" prevents the fallback manager and its retry hook from being constructed at all, so no automatic intervention runs on any host (fallback.enabled = false still leaves the retry bookkeeping registered on v2 hosts, where a live per-session enable can switch it back on); "chat-headers" is not registered, so the Copilot x-initiator header is never stamped (v1 chat.headers and the v2 model.request bridge); "cache-monitor" stops the prompt-cache bust watchdog, so cache warnings are never logged; the on-demand tool guards ("tool-loop-guard", "search-path-guard", "absolute-path-rescue", "apply-patch" — v1 apply_patch / v2 patch) stop intercepting tool calls entirely, so repeated identical calls and invalid or guessed paths surface raw to the model; "council-inject" is not registered, so the keyword-triggered Council Mode injection is never appended to orchestrator messages. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
       ),
     disabled_commands: z
       .array(z.enum(DISABLED_COMMANDS_VALUES))
@@ -989,7 +974,12 @@ const RawPluginConfigSchema = z
     fallback: FailoverConfigSchema.optional(),
     council: CouncilConfigSchema.optional(),
     companion: CompanionConfigSchema.optional(),
-    webfetch: WebfetchConfigSchema.optional(),
+    webfetch: z
+      .never({
+        error:
+          'webfetch config was removed; use disabled_tools: ["webfetch"] to use the native host tool',
+      })
+      .optional(),
     acpAgents: AcpAgentsConfigSchema.optional(),
     // `marketplace: false` is the natural guess for the kill switch; read
     // it as `{ enabled: false }` instead of rejecting the whole file.
