@@ -629,25 +629,20 @@ function getProcessFallbacksInProgress(): Set<string> {
 
 export type ForegroundFallbackModel = string | { id: string; variant?: string };
 
-type FallbackReprobe =
-  | { state: 'waiting'; deadline: number }
-  | {
-      state: 'switching' | 'awaiting-execution';
-      deadline: number;
-      attempt: number;
-      epoch: number;
-      afterStepID?: string;
-      stepID?: string;
-    }
-  | { state: 'blocked' };
-
 type FallbackDescent = {
   model: string;
   variant?: string;
   fallback: string;
   fallbackVariant?: string;
   midTurnAt?: number;
-  reprobe?: FallbackReprobe;
+  /** The next internal admission allowed to re-probe the original model. */
+  reprobeAt?: number;
+  /** Permanent billing and request-scoped failures do not schedule re-probes. */
+  reprobeBlocked?: boolean;
+  /** A primary selection is not recovery until that primary step succeeds. */
+  reprobeAttempt?: { epoch: number; stepID?: string };
+  /** A probe failed, but rollback is not confirmed by the host yet. */
+  reprobeRollback?: { blocked: boolean };
 };
 
 export type ForegroundFallbackOptions = {
@@ -676,7 +671,7 @@ export type ForegroundFallbackOptions = {
   retryDelayMs?: number;
   /** Enables steering of host retry decisions. */
   v2RetryEnabled?: boolean;
-  /** Delay before the v2 host may re-probe the original model after fallback. */
+  /** Opts into per-session primary re-probes after this many hours. */
   reprobeAfterHours?: number;
   timers?: ForegroundFallbackTimers;
 };
@@ -693,6 +688,7 @@ export class ForegroundFallbackManager {
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
   private readonly v2RetryEnabled: boolean;
+  private readonly reprobeIntervalMs?: number;
   private readonly chainSource: Record<
     string,
     ReadonlyArray<ForegroundFallbackModel>
@@ -715,7 +711,6 @@ export class ForegroundFallbackManager {
   private readonly awaitingRun = new Set<string>();
   private readonly restoreTimers = new Map<string, TimerHandle>();
   private readonly restoring = new Set<string>();
-  private reprobeSequence = 0;
   /** Provider failure timestamps survive internal returns to the primary. */
   private readonly downProviders = new Map<string, Map<string, number>>();
   /** sessionID → agent name observed from the host. */
@@ -938,7 +933,37 @@ export class ForegroundFallbackManager {
   }
 
   /** Model switches persist across external turns. */
-  noteExternalTurn(sessionID: string, model?: string): void {
+  noteExternalTurn(sessionID: string, model?: string, variant?: string): void {
+    const descent = this.descent.get(sessionID);
+    const activeFallback = this.activeFallback.get(sessionID);
+    const manualSelection =
+      model !== undefined &&
+      (activeFallback !== model ||
+        (descent !== undefined &&
+          (variant ?? 'default') !== (descent.fallbackVariant ?? 'default')));
+    if (this.reprobeIntervalMs !== undefined && manualSelection) {
+      this.descent.delete(sessionID);
+      this.restoredFrom.delete(sessionID);
+      this.activeFallback.delete(sessionID);
+      this.downProviders.delete(sessionID);
+      this.clearRestoreTimer(sessionID);
+      this.sessionModel.set(sessionID, model);
+      return;
+    }
+    if (
+      descent &&
+      !descent.reprobeBlocked &&
+      this.reprobeIntervalMs !== undefined &&
+      (descent.reprobeAt !== undefined || descent.reprobeAttempt !== undefined)
+    ) {
+      this.descent.set(sessionID, {
+        ...descent,
+        reprobeAt: this.now() + this.reprobeIntervalMs,
+        reprobeAttempt: undefined,
+        reprobeRollback: undefined,
+      });
+    }
+    if (model !== undefined) this.sessionModel.set(sessionID, model);
     if (model !== undefined && this.activeFallback.get(sessionID) !== model) {
       this.activeFallback.delete(sessionID);
       this.downProviders.delete(sessionID);
@@ -963,26 +988,6 @@ export class ForegroundFallbackManager {
     this.restoredFrom.delete(sessionID);
     this.rememberUserMessage(sessionID, messageID);
     this.turnEpoch.set(sessionID, (this.turnEpoch.get(sessionID) ?? 0) + 1);
-    const descent = this.descent.get(sessionID);
-    const reprobe = descent?.reprobe;
-    if (
-      descent &&
-      reprobe &&
-      (reprobe.state === 'switching' || reprobe.state === 'awaiting-execution')
-    ) {
-      this.descent.set(sessionID, {
-        ...descent,
-        reprobe: this.nextReprobeHold(),
-      });
-    }
-  }
-
-  /** Probe only on a Slim-recognized internal v2 admission. Model snapshots
-   *  are intentionally excluded: the context bridge can report a learned
-   *  primary model during the probe, which is not an explicit user choice. */
-  async prepareV2InternalContinuation(sessionID: string): Promise<void> {
-    if (this.reprobeIntervalMs === undefined || this.disposed) return;
-    await this.restoreV2(sessionID, true);
   }
 
   private isCurrentTurn(sessionID: string, epoch: number): boolean {
@@ -1006,6 +1011,7 @@ export class ForegroundFallbackManager {
       onSessionModelChanged,
       retryDelayMs = 500,
       v2RetryEnabled = false,
+      reprobeAfterHours,
       timers,
     } = options;
     this.input = input;
@@ -1013,6 +1019,10 @@ export class ForegroundFallbackManager {
     this.maxRetries = maxRetries;
     this.retryDelayMs = retryDelayMs;
     this.v2RetryEnabled = v2RetryEnabled;
+    this.reprobeIntervalMs =
+      reprobeAfterHours === undefined
+        ? undefined
+        : reprobeAfterHours * 60 * 60 * 1000;
     this.chainSource = chains;
     this.onSessionModelChanged = onSessionModelChanged;
     if (coordinator) {
@@ -1080,22 +1090,24 @@ export class ForegroundFallbackManager {
   restoreTarget(
     sessionID: string,
     midTurn = false,
+    allowReprobe = false,
   ): { model: string; variant?: string } | undefined {
     const descent = this.descent.get(sessionID);
-    const reprobe = descent?.reprobe;
     const reprobeDue =
-      this.reprobeIntervalMs !== undefined &&
-      midTurn &&
-      reprobe?.state === 'waiting' &&
-      this.now() >= reprobe.deadline;
+      allowReprobe &&
+      descent?.reprobeAt !== undefined &&
+      this.now() >= descent.reprobeAt;
     if (
       !descent ||
       this.disposed ||
-      (this.reprobeIntervalMs !== undefined && !reprobeDue) ||
-      (!reprobeDue &&
-        (midTurn
-          ? descent.midTurnAt === undefined || this.now() < descent.midTurnAt
-          : this.busy.has(sessionID))) ||
+      descent.reprobeBlocked === true ||
+      descent.reprobeAttempt !== undefined ||
+      descent.reprobeRollback !== undefined ||
+      (descent.reprobeAt !== undefined && !reprobeDue) ||
+      (midTurn
+        ? !reprobeDue &&
+          (descent.midTurnAt === undefined || this.now() < descent.midTurnAt)
+        : this.busy.has(sessionID)) ||
       this.awaitingRun.has(sessionID) ||
       this.isFallbackInProgress(sessionID) ||
       (!reprobeDue &&
@@ -1110,72 +1122,57 @@ export class ForegroundFallbackManager {
     };
   }
 
-  private nextReprobeHold(): FallbackReprobe {
-    return this.reprobeIntervalMs === undefined
-      ? { state: 'blocked' }
-      : { state: 'waiting', deadline: this.now() + this.reprobeIntervalMs };
-  }
-
-  private clearReprobeForManualSelection(
-    sessionID: string,
-    model: string,
-  ): void {
-    this.descent.delete(sessionID);
-    this.clearRestoreTimer(sessionID);
-    this.activeFallback.delete(sessionID);
-    this.downProviders.delete(sessionID);
-    this.sessionModel.set(sessionID, model);
-  }
-
-  private currentReprobeAttempt(
-    sessionID: string,
-    attempt: number,
-  ):
-    | {
-        descent: FallbackDescent;
-        reprobe: Extract<FallbackReprobe, { attempt: number }>;
-      }
-    | undefined {
-    const descent = this.descent.get(sessionID);
-    const reprobe = descent?.reprobe;
-    if (
-      !descent ||
-      !reprobe ||
-      (reprobe.state !== 'switching' &&
-        reprobe.state !== 'awaiting-execution') ||
-      reprobe.attempt !== attempt
-    )
-      return;
-    return { descent, reprobe };
-  }
-
-  private resetReprobeAttempt(sessionID: string, attempt: number): void {
-    const current = this.currentReprobeAttempt(sessionID, attempt);
-    if (!current) return;
-    this.descent.set(sessionID, {
-      ...current.descent,
-      reprobe: this.nextReprobeHold(),
-    });
-  }
-
-  private isActiveReprobeFailure(sessionID: string, model: string): boolean {
-    const descent = this.descent.get(sessionID);
-    const reprobe = descent?.reprobe;
-    return Boolean(
-      this.reprobeIntervalMs !== undefined &&
-        descent?.model === model &&
-        this.sessionModel.get(sessionID) === model &&
-        reprobe &&
-        (reprobe.state === 'switching' ||
-          reprobe.state === 'awaiting-execution') &&
-        reprobe.epoch === (this.turnEpoch.get(sessionID) ?? 0),
-    );
-  }
-
   private clearRestoreTimer(sessionID: string): void {
     const timer = this.restoreTimers.get(sessionID);
     if (timer !== undefined) this.clearTimer(timer);
     this.restoreTimers.delete(sessionID);
+  }
+
+  private markReprobeAttempt(
+    sessionID: string,
+    descent: FallbackDescent,
+    epoch: number,
+  ): void {
+    if (
+      this.descent.get(sessionID) !== descent ||
+      !this.isCurrentTurn(sessionID, epoch)
+    )
+      return;
+    this.descent.set(sessionID, {
+      ...descent,
+      reprobeAt: undefined,
+      reprobeAttempt: { epoch },
+    });
+    this.sessionModel.set(sessionID, descent.model);
+    this.onSessionModelChanged?.(sessionID, descent.model, {
+      agentName: this.sessionAgent.get(sessionID),
+      variant: descent.variant,
+    });
+    log('[foreground-fallback] v2 primary re-probe selected', {
+      sessionID,
+      model: descent.model,
+    });
+  }
+
+  /** A timed re-probe is attempted only at an internal continuation boundary. */
+  async prepareV2InternalContinuation(sessionID: string): Promise<void> {
+    const descent = this.descent.get(sessionID);
+    if (descent?.reprobeRollback && descent.reprobeAttempt) {
+      await this.rollbackV2Reprobe(
+        sessionID,
+        descent,
+        descent.reprobeAttempt.epoch,
+        descent.reprobeRollback.blocked,
+      );
+      return;
+    }
+    if (
+      !descent ||
+      descent.reprobeAt === undefined ||
+      this.now() < descent.reprobeAt
+    )
+      return;
+    await this.restoreV2(sessionID, true, true);
   }
 
   private commitRestore(
@@ -1198,14 +1195,25 @@ export class ForegroundFallbackManager {
     });
   }
 
-  private async restoreV2(sessionID: string, midTurn = false): Promise<void> {
+  private async restoreV2(
+    sessionID: string,
+    midTurn = false,
+    allowReprobe = false,
+  ): Promise<void> {
     const descent = this.descent.get(sessionID);
     if (!descent || this.disposed || this.restoring.has(sessionID)) return;
-    const target = this.restoreTarget(sessionID, midTurn);
+    const reprobeEpoch = this.turnEpoch.get(sessionID) ?? 0;
+    const target = this.restoreTarget(sessionID, midTurn, allowReprobe);
     if (!target) {
       if (midTurn) return;
-      // Configured re-probes run only at an internal continuation boundary.
-      if (this.reprobeIntervalMs !== undefined) return;
+      // A configured re-probe happens only at an internal admission. Do not
+      // schedule the ordinary provider-mark expiry callback for this descent.
+      if (
+        descent.reprobeAt !== undefined ||
+        descent.reprobeBlocked ||
+        descent.reprobeRollback
+      )
+        return;
       const provider = parseModelReference(descent.model)?.providerID;
       const markedAt = provider
         ? this.downProviders.get(sessionID)?.get(provider)
@@ -1233,23 +1241,10 @@ export class ForegroundFallbackManager {
     ).experimental_v2?.switchModel;
     const session = getClient(this.input).session;
     if (!switchModel || typeof session.get !== 'function') return;
-    const reprobe =
-      this.reprobeIntervalMs === undefined ? undefined : descent.reprobe;
-    const probeAttempt =
-      reprobe?.state === 'waiting'
-        ? {
-            state: 'switching' as const,
-            deadline: reprobe.deadline,
-            attempt: ++this.reprobeSequence,
-            epoch: this.turnEpoch.get(sessionID) ?? 0,
-            afterStepID: this.v2Steps.get(sessionID)?.assistantMessageID,
-          }
-        : undefined;
-    if (probeAttempt)
-      this.descent.set(sessionID, { ...descent, reprobe: probeAttempt });
     this.restoring.add(sessionID);
     let keepMarker = false;
-    let probeSwitchRequest: Promise<unknown> | undefined;
+    let reprobeSwitch: Promise<unknown> | undefined;
+    let reconcileStaleReprobe = false;
     try {
       const result = await withTimeout(
         session.get({ path: { id: sessionID } }),
@@ -1262,17 +1257,11 @@ export class ForegroundFallbackManager {
         result.error ||
         !isRecord(data) ||
         !isRecord(data.model) ||
-        (probeAttempt
-          ? !this.currentReprobeAttempt(sessionID, probeAttempt.attempt) ||
-            probeAttempt.epoch !== (this.turnEpoch.get(sessionID) ?? 0) ||
-            this.disposed
-          : this.descent.get(sessionID) !== descent ||
-            !this.restoreTarget(sessionID, midTurn))
-      ) {
-        if (probeAttempt)
-          this.resetReprobeAttempt(sessionID, probeAttempt.attempt);
+        this.descent.get(sessionID) !== descent ||
+        (allowReprobe && !this.isCurrentTurn(sessionID, reprobeEpoch)) ||
+        !this.restoreTarget(sessionID, midTurn, allowReprobe)
+      )
         return;
-      }
       const current = data.model;
       const hostModel =
         typeof current.providerID === 'string' && typeof current.id === 'string'
@@ -1288,14 +1277,11 @@ export class ForegroundFallbackManager {
         hostModel === descent.model &&
         (current.variant ?? 'default') === (descent.variant ?? 'default')
       ) {
-        if (probeAttempt) {
-          this.descent.delete(sessionID);
-          this.activeFallback.delete(sessionID);
-          this.sessionModel.set(sessionID, hostModel);
-          this.clearRestoreTimer(sessionID);
-          return;
+        if (allowReprobe) {
+          this.markReprobeAttempt(sessionID, descent, reprobeEpoch);
+        } else {
+          this.commitRestore(sessionID, descent);
         }
-        this.commitRestore(sessionID, descent);
         return;
       }
       if (
@@ -1310,87 +1296,90 @@ export class ForegroundFallbackManager {
         return;
       }
       const ref = parseModelReference(target.model);
-      if (!ref) {
-        if (probeAttempt)
-          this.resetReprobeAttempt(sessionID, probeAttempt.attempt);
+      if (!ref) return;
+      if (
+        allowReprobe &&
+        (!this.isCurrentTurn(sessionID, reprobeEpoch) ||
+          this.descent.get(sessionID) !== descent ||
+          !this.restoreTarget(sessionID, midTurn, allowReprobe))
+      )
         return;
-      }
-      if (midTurn && !probeAttempt) this.restoredFrom.set(sessionID, descent);
-      probeSwitchRequest = switchModel(sessionID, {
+      if (midTurn && !allowReprobe) this.restoredFrom.set(sessionID, descent);
+      reprobeSwitch = switchModel(sessionID, {
         providerID: ref.providerID,
         id: ref.modelID,
         ...(target.variant ? { variant: target.variant } : {}),
       });
       await withTimeout(
-        probeSwitchRequest,
+        reprobeSwitch,
         HOST_CALL_TIMEOUT_MS,
         'foreground restore model switch timed out',
         this.timerSeam,
       );
-      if (probeAttempt) {
-        const current = this.currentReprobeAttempt(
-          sessionID,
-          probeAttempt.attempt,
-        );
-        if (
-          !this.disposed &&
-          current &&
-          probeAttempt.epoch === (this.turnEpoch.get(sessionID) ?? 0)
-        ) {
-          if (current.reprobe.state === 'switching') {
-            this.descent.set(sessionID, {
-              ...current.descent,
-              reprobe: { ...current.reprobe, state: 'awaiting-execution' },
-            });
-          }
-          this.sessionModel.set(sessionID, descent.model);
-          this.onSessionModelChanged?.(sessionID, descent.model, {
-            agentName: this.sessionAgent.get(sessionID),
-            variant: descent.variant,
-          });
+      if (
+        !this.disposed &&
+        this.descent.get(sessionID) === descent &&
+        this.isCurrentTurn(sessionID, reprobeEpoch)
+      ) {
+        if (allowReprobe) {
+          this.markReprobeAttempt(sessionID, descent, reprobeEpoch);
+        } else {
+          // The triggering step reset old quota; retain evidence from the ACK wait.
+          this.commitRestore(sessionID, descent, midTurn);
+          keepMarker = true;
         }
-      } else if (!this.disposed && this.descent.get(sessionID) === descent) {
-        // The triggering step reset old quota; retain evidence from the ACK wait.
-        this.commitRestore(sessionID, descent, midTurn);
-        keepMarker = true;
+      } else if (allowReprobe) {
+        // The host accepted the primary switch after a newer turn superseded
+        // this probe. Reconcile only after releasing the old restore lock.
+        reconcileStaleReprobe = true;
       }
     } catch (error) {
       // A timed-out switch may still have landed on the host.
       keepMarker = error instanceof OperationTimeoutError;
       if (
-        probeAttempt &&
-        this.currentReprobeAttempt(sessionID, probeAttempt.attempt) &&
-        probeAttempt.epoch === (this.turnEpoch.get(sessionID) ?? 0)
+        allowReprobe &&
+        error instanceof OperationTimeoutError &&
+        reprobeSwitch
       ) {
-        const current = this.currentReprobeAttempt(
-          sessionID,
-          probeAttempt.attempt,
-        );
-        if (current?.reprobe.state === 'switching') {
-          this.descent.set(sessionID, {
-            ...current.descent,
-            reprobe: keepMarker
-              ? { ...current.reprobe, state: 'awaiting-execution' }
-              : this.nextReprobeHold(),
+        // A newer turn may have replaced the descent before timeout. Track
+        // settlement anyway; the reconciliation path checks current ownership.
+        void reprobeSwitch
+          .then(
+            () => this.reconcileLatePrimarySwitch(sessionID, descent),
+            () => undefined,
+          )
+          .catch((lateError) => {
+            log(
+              '[foreground-fallback] late primary probe reconciliation failed',
+              {
+                sessionID,
+                error: stringifyError(lateError),
+              },
+            );
           });
-        }
       }
       if (
-        probeAttempt &&
-        error instanceof OperationTimeoutError &&
-        probeSwitchRequest
+        allowReprobe &&
+        this.descent.get(sessionID) === descent &&
+        this.isCurrentTurn(sessionID, reprobeEpoch) &&
+        this.reprobeIntervalMs !== undefined
       ) {
-        void probeSwitchRequest.then(
-          () => {},
-          () => {
-            const current = this.currentReprobeAttempt(
-              sessionID,
-              probeAttempt.attempt,
-            );
-            if (current?.reprobe.stepID === undefined)
-              this.resetReprobeAttempt(sessionID, probeAttempt.attempt);
-          },
-        );
+        if (error instanceof OperationTimeoutError && reprobeSwitch) {
+          const pendingRollback: FallbackDescent = {
+            ...descent,
+            reprobeAt: undefined,
+            reprobeAttempt: { epoch: reprobeEpoch },
+            reprobeRollback: { blocked: false },
+          };
+          this.descent.set(sessionID, pendingRollback);
+        } else {
+          this.descent.set(sessionID, {
+            ...descent,
+            reprobeAt: this.now() + this.reprobeIntervalMs,
+            reprobeAttempt: undefined,
+            reprobeRollback: undefined,
+          });
+        }
       }
       log('[foreground-fallback] v2 restore failed', {
         sessionID,
@@ -1400,6 +1389,16 @@ export class ForegroundFallbackManager {
       if (!keepMarker && this.restoredFrom.get(sessionID) === descent)
         this.restoredFrom.delete(sessionID);
       this.restoring.delete(sessionID);
+      if (reconcileStaleReprobe) {
+        try {
+          await this.reconcileLatePrimarySwitch(sessionID, descent);
+        } catch (error) {
+          log(
+            '[foreground-fallback] stale primary probe reconciliation failed',
+            { sessionID, error: stringifyError(error) },
+          );
+        }
+      }
     }
   }
 
@@ -1416,14 +1415,34 @@ export class ForegroundFallbackManager {
       : undefined;
     if (from) {
       const previous = this.descent.get(sessionID);
-      const reprobeFailure =
-        previous?.model === from &&
-        this.isActiveReprobeFailure(sessionID, from);
       // v2 records the fallback variant; a different one there is a manual pick.
       const sameFallback =
         previous?.fallback === from &&
         (previous.fallbackVariant ?? 'default') === (fromVariant ?? 'default');
-      const extend = sameFallback ? previous : undefined;
+      const reprobeFailure =
+        previous?.reprobeAttempt !== undefined &&
+        previous.model === from &&
+        (previous.variant ?? 'default') === (fromVariant ?? 'default');
+      const extend = sameFallback || reprobeFailure ? previous : undefined;
+      const reprobeEligible =
+        failoverScope(error) === 'provider' &&
+        !isPermanentQuotaBillingError(error);
+      const reprobeAt =
+        this.reprobeIntervalMs === undefined
+          ? undefined
+          : reprobeFailure
+            ? reprobeEligible
+              ? this.now() + this.reprobeIntervalMs
+              : undefined
+            : (extend?.reprobeAt ??
+              (reprobeEligible
+                ? this.now() + this.reprobeIntervalMs
+                : undefined));
+      const reprobeBlocked =
+        this.reprobeIntervalMs !== undefined &&
+        (reprobeFailure
+          ? !reprobeEligible
+          : (extend?.reprobeBlocked ?? !reprobeEligible));
       const originExhausted =
         (isSpentQuotaError(error) || isPermanentQuotaBillingError(error)) &&
         (!extend ||
@@ -1441,7 +1460,8 @@ export class ForegroundFallbackManager {
             : failoverScope(error) === 'provider'
               ? this.now() + PROVIDER_MARK_TTL_MS
               : undefined,
-        ...(reprobe ? { reprobe } : {}),
+        ...(reprobeAt === undefined ? {} : { reprobeAt }),
+        ...(reprobeBlocked ? { reprobeBlocked: true } : {}),
       });
       this.clearRestoreTimer(sessionID);
     }
@@ -1482,6 +1502,10 @@ export class ForegroundFallbackManager {
         );
         break;
 
+      case 'session.execution.interrupted':
+        await this.handleV2ExecutionInterrupted(event);
+        break;
+
       case 'session.step.started':
         this.handleV2StepStarted(event);
         break;
@@ -1518,6 +1542,25 @@ export class ForegroundFallbackManager {
     rawEvent: { created?: unknown },
   ): Promise<void> {
     const props = isRecord(event.data) ? event.data : event.properties;
+    if (isRecord(props) && typeof props.sessionID === 'string') {
+      const descent = this.descent.get(props.sessionID);
+      const attempt = descent?.reprobeAttempt;
+      if (
+        descent &&
+        attempt &&
+        attempt.epoch === (this.turnEpoch.get(props.sessionID) ?? 0) &&
+        isRecord(props.error)
+      ) {
+        await this.rollbackV2Reprobe(
+          props.sessionID,
+          descent,
+          attempt.epoch,
+          failoverScope(props.error) !== 'provider' ||
+            isPermanentQuotaBillingError(props.error),
+        );
+        return;
+      }
+    }
     if (
       isRecord(props) &&
       typeof props.sessionID === 'string' &&
@@ -1529,6 +1572,343 @@ export class ForegroundFallbackManager {
         time: { completed: rawEvent.created },
       });
     }
+  }
+
+  private async handleV2ExecutionInterrupted(event: {
+    properties?: unknown;
+    data?: unknown;
+  }): Promise<void> {
+    const props = isRecord(event.data) ? event.data : event.properties;
+    if (!isRecord(props) || typeof props.sessionID !== 'string') return;
+    const sessionID = props.sessionID;
+    const descent = this.descent.get(sessionID);
+    const attempt = descent?.reprobeAttempt;
+    const step = this.v2Steps.get(sessionID);
+    if (
+      !descent ||
+      !attempt ||
+      attempt.epoch !== (this.turnEpoch.get(sessionID) ?? 0) ||
+      (attempt.stepID !== undefined &&
+        (step?.assistantMessageID !== attempt.stepID ||
+          step.epoch !== attempt.epoch)) ||
+      this.restoring.has(sessionID)
+    )
+      return;
+
+    await this.rollbackV2Reprobe(sessionID, descent, attempt.epoch);
+  }
+
+  private async rollbackV2Reprobe(
+    sessionID: string,
+    descent: FallbackDescent,
+    epoch: number,
+    blocked = false,
+  ): Promise<void> {
+    const attempt = descent.reprobeAttempt;
+    if (
+      !attempt ||
+      attempt.epoch !== epoch ||
+      this.descent.get(sessionID) !== descent ||
+      !this.isCurrentTurn(sessionID, epoch) ||
+      this.restoring.has(sessionID)
+    )
+      return;
+    const fallback = parseModelReference(descent.fallback);
+    const switchModel = (
+      this.input as PluginInput & { experimental_v2?: ExperimentalV2 }
+    ).experimental_v2?.switchModel;
+    if (!fallback || !switchModel || this.disposed) return;
+
+    this.restoring.add(sessionID);
+    try {
+      const shouldBlock = blocked || descent.reprobeRollback?.blocked === true;
+      const live = await this.readV2Selection(sessionID);
+      if (!live) {
+        if (!this.isCurrentReprobe(sessionID, descent, epoch)) return;
+        this.keepReprobeRollbackPending(sessionID, descent, shouldBlock);
+        return;
+      }
+      if (!this.isCurrentReprobe(sessionID, descent, epoch)) return;
+
+      const expectedAgent = this.sessionAgent.get(sessionID);
+      if (
+        (expectedAgent !== undefined &&
+          !this.sameAgentOwner(expectedAgent, live.agent)) ||
+        this.activeFallback.get(sessionID) !== descent.fallback
+      ) {
+        this.dropStaleReprobe(sessionID, descent, live);
+        return;
+      }
+      if (expectedAgent === undefined) this.acceptAgent(sessionID, live.agent);
+
+      if (this.matchesDescentModel(live, descent, true)) {
+        this.finishV2ReprobeRollback(
+          sessionID,
+          descent,
+          attempt,
+          epoch,
+          shouldBlock,
+        );
+        return;
+      }
+      if (!this.matchesDescentModel(live, descent, false)) {
+        this.dropStaleReprobe(sessionID, descent, live);
+        return;
+      }
+
+      // Recheck identity and turn after the async host read, immediately
+      // before switching, so a native model or agent choice wins.
+      if (!this.isCurrentReprobe(sessionID, descent, epoch)) return;
+      let rollbackSwitch: Promise<unknown> | undefined;
+      try {
+        rollbackSwitch = switchModel(sessionID, {
+          providerID: fallback.providerID,
+          id: fallback.modelID,
+          ...(descent.fallbackVariant
+            ? { variant: descent.fallbackVariant }
+            : {}),
+        });
+        await withTimeout(
+          rollbackSwitch,
+          HOST_CALL_TIMEOUT_MS,
+          'foreground primary probe rollback timed out',
+          this.timerSeam,
+        );
+      } catch (error) {
+        log('[foreground-fallback] primary re-probe rollback switch failed', {
+          sessionID,
+          errorType: nestedField(error, 'type') ?? nestedField(error, 'status'),
+          error: stringifyError(error),
+        });
+      }
+
+      if (!this.isCurrentReprobe(sessionID, descent, epoch)) return;
+      const verified = await this.readV2Selection(sessionID);
+      if (!verified) {
+        if (!this.isCurrentReprobe(sessionID, descent, epoch)) return;
+        this.keepReprobeRollbackPending(sessionID, descent, shouldBlock);
+        return;
+      }
+      if (
+        expectedAgent !== undefined &&
+        !this.sameAgentOwner(expectedAgent, verified.agent)
+      ) {
+        this.dropStaleReprobe(sessionID, descent, verified);
+      } else if (this.matchesDescentModel(verified, descent, true)) {
+        this.finishV2ReprobeRollback(
+          sessionID,
+          descent,
+          attempt,
+          epoch,
+          shouldBlock,
+        );
+      } else if (this.matchesDescentModel(verified, descent, false)) {
+        this.keepReprobeRollbackPending(sessionID, descent, shouldBlock);
+      } else {
+        this.dropStaleReprobe(sessionID, descent, verified);
+      }
+    } catch (error) {
+      if (this.isCurrentReprobe(sessionID, descent, epoch))
+        this.keepReprobeRollbackPending(
+          sessionID,
+          descent,
+          blocked || descent.reprobeRollback?.blocked === true,
+        );
+      log(
+        '[foreground-fallback] primary re-probe rollback could not verify host state',
+        {
+          sessionID,
+          errorType: nestedField(error, 'type') ?? nestedField(error, 'status'),
+          error: stringifyError(error),
+        },
+      );
+    } finally {
+      this.restoring.delete(sessionID);
+    }
+  }
+
+  private async readV2Selection(
+    sessionID: string,
+  ): Promise<{ model: string; variant?: string; agent: string } | undefined> {
+    const session = getClient(this.input).session;
+    if (typeof session.get !== 'function') return;
+    const result = await withTimeout(
+      session.get({ path: { id: sessionID } }),
+      HOST_CALL_TIMEOUT_MS,
+      'foreground probe rollback session lookup timed out',
+      this.timerSeam,
+    );
+    const data: unknown = result.data;
+    if (
+      result.error ||
+      !isRecord(data) ||
+      !isRecord(data.model) ||
+      typeof data.model.providerID !== 'string' ||
+      typeof data.model.id !== 'string' ||
+      (data.model.variant !== undefined &&
+        typeof data.model.variant !== 'string') ||
+      typeof data.agent !== 'string'
+    )
+      return;
+    const agent = normalizeAgentHint(data.agent);
+    if (!agent) return;
+    return {
+      model: `${data.model.providerID}/${data.model.id}`,
+      ...(typeof data.model.variant === 'string'
+        ? { variant: data.model.variant }
+        : {}),
+      agent,
+    };
+  }
+
+  private matchesDescentModel(
+    selection: { model: string; variant?: string },
+    descent: FallbackDescent,
+    fallback: boolean,
+  ): boolean {
+    const model = fallback ? descent.fallback : descent.model;
+    const variant = fallback ? descent.fallbackVariant : descent.variant;
+    return (
+      selection.model === model &&
+      (selection.variant ?? 'default') === (variant ?? 'default')
+    );
+  }
+
+  private isCurrentReprobe(
+    sessionID: string,
+    descent: FallbackDescent,
+    epoch: number,
+  ): boolean {
+    return (
+      !this.disposed &&
+      this.descent.get(sessionID) === descent &&
+      this.isCurrentTurn(sessionID, epoch)
+    );
+  }
+
+  private keepReprobeRollbackPending(
+    sessionID: string,
+    descent: FallbackDescent,
+    blocked: boolean,
+  ): void {
+    if (this.descent.get(sessionID) !== descent) return;
+    this.descent.set(sessionID, {
+      ...descent,
+      ...(blocked ? { reprobeBlocked: true } : {}),
+      reprobeRollback: { blocked },
+    });
+  }
+
+  private finishV2ReprobeRollback(
+    sessionID: string,
+    descent: FallbackDescent,
+    attempt: NonNullable<FallbackDescent['reprobeAttempt']>,
+    epoch: number,
+    blocked: boolean,
+  ): void {
+    if (
+      !this.isCurrentReprobe(sessionID, descent, epoch) ||
+      this.reprobeIntervalMs === undefined
+    )
+      return;
+    if (
+      attempt.stepID &&
+      this.v2Steps.get(sessionID)?.assistantMessageID === attempt.stepID
+    )
+      this.v2Steps.delete(sessionID);
+    const {
+      reprobeAt: _reprobeAt,
+      reprobeBlocked: _reprobeBlocked,
+      reprobeAttempt: _reprobeAttempt,
+      reprobeRollback: _reprobeRollback,
+      ...heldDescent
+    } = descent;
+    this.descent.set(sessionID, {
+      ...heldDescent,
+      ...(blocked
+        ? { reprobeBlocked: true }
+        : { reprobeAt: this.now() + this.reprobeIntervalMs }),
+    });
+    this.sessionModel.set(sessionID, descent.fallback);
+    this.activeFallback.set(sessionID, descent.fallback);
+    this.onSessionModelChanged?.(sessionID, descent.fallback, {
+      agentName: this.sessionAgent.get(sessionID),
+      variant: descent.fallbackVariant,
+    });
+  }
+
+  private dropStaleReprobe(
+    sessionID: string,
+    descent: FallbackDescent,
+    selection: { model: string; variant?: string; agent: string },
+  ): void {
+    if (this.descent.get(sessionID) !== descent) return;
+    this.descent.delete(sessionID);
+    this.restoredFrom.delete(sessionID);
+    this.activeFallback.delete(sessionID);
+    this.downProviders.delete(sessionID);
+    this.clearRestoreTimer(sessionID);
+    this.sessionModel.set(sessionID, selection.model);
+    this.acceptAgent(sessionID, selection.agent);
+    this.onSessionModelChanged?.(sessionID, selection.model, {
+      agentName: selection.agent,
+      variant: selection.variant,
+    });
+  }
+
+  private async reconcileLatePrimarySwitch(
+    sessionID: string,
+    originalDescent: FallbackDescent,
+  ): Promise<void> {
+    const descent = this.descent.get(sessionID);
+    if (
+      !descent ||
+      descent.model !== originalDescent.model ||
+      descent.variant !== originalDescent.variant ||
+      descent.fallback !== originalDescent.fallback ||
+      descent.fallbackVariant !== originalDescent.fallbackVariant ||
+      this.activeFallback.get(sessionID) !== descent.fallback
+    )
+      return;
+    const epoch = this.turnEpoch.get(sessionID) ?? 0;
+    if (descent.reprobeAttempt && descent.reprobeRollback) {
+      await this.rollbackV2Reprobe(
+        sessionID,
+        descent,
+        descent.reprobeAttempt.epoch,
+        descent.reprobeRollback.blocked,
+      );
+      return;
+    }
+    if (
+      descent.reprobeAt === undefined ||
+      this.sessionModel.get(sessionID) !== descent.fallback
+    )
+      return;
+    const live = await this.readV2Selection(sessionID);
+    if (
+      !live ||
+      this.descent.get(sessionID) !== descent ||
+      !this.isCurrentTurn(sessionID, epoch)
+    )
+      return;
+    const expectedAgent = this.sessionAgent.get(sessionID);
+    if (
+      (expectedAgent !== undefined &&
+        !this.sameAgentOwner(expectedAgent, live.agent)) ||
+      !this.matchesDescentModel(live, descent, false)
+    ) {
+      this.dropStaleReprobe(sessionID, descent, live);
+      return;
+    }
+    const pending: FallbackDescent = {
+      ...descent,
+      reprobeAt: undefined,
+      reprobeAttempt: { epoch },
+      reprobeRollback: { blocked: false },
+    };
+    this.descent.set(sessionID, pending);
+    await this.rollbackV2Reprobe(sessionID, pending, epoch);
   }
 
   private handleV2StepStarted(event: {
@@ -1547,7 +1927,7 @@ export class ForegroundFallbackManager {
       (props.model.variant === undefined ||
         typeof props.model.variant === 'string')
     ) {
-      const step: V2RefusalStep = {
+      this.v2Steps.set(props.sessionID, {
         assistantMessageID: props.assistantMessageID,
         agent: props.agent,
         epoch: this.turnEpoch.get(props.sessionID) ?? 0,
@@ -1558,63 +1938,26 @@ export class ForegroundFallbackManager {
             ? { variant: props.model.variant }
             : {}),
         },
-      };
-      this.v2Steps.set(props.sessionID, step);
+      });
       const descent = this.descent.get(props.sessionID);
-      const reprobe = descent?.reprobe;
+      const attempt = descent?.reprobeAttempt;
+      const expectedAgent = this.sessionAgent.get(props.sessionID);
       if (
         descent &&
-        reprobe &&
-        step.model &&
-        (reprobe.state === 'switching' ||
-          reprobe.state === 'awaiting-execution') &&
-        reprobe.epoch === step.epoch &&
-        reprobe.afterStepID !== step.assistantMessageID
+        attempt &&
+        attempt.epoch === (this.turnEpoch.get(props.sessionID) ?? 0) &&
+        (expectedAgent === undefined ||
+          this.sameAgentOwner(expectedAgent, props.agent)) &&
+        `${props.model.providerID}/${props.model.id}` === descent.model &&
+        (props.model.variant ?? 'default') === (descent.variant ?? 'default')
       ) {
-        const model = `${step.model.providerID}/${step.model.id}`;
-        const expectedAgent = this.sessionAgent.get(props.sessionID);
-        const agentMatches =
-          expectedAgent === undefined || expectedAgent === step.agent;
-        if (
-          agentMatches &&
-          model === descent.model &&
-          (step.model.variant ?? 'default') === (descent.variant ?? 'default')
-        ) {
-          this.descent.set(props.sessionID, {
-            ...descent,
-            reprobe: {
-              ...reprobe,
-              state: 'awaiting-execution',
-              stepID: step.assistantMessageID,
-            },
-          });
-          this.sessionModel.set(props.sessionID, descent.model);
-          this.onSessionModelChanged?.(props.sessionID, descent.model, {
-            agentName: expectedAgent,
-            variant: descent.variant,
-          });
-        } else if (
-          reprobe.state === 'awaiting-execution' &&
-          model === descent.fallback &&
-          (step.model.variant ?? 'default') ===
-            (descent.fallbackVariant ?? 'default')
-        ) {
-          this.descent.set(props.sessionID, {
-            ...descent,
-            reprobe: this.nextReprobeHold(),
-          });
-          this.sessionModel.set(props.sessionID, descent.fallback);
-        } else if (
-          reprobe.state === 'awaiting-execution' &&
-          agentMatches &&
-          (model !== descent.fallback ||
-            (step.model.variant ?? 'default') !==
-              (descent.fallbackVariant ?? 'default'))
-        ) {
-          this.descent.delete(props.sessionID);
-          this.activeFallback.delete(props.sessionID);
-          this.sessionModel.set(props.sessionID, model);
-        }
+        this.descent.set(props.sessionID, {
+          ...descent,
+          reprobeAttempt: {
+            ...attempt,
+            stepID: props.assistantMessageID,
+          },
+        });
       }
     }
   }
@@ -1667,51 +2010,52 @@ export class ForegroundFallbackManager {
         (step.model.variant ?? 'default') === (restored.variant ?? 'default')
       )
         this.restoredFrom.delete(props.sessionID);
-      const currentDescent = this.descent.get(props.sessionID);
-      const reprobe = currentDescent?.reprobe;
-      const activeProbe = reprobe && 'attempt' in reprobe ? reprobe : undefined;
-      if (
-        event.type === 'session.step.ended' &&
-        currentDescent &&
-        activeProbe &&
-        activeProbe.stepID === undefined &&
-        step &&
-        step.assistantMessageID === props.assistantMessageID &&
-        step.assistantMessageID !== activeProbe.afterStepID &&
-        step.model &&
-        `${step.model.providerID}/${step.model.id}` ===
-          currentDescent.fallback &&
+      const reprobeDescent = this.descent.get(props.sessionID);
+      const reprobeAttempt = reprobeDescent?.reprobeAttempt;
+      const reprobeStepSucceeded =
+        reprobeDescent !== undefined &&
+        reprobeAttempt?.stepID !== undefined &&
+        step?.assistantMessageID === reprobeAttempt.stepID &&
+        step.epoch === reprobeAttempt.epoch &&
+        reprobeAttempt.epoch === (this.turnEpoch.get(props.sessionID) ?? 0) &&
+        step.model !== undefined &&
+        `${step.model.providerID}/${step.model.id}` === reprobeDescent.model &&
         (step.model.variant ?? 'default') ===
-          (currentDescent.fallbackVariant ?? 'default')
-      ) {
-        this.descent.set(props.sessionID, {
-          ...currentDescent,
-          reprobe: this.nextReprobeHold(),
-        });
-        this.sessionModel.set(props.sessionID, currentDescent.fallback);
-      }
-      const probeStepCompleted =
-        activeProbe !== undefined &&
+          (reprobeDescent.variant ?? 'default') &&
         event.type === 'session.step.ended' &&
-        props.assistantMessageID === activeProbe.stepID &&
-        step?.assistantMessageID === activeProbe.stepID;
-      if (
-        currentDescent &&
-        activeProbe?.state === 'awaiting-execution' &&
-        probeStepCompleted &&
-        activeProbe.epoch === (this.turnEpoch.get(props.sessionID) ?? 0) &&
-        step?.model &&
-        `${step.model.providerID}/${step.model.id}` === currentDescent.model &&
+        props.assistantMessageID === reprobeAttempt.stepID;
+      const reprobeStepStarted =
+        reprobeDescent !== undefined &&
+        reprobeAttempt?.stepID !== undefined &&
+        step?.assistantMessageID === reprobeAttempt.stepID &&
+        step.epoch === reprobeAttempt.epoch &&
+        reprobeAttempt.epoch === (this.turnEpoch.get(props.sessionID) ?? 0) &&
+        step.model !== undefined &&
+        `${step.model.providerID}/${step.model.id}` === reprobeDescent.model &&
         (step.model.variant ?? 'default') ===
-          (currentDescent.variant ?? 'default')
+          (reprobeDescent.variant ?? 'default');
+      if (reprobeStepSucceeded && reprobeDescent)
+        this.commitRestore(props.sessionID, reprobeDescent);
+      if (
+        event.type === 'session.execution.succeeded' &&
+        reprobeDescent &&
+        reprobeAttempt &&
+        !reprobeStepStarted
       )
-        this.commitRestore(props.sessionID, currentDescent);
-      this.resetRecoveryState(
-        props.sessionID,
-        this.descent.get(props.sessionID)?.reprobe !== undefined,
-      );
-      if (event.type === 'session.step.ended' && props.finish === 'tool-calls')
+        await this.rollbackV2Reprobe(
+          props.sessionID,
+          reprobeDescent,
+          reprobeAttempt.epoch,
+          reprobeDescent.reprobeRollback?.blocked,
+        );
+      this.resetRecoveryState(props.sessionID);
+      if (
+        event.type === 'session.step.ended' &&
+        props.finish === 'tool-calls'
+      ) {
+        await this.prepareV2InternalContinuation(props.sessionID);
         await this.restoreV2(props.sessionID, true);
+      }
     }
   }
 
@@ -1791,7 +2135,6 @@ export class ForegroundFallbackManager {
     const { sessionID } = event;
     const epoch = this.turnEpoch.get(sessionID) ?? 0;
     const from = `${event.model.providerID}/${event.model.id}`;
-    const reprobeFailure = this.isActiveReprobeFailure(sessionID, from);
     let failover = false;
     try {
       if (this.disposed) return;
@@ -1799,6 +2142,12 @@ export class ForegroundFallbackManager {
       if (agent) this.acceptAgent(sessionID, agent);
       const restored = this.restoredFrom.get(sessionID);
       this.restoredFrom.delete(sessionID);
+      const currentDescent = this.descent.get(sessionID);
+      const reprobeFailure =
+        currentDescent?.reprobeAttempt?.epoch === epoch &&
+        currentDescent.model === from &&
+        (event.model.variant ?? 'default') ===
+          (currentDescent.variant ?? 'default');
       const scope = failoverScope(event.error);
       failover = scope !== undefined;
       if (!this.retryEnabledFor(sessionID) || this.inProgress.has(sessionID))
@@ -1839,7 +2188,11 @@ export class ForegroundFallbackManager {
         isRecord(event.error) &&
         event.error.type === 'provider.auth' &&
         event.error.status === 401;
-      if (auth401 && this.authGrace.get(sessionID) !== epoch) {
+      if (
+        auth401 &&
+        !reprobeFailure &&
+        this.authGrace.get(sessionID) !== epoch
+      ) {
         this.authGrace.set(sessionID, epoch);
         event.decision = { retry: true, delay: 0 };
         return;
@@ -1867,6 +2220,12 @@ export class ForegroundFallbackManager {
           switchModel,
           epoch,
           event.model.variant,
+          reprobeFailure && currentDescent
+            ? {
+                model: currentDescent.fallback,
+                variant: currentDescent.fallbackVariant,
+              }
+            : undefined,
         );
         if (nextModel)
           event.decision = { retry: true, delay: this.retryDelayMs };
@@ -1911,6 +2270,7 @@ export class ForegroundFallbackManager {
      *  its continuation is epoch-fenced (by the caller). */
     epoch?: number,
     fromVariant?: string,
+    forcedFallback?: { model: string; variant?: string },
   ): Promise<string | undefined> {
     const live = () =>
       epoch === undefined
@@ -1921,27 +2281,17 @@ export class ForegroundFallbackManager {
     let detail: V2SwitchDetail | undefined;
     let confirmed = false;
     try {
-      const currentDescent = this.descent.get(sessionID);
-      const reprobeFailure =
-        from !== undefined && this.isActiveReprobeFailure(sessionID, from);
-      const fallbackRef = reprobeFailure
-        ? parseModelReference(currentDescent?.fallback ?? '')
-        : undefined;
-      const resolvedAgent = reprobeFailure
-        ? this.resolveChain(this.sessionAgent.get(sessionID), from, sessionID)
-            .source
+      const forcedRef = forcedFallback
+        ? parseModelReference(forcedFallback.model)
         : undefined;
       const selected =
-        reprobeFailure && currentDescent && fallbackRef
+        forcedFallback && forcedRef
           ? {
-              agentName:
-                this.sessionAgent.get(sessionID) ??
-                resolvedAgent ??
-                'orchestrator',
+              agentName: this.sessionAgent.get(sessionID) ?? 'orchestrator',
               currentModel: from,
-              nextModel: currentDescent.fallback,
-              ref: fallbackRef,
-              variant: currentDescent.fallbackVariant,
+              nextModel: forcedFallback.model,
+              ref: forcedRef,
+              variant: forcedFallback.variant,
             }
           : this.selectFallbackModel(sessionID, error);
       if (!selected || selected === 'exhausted') return;
@@ -2189,15 +2539,19 @@ export class ForegroundFallbackManager {
     const from = step.model
       ? `${step.model.providerID}/${step.model.id}`
       : undefined;
-    const currentDescent = this.descent.get(sessionID);
-    const currentReprobe = currentDescent?.reprobe;
-    const reprobeFailure = Boolean(
-      from !== undefined &&
-        this.isActiveReprobeFailure(sessionID, from) &&
-        currentReprobe &&
-        'attempt' in currentReprobe &&
-        currentReprobe.stepID === step.assistantMessageID,
-    );
+    const reprobeDescent = this.descent.get(sessionID);
+    const reprobeAttempt = reprobeDescent?.reprobeAttempt;
+    const failedReprobe =
+      reprobeDescent !== undefined &&
+      reprobeAttempt !== undefined &&
+      reprobeAttempt.epoch === step.epoch &&
+      reprobeAttempt.epoch === (this.turnEpoch.get(sessionID) ?? 0) &&
+      (reprobeAttempt.stepID === undefined ||
+        reprobeAttempt.stepID === step.assistantMessageID) &&
+      step.model !== undefined &&
+      `${step.model.providerID}/${step.model.id}` === reprobeDescent.model &&
+      (step.model.variant ?? 'default') ===
+        (reprobeDescent.variant ?? 'default');
     if (
       from &&
       this.sessionTried.get(sessionID)?.has(from) &&
@@ -2253,11 +2607,7 @@ export class ForegroundFallbackManager {
         this.sessionParent.set(sessionID, data.parentID);
       }
       if (from && !restoredStep) this.sessionModel.set(sessionID, from);
-      if (
-        (restoredStep || reprobeFailure) &&
-        from &&
-        failoverScope(error) === 'request'
-      ) {
+      if (restoredStep && from && failoverScope(error) === 'request') {
         const rejected = this.requestRejected.get(sessionID) ?? new Set();
         rejected.add(from);
         this.requestRejected.set(sessionID, rejected);
@@ -2269,8 +2619,14 @@ export class ForegroundFallbackManager {
             from,
             error,
             switchModel,
-            reprobeFailure ? epoch : undefined,
+            undefined,
             step.model?.variant,
+            failedReprobe && reprobeDescent
+              ? {
+                  model: reprobeDescent.fallback,
+                  variant: reprobeDescent.fallbackVariant,
+                }
+              : undefined,
           );
       if (
         !nextModel ||

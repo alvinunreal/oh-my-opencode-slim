@@ -709,8 +709,8 @@ export const FailoverConfigSchema = z
           .finite()
           .positive()
           .describe(
-            'Hours to keep a confirmed v2 fallback before the next eligible ' +
-              'internal continuation may try the original model again.',
+            'Hours to hold a confirmed v2 fallback before an internal ' +
+              'continuation may try the original model again.',
           ),
       })
       .strict()

@@ -169,7 +169,7 @@ describe('PluginConfigSchema fallback settings', () => {
     }
   });
 
-  it('accepts any positive finite v2 reprobe interval in hours', () => {
+  it('accepts only a positive finite v2 reprobe interval', () => {
     expect(
       PluginConfigSchema.parse({ fallback: { reprobe: { afterHours: 5 } } })
         .fallback?.reprobe,

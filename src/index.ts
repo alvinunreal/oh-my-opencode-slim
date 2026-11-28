@@ -2292,16 +2292,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         partsInternal ||
         (typeof messageID === 'string' &&
           isInternalAdmission(input.sessionID, messageID));
-      const promptModel = input.model ?? output?.message?.model;
-      const promptModelID = promptModel
-        ? `${promptModel.providerID}/${promptModel.modelID}`
-        : undefined;
-      const promptVariant = promptModel?.variant ?? input.variant ?? undefined;
       if (internalAdmission) {
-        // The model on an internal admission may be a state snapshot learned
-        // by the v2 context bridge after an in-place reprobe switch. It does
-        // not prove that the user explicitly selected another model; only an
-        // external turn can carry that intent into fallback restoration.
         await foregroundFallback?.prepareV2InternalContinuation(
           input.sessionID,
         );
@@ -2309,11 +2300,23 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       if (!internalAdmission) {
         if (inputParts.length || outputParts.length) {
           foregroundFallback?.noteV2Prompt(input.sessionID);
+          const model = input.model ?? output?.message?.model;
+          foregroundFallback?.noteExternalTurn(
+            input.sessionID,
+            model ? `${model.providerID}/${model.modelID}` : undefined,
+            input.variant ?? input.model?.variant ?? model?.variant,
+          );
+        } else if (runtime.fallback.reprobe?.afterHours === undefined) {
+          // Before timed probes, v2 model-only discovery updates also cleared
+          // stale fallback attribution. Keep that cleanup for the legacy path;
+          // configured probes treat no-parts context replays as snapshots.
+          const model = input.model ?? output?.message?.model;
+          foregroundFallback?.noteExternalTurn(
+            input.sessionID,
+            model ? `${model.providerID}/${model.modelID}` : undefined,
+            input.variant ?? input.model?.variant ?? model?.variant,
+          );
         }
-        foregroundFallback?.noteExternalTurn(
-          input.sessionID,
-          model ? `${model.providerID}/${model.modelID}` : undefined,
-        );
       }
 
       const rawAgent = input.agent ?? output?.message?.agent;

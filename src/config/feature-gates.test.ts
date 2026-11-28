@@ -71,6 +71,30 @@ test('removed fallback keys refuse startup even without task controls', () => {
   ).not.toThrow();
 });
 
+test('fallback reprobe is rejected on OpenCode v1', () => {
+  expect(() =>
+    validateExplicitHostConfig(
+      { fallback: { reprobe: { afterHours: 5 } } },
+      'v1',
+      '/config/slim.json',
+    ),
+  ).toThrow(UnsupportedHostConfigError);
+  expect(() =>
+    validateExplicitHostConfig(
+      { fallback: { reprobe: { afterHours: 5 } } },
+      'v1',
+      '/config/slim.json',
+    ),
+  ).toThrow('fallback.reprobe is only supported on OpenCode v2');
+  expect(() =>
+    validateExplicitHostConfig(
+      { fallback: { reprobe: { afterHours: 5 } } },
+      'v2',
+      '/config/slim.json',
+    ),
+  ).not.toThrow();
+});
+
 test('explicit positive managed limits are refused with their full paths', () => {
   const cases = [
     [
