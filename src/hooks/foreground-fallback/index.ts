@@ -976,6 +976,18 @@ export class ForegroundFallbackManager {
     this.turnEpoch.set(sessionID, (this.turnEpoch.get(sessionID) ?? 0) + 1);
   }
 
+  /** Keep request-specific probe failures out of later fallback selection. */
+  private recordRequestRejection(
+    sessionID: string,
+    model: string,
+    error: unknown,
+  ): void {
+    if (failoverScope(error) !== 'request') return;
+    const rejected = this.requestRejected.get(sessionID) ?? new Set();
+    rejected.add(model);
+    this.requestRejected.set(sessionID, rejected);
+  }
+
   /** v2 `session.prompt` fence, observed before the hook's awaits: a new
    *  external prompt supersedes in-flight retry switches of the previous turn.
    *  Budgets stay (v2); the shared registry ignores repeated intents. */
@@ -1551,6 +1563,11 @@ export class ForegroundFallbackManager {
         attempt.epoch === (this.turnEpoch.get(props.sessionID) ?? 0) &&
         isRecord(props.error)
       ) {
+        this.recordRequestRejection(
+          props.sessionID,
+          descent.model,
+          props.error,
+        );
         await this.rollbackV2Reprobe(
           props.sessionID,
           descent,
@@ -2153,6 +2170,8 @@ export class ForegroundFallbackManager {
       if (!this.retryEnabledFor(sessionID) || this.inProgress.has(sessionID))
         return;
       if (!failover) return;
+      if (reprobeFailure)
+        this.recordRequestRejection(sessionID, from, event.error);
       // After a timed-out switch the descent is still live, so the normal
       // path stays safe; only a pending or confirmed restore needs this.
       if (
@@ -2160,11 +2179,7 @@ export class ForegroundFallbackManager {
         (this.restoring.has(sessionID) ||
           this.descent.get(sessionID) !== restored)
       ) {
-        if (scope === 'request') {
-          const rejected = this.requestRejected.get(sessionID) ?? new Set();
-          rejected.add(from);
-          this.requestRejected.set(sessionID, rejected);
-        }
+        this.recordRequestRejection(sessionID, from, event.error);
         this.markQuotaExhausted(sessionID, from, event.error);
         event.decision = { retry: true, delay: this.retryDelayMs };
         return;
@@ -2607,11 +2622,8 @@ export class ForegroundFallbackManager {
         this.sessionParent.set(sessionID, data.parentID);
       }
       if (from && !restoredStep) this.sessionModel.set(sessionID, from);
-      if (restoredStep && from && failoverScope(error) === 'request') {
-        const rejected = this.requestRejected.get(sessionID) ?? new Set();
-        rejected.add(from);
-        this.requestRejected.set(sessionID, rejected);
-      }
+      if ((restoredStep || failedReprobe) && from)
+        this.recordRequestRejection(sessionID, from, error);
       const nextModel = restoredStep
         ? restored.model
         : await this.switchV2InPlace(
@@ -2842,6 +2854,11 @@ export class ForegroundFallbackManager {
     const parentDownProviders = parentID
       ? this.getDownProviders(parentID)
       : undefined;
+    const reprobeDescent = this.descent.get(sessionID);
+    const blockedProbeOrigin =
+      this.reprobeIntervalMs !== undefined && reprobeDescent?.reprobeBlocked
+        ? reprobeDescent.model
+        : undefined;
     // A failure after the sticky retry ends the descent even if switching to
     // the sticky entry cleared its provider from the exclusions.
     let nextModel = exhaustion
@@ -2851,6 +2868,8 @@ export class ForegroundFallbackManager {
           return (
             !tried.has(model) &&
             !rejected?.has(model) &&
+            (this.reprobeIntervalMs === undefined ||
+              model !== blockedProbeOrigin) &&
             hasAllowance(model) &&
             !downProviders.has(provider) &&
             !parentDownProviders?.has(provider)
@@ -2861,10 +2880,18 @@ export class ForegroundFallbackManager {
         // Retry the last chain entry once, ignoring provider exclusions but
         // retaining tried models. After it fails, stop intervening. Spent
         // allowance (issue #966) is never retried.
-        const stickyFallback = chain.findLast(hasAllowance);
+        const stickyFallback = chain.findLast(
+          (model) =>
+            hasAllowance(model) &&
+            (this.reprobeIntervalMs === undefined ||
+              (!rejected?.has(model) && model !== blockedProbeOrigin)),
+        );
         if (stickyFallback === undefined) {
+          const allSpent = chain.every((model) => !hasAllowance(model));
           log(
-            '[foreground-fallback] spent quota on every chain provider; surfacing',
+            allSpent
+              ? '[foreground-fallback] spent quota on every chain provider; surfacing'
+              : '[foreground-fallback] no eligible sticky fallback remains; surfacing',
             {
               sessionID,
               agentName,

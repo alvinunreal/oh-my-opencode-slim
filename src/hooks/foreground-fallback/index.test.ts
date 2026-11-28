@@ -4683,6 +4683,154 @@ describe('fallback restoration', () => {
     expect(f.switchModel).toHaveBeenCalledTimes(4);
   });
 
+  test('a rejected primary probe stays excluded if the held fallback fails next', async () => {
+    const f = fixture({ reprobeAfterHours: 5 });
+    await f.retry(origin, outage);
+    await startStep(f.manager, 'successful-held-fallback', backup);
+    await f.manager.handleEvent({
+      type: 'session.step.ended',
+      data: {
+        sessionID: sid,
+        assistantMessageID: 'successful-held-fallback',
+        finish: 'stop',
+      },
+    });
+
+    await clock.advance(5 * 60 * 60 * 1000);
+    await f.manager.prepareV2InternalContinuation(sid);
+    await f.refuse('request-rejected-primary-probe', origin);
+    expect(f.info.model).toEqual(backup);
+    expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
+
+    await f.retry(backup, outage);
+    expect(f.switchModel).toHaveBeenLastCalledWith(sid, {
+      providerID: 'third',
+      id: 'c',
+    });
+    expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
+  });
+
+  test('a retry-hook rejection during a primary probe stays excluded on the next failure', async () => {
+    const f = fixture({ reprobeAfterHours: 5 });
+    await f.retry(origin, outage);
+    await startStep(f.manager, 'retry-fallback-success', backup);
+    await f.manager.handleEvent({
+      type: 'session.step.ended',
+      data: {
+        sessionID: sid,
+        assistantMessageID: 'retry-fallback-success',
+        finish: 'stop',
+      },
+    });
+
+    await clock.advance(5 * 60 * 60 * 1000);
+    await f.manager.prepareV2InternalContinuation(sid);
+    await startStep(f.manager, 'retry-probe-rejection', origin);
+    const rejection = {
+      sessionID: sid,
+      agent: 'orchestrator',
+      model: origin,
+      error: { type: 'provider.content-filter', message: 'blocked' },
+      decision: { retry: true, delay: 10_000 },
+    };
+    await f.manager.handleV2Retry(rejection, f.switchModel);
+    expect(f.switchModel).toHaveBeenLastCalledWith(sid, backup);
+
+    await f.retry(backup, outage);
+    expect(f.switchModel).toHaveBeenLastCalledWith(sid, {
+      providerID: 'third',
+      id: 'c',
+    });
+    expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
+  });
+
+  test('a terminal probe rejection stays excluded on the next fallback failure', async () => {
+    const f = fixture({ reprobeAfterHours: 5 });
+    await f.retry(origin, outage);
+    await startStep(f.manager, 'terminal-fallback-success', backup);
+    await f.manager.handleEvent({
+      type: 'session.step.ended',
+      data: {
+        sessionID: sid,
+        assistantMessageID: 'terminal-fallback-success',
+        finish: 'stop',
+      },
+    });
+
+    await clock.advance(5 * 60 * 60 * 1000);
+    await f.manager.prepareV2InternalContinuation(sid);
+    await f.manager.handleEvent({
+      type: 'session.execution.failed',
+      data: {
+        sessionID: sid,
+        error: { type: 'provider.content-filter', message: 'blocked' },
+      },
+    });
+    expect(f.info.model).toEqual(backup);
+
+    await f.retry(backup, outage);
+    expect(f.switchModel).toHaveBeenLastCalledWith(sid, {
+      providerID: 'third',
+      id: 'c',
+    });
+    expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
+  });
+
+  test.each(['retry-hook', 'terminal'] as const)(
+    'a rejected tail-origin probe is excluded from sticky fallback selection (%s)',
+    async (route) => {
+      const f = fixture({
+        chain: ['backup/b', 'primary/a'],
+        reprobeAfterHours: 5,
+      });
+      await f.retry(origin, outage);
+      await startStep(f.manager, `tail-fallback-success-${route}`, backup);
+      await f.manager.handleEvent({
+        type: 'session.step.ended',
+        data: {
+          sessionID: sid,
+          assistantMessageID: `tail-fallback-success-${route}`,
+          finish: 'stop',
+        },
+      });
+
+      await clock.advance(5 * 60 * 60 * 1000);
+      await f.manager.prepareV2InternalContinuation(sid);
+      if (route === 'retry-hook') {
+        await startStep(f.manager, 'tail-retry-probe', origin);
+        await f.manager.handleV2Retry(
+          {
+            sessionID: sid,
+            agent: 'orchestrator',
+            model: origin,
+            error: { type: 'provider.content-filter', message: 'blocked' },
+            decision: { retry: true, delay: 10_000 },
+          },
+          f.switchModel,
+        );
+      } else {
+        await f.manager.handleEvent({
+          type: 'session.execution.failed',
+          data: {
+            sessionID: sid,
+            error: { type: 'provider.content-filter', message: 'blocked' },
+          },
+        });
+      }
+      expect(f.info.model).toEqual(backup);
+
+      const callsBeforeFallbackFailure = f.switchModel.mock.calls.length;
+      await f.retry(backup, outage);
+      expect(f.switchModel).toHaveBeenLastCalledWith(sid, backup);
+      expect(
+        f.switchModel.mock.calls
+          .slice(callsBeforeFallbackFailure)
+          .some(([, model]) => model.id === 'a'),
+      ).toBe(false);
+      expect(f.info.model).toEqual(backup);
+    },
+  );
+
   test('a request-scoped primary rejection also keeps the re-probe hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
     await f.retry(origin, outage);
@@ -4730,6 +4878,73 @@ describe('fallback restoration', () => {
     expect(policy.switchModel).toHaveBeenCalledTimes(1);
     expect(policy.manager.getActiveFallback(sid)?.model).toBe('backup/b');
     policy.manager.dispose();
+  });
+
+  test('permanent billing origin stays excluded after its provider mark expires', async () => {
+    const f = fixture({ reprobeAfterHours: 5 });
+    await f.retry(origin, { status: 402, message: 'payment required' });
+    await startStep(f.manager, 'billing-held-fallback', backup);
+    await f.manager.handleEvent({
+      type: 'session.step.ended',
+      data: {
+        sessionID: sid,
+        assistantMessageID: 'billing-held-fallback',
+        finish: 'stop',
+      },
+    });
+
+    await clock.advance(60 * 60 * 1000);
+    await f.retry(backup, outage);
+    expect(f.switchModel).toHaveBeenLastCalledWith(sid, {
+      providerID: 'third',
+      id: 'c',
+    });
+  });
+
+  test('a billing failure during a primary probe keeps its origin out after the mark expires', async () => {
+    const f = fixture({ reprobeAfterHours: 5 });
+    await f.retry(origin, outage);
+    await clock.advance(5 * 60 * 60 * 1000);
+    await f.manager.prepareV2InternalContinuation(sid);
+    await f.retry(origin, { status: 402, message: 'payment required' });
+    expect(f.info.model).toEqual(backup);
+
+    await startStep(f.manager, 'billing-probe-held-fallback', backup);
+    await f.manager.handleEvent({
+      type: 'session.step.ended',
+      data: {
+        sessionID: sid,
+        assistantMessageID: 'billing-probe-held-fallback',
+        finish: 'stop',
+      },
+    });
+    await clock.advance(60 * 60 * 1000);
+    await f.retry(backup, outage);
+    expect(f.switchModel).toHaveBeenLastCalledWith(sid, {
+      providerID: 'third',
+      id: 'c',
+    });
+  });
+
+  test('legacy fallback selection still uses its sticky tail after billing mark expiry', async () => {
+    const f = fixture();
+    await f.retry(origin, { status: 402, message: 'payment required' });
+    await startStep(f.manager, 'legacy-billing-held-fallback', backup);
+    await f.manager.handleEvent({
+      type: 'session.step.ended',
+      data: {
+        sessionID: sid,
+        assistantMessageID: 'legacy-billing-held-fallback',
+        finish: 'stop',
+      },
+    });
+
+    await clock.advance(60 * 60 * 1000);
+    await f.retry(backup, outage);
+    expect(f.switchModel).toHaveBeenLastCalledWith(sid, {
+      providerID: 'primary',
+      id: 'a',
+    });
   });
 
   test('a successful fallback step does not clear a quota re-probe hold', async () => {
