@@ -1,5 +1,5 @@
-import type { Hooks, Plugin, ToolDefinition } from '@opencode-ai/plugin';
 import { isDeepStrictEqual } from 'node:util';
+import type { Hooks, Plugin, ToolDefinition } from '@opencode-ai/plugin';
 import {
   type AgentModelProjection,
   type AgentRuntimeProfiles,
