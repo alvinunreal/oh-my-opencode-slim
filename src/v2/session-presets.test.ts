@@ -956,7 +956,8 @@ describe('apply --force-orchestrator (ADR-005)', () => {
         switches.push(input);
         // Cancellation lands during the host switch: the switch itself
         // resolves, but the save's first cancellation check throws.
-        if (switches.length === 2) controller.abort(new Error('client went away'));
+        if (switches.length === 2)
+          controller.abort(new Error('client went away'));
       },
     });
     const liveB = { providerID: 'openai', id: 'gpt-5' };
