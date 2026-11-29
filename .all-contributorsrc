@@ -1406,6 +1406,15 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "LucasCarballo",
+      "name": "Lucas Carballo",
+      "avatar_url": "https://avatars.githubusercontent.com/u/51387518?v=4",
+      "profile": "https://github.com/LucasCarballo",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"
