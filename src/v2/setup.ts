@@ -110,7 +110,7 @@ import {
 } from './internal-admissions';
 import type { V2InterviewBridge } from './interview-bridge';
 import { createPresetCommand, PRESET_COMMAND_NAME } from './preset-command';
-import { sessionPresetRpc } from './preset-rpc';
+import { registerSessionPresetRpc } from './preset-rpc';
 import {
   applyRuntimeProfileOptions,
   createSessionProfileBridge,
@@ -2964,7 +2964,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           ctx.rpc?.register &&
           isCommandEnabled('preset', { disabledCommands })
         ) {
-          const registration = await ctx.rpc.register(sessionPresetRpc, {
+          const registration = await registerSessionPresetRpc(ctx.rpc, {
             read: ({ sessionID }) => presets.readState(sessionID),
             apply: ({ sessionID, presetName, forceOrchestrator }, { signal }) =>
               presets.apply(
@@ -3203,7 +3203,11 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           } else {
             const packageRoot = path.dirname(runtimePackageJson);
             const disabled = [...(pluginConfig.disabled_skills ?? [])];
-            const infos = buildBundledSkillInfos(packageRoot, disabled);
+            const infos = buildBundledSkillInfos(
+              packageRoot,
+              disabled,
+              pluginConfig.autoinvoke_skills,
+            );
             if (infos.length === 0) {
               log(
                 '[v2] bundled skill registration produced no skills (check package root)',
