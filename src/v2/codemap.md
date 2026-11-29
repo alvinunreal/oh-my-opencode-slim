@@ -112,9 +112,10 @@ passes raw events first and maps their `data` to the shared consumers' shapes:
 
 `session-presets.ts` persists resolved inference bundles, not permissions.
 `backgroundJobs.mode: "off"` defaults `sessionPresetRouting` off: no store,
-profile bridge, session RPC or executor wrapper. A sidebar/retry consumer can
-still need profiles; with none, even the startup seed is skipped. Foreign
-native targets do not receive Slim bindings or chains.
+profile bridge, session RPC or executor wrapper. Only routing, the sidebar, or
+fallback with live config refresh or selected Marketplace agents need a profile
+seed. Otherwise fallback uses the finalized registry's chains. Foreign native
+targets do not receive Slim bindings or chains.
 
 `admission-view.ts` shares validated identity and binding facts with profile
 capture. Direct children inherit the parent's bundle before their first
