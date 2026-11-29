@@ -946,6 +946,57 @@ describe('apply --force-orchestrator (ADR-005)', () => {
     expect(h.storage.has(storageKey('root-9'))).toBe(true);
   });
 
+  test('re-forcing after a native pick rolls back when the save never commits', async () => {
+    const controller = new AbortController();
+    const switches: Array<{ model: unknown }> = [];
+    const h = makeHarness({
+      named: async () => FORCE_BUNDLE,
+      presetOwnOrchestratorModel: async () => true,
+      switchModel: async (input) => {
+        switches.push(input);
+        // Cancellation lands during the host switch: the switch itself
+        // resolves, but the save's first cancellation check throws.
+        if (switches.length === 2) controller.abort(new Error('client went away'));
+      },
+    });
+    const liveB = { providerID: 'openai', id: 'gpt-5' };
+    h.setGetResponse(rootInfo(liveB));
+
+    // 1. Force A: stored record now equals the forced attempt.
+    await h.presets.apply('root-9', 'powerful', undefined, {
+      forceOrchestrator: true,
+    });
+    const storedBefore = structuredClone(h.storage.get(storageKey('root-9')));
+
+    // 2. Native pick moves the live model to B (no preset apply involved).
+    h.setGetResponse(rootInfo(liveB));
+
+    // 3. Force A again: the cache already equals this attempt, and the abort
+    // lands during switchModel. Nothing was committed by this call.
+    await expect(
+      h.presets.apply('root-9', 'powerful', controller.signal, {
+        forceOrchestrator: true,
+      }),
+    ).rejects.toThrow('client went away');
+
+    // Force A (step 1), force A again (step 3), then rollback to B.
+    expect(switches).toEqual([
+      {
+        sessionID: 'root-9',
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      },
+      {
+        sessionID: 'root-9',
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      },
+      {
+        sessionID: 'root-9',
+        model: { providerID: 'openai', id: 'gpt-5' },
+      },
+    ]);
+    expect(h.storage.get(storageKey('root-9'))).toEqual(storedBefore);
+  });
+
   test('a team-only preset with a merged orchestrator model never switches the root', async () => {
     const switches: Array<unknown> = [];
     const h = makeHarness({

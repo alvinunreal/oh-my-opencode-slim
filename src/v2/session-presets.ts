@@ -303,6 +303,7 @@ export function createSessionPresets(options: {
     id: string,
     value: SessionPresetRecord,
     signal?: AbortSignal,
+    onCommitted?: () => void,
   ) {
     // Optional fields are omitted by construction; reject non-JSON provider data.
     assertJSON(value);
@@ -321,6 +322,7 @@ export function createSessionPresets(options: {
     // KV commit is authoritative even if cancellation arrived while awaiting
     // it. Still reject the caller/prompt, but do not serve the old cache.
     if (!retired) cache.set(id, record);
+    onCommitted?.();
     check(signal);
     return record;
   }
@@ -799,14 +801,18 @@ export function createSessionPresets(options: {
           selection: 'explicit',
           ...(rootForce ? { rootForce } : {}),
         };
+        // Set by this call's own KV write, not inferred from the cache: the
+        // cache may already equal `attempt` (same forced record re-applied).
+        let committed = false;
         try {
-          record = await write(id, attempt, signal);
+          record = await write(id, attempt, signal, () => {
+            committed = true;
+          });
         } catch (err) {
           // A save that already committed — a cancellation that landed
           // after the KV write throws here — is not a failed save: the
           // stored record matches the switched model, so roll back only
-          // when nothing was committed.
-          const committed = isDeepStrictEqual(cache.get(id), attempt);
+          // when this call did not commit.
           if (rootForce && switchModel && !committed) {
             const live = liveModelRef(info);
             const restore =
