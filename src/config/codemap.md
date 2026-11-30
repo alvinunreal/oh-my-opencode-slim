@@ -175,6 +175,7 @@ This allows consumers to import directly from `src/config` rather than individua
 - `replaceBuiltinSubagents`: Controls replacement of undeclared host general/explore
   agents (default true)
 - `autoUpdate`: Single master switch for OMOS plugin update checks, notices, and automatic installs; the `auto-update-checker` hook-list alias is removed
+- `sidebar`: Sidebar master switch (`boolean`) or styling object (`{ enabled?, agentNameColor?, modelColor? }`) for independent sidebar-local agent-name and model-label colors
 - `presets`: Named preset groupings (map of presetName → AgentOverrideConfig)
 - `agents`: Per-agent overrides (map of agentName → AgentOverrideConfig)
 - `disabled_agents`: List of agents to disable

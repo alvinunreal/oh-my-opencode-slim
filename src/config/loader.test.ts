@@ -1606,6 +1606,38 @@ describe('onWarning callback', () => {
     ]);
   });
 
+  test('merges object sidebar configs across layers and replaces with boolean overrides', () => {
+    const userConfigDir = path.join(tempDir, 'user-config-sidebar');
+    const projectDir = path.join(tempDir, 'project-sidebar');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(userConfigDir, { recursive: true });
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    process.env.OPENCODE_CONFIG_DIR = userConfigDir;
+    const write = (dir: string, data: Record<string, unknown>) =>
+      fs.writeFileSync(
+        path.join(dir, 'oh-my-opencode-slim.json'),
+        JSON.stringify(data),
+      );
+
+    write(userConfigDir, {
+      sidebar: { agentNameColor: '#f5a742', modelColor: 'muted' },
+    });
+    write(projectConfigDir, { sidebar: { modelColor: 'agent' } });
+    expect(loadPluginConfig(projectDir).sidebar).toEqual({
+      agentNameColor: '#f5a742',
+      modelColor: 'agent',
+    });
+
+    write(projectConfigDir, { sidebar: false });
+    expect(loadPluginConfig(projectDir).sidebar).toBe(false);
+
+    write(userConfigDir, { sidebar: false });
+    write(projectConfigDir, { sidebar: { modelColor: 'muted' } });
+    expect(loadPluginConfig(projectDir).sidebar).toEqual({
+      modelColor: 'muted',
+    });
+  });
+
   test('normalizes string disabled_commands instead of rejecting the config', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');

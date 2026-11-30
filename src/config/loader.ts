@@ -743,6 +743,10 @@ export function mergePluginConfigs(
       isPlainRecord(override.autoinvoke_skills)
         ? { ...base.autoinvoke_skills, ...override.autoinvoke_skills }
         : (override.autoinvoke_skills ?? base.autoinvoke_skills),
+    sidebar:
+      isPlainRecord(base.sidebar) && isPlainRecord(override.sidebar)
+        ? { ...base.sidebar, ...override.sidebar }
+        : (override.sidebar ?? base.sidebar),
     multiplexer: deepMerge(base.multiplexer, override.multiplexer),
     interview: deepMerge(base.interview, override.interview),
     backgroundJobs: deepMerge(base.backgroundJobs, override.backgroundJobs),

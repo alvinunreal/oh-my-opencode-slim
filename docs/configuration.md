@@ -120,7 +120,7 @@ active, or as an explicit veto against a nearer layer enabling that feature.
 | `sessionPresetRouting` | Follows task mode | Independently enable persisted per-session inference bindings; `native` defaults on, `off` defaults off |
 | `replaceBuiltinSubagents` | `true` | Hide undeclared native `general`/`explore`; `false` keeps their host configuration |
 | `tui` | `true` | Enable all Slim TUI surfaces and server-side sidebar recording |
-| `sidebar` | `true` | Sidebar and its state only; other TUI features remain enabled |
+| `sidebar` | `true` | Sidebar switch (`boolean`) or object `{ enabled?, agentNameColor?, modelColor? }` for independent sidebar-local colors; other TUI features remain enabled when off |
 | `compactSidebar` | `true` | Compact rather than expanded sidebar layout |
 | `sidebarShowHiddenAgents` | `false` | Show Council internals as sidebar rows; registration and native agent visibility are unchanged |
 | `liveConfigRefresh` | `true` | Watch configuration candidates for inference-profile refresh; no watcher is created without a consumer |
@@ -289,6 +289,15 @@ rows and configured rows missing from the live roster. V2 does not accept agent
 color tokens such as `info` or `primary`. The v2 plugin API does not expose the
 legacy design setting (`experimental.new-designs: false`), so automatic shades
 may differ from native colors in that mode.
+
+To style sidebar agent names and model labels independently without changing
+OpenCode's prompt status line, set `sidebar` to an object with
+`agentNameColor` and/or `modelColor` (e.g.
+`{ "agentNameColor": "#f5a742", "modelColor": "muted" }`). Each field accepts
+`#RRGGBB`, `"agent"` (default: follow each agent's resolved color), `"text"`,
+`"muted"`, or a theme token (`primary`, `secondary`, `accent`, `success`,
+`warning`, `error`, `info`). Omitting a field keeps the agent's color for that
+surface.
 
 ## Prompt Overriding
 

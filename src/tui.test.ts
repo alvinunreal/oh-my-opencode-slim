@@ -4551,6 +4551,64 @@ describe('sidebar model display names', () => {
     expect(block).not.toContain('name');
   });
 
+  test.each([true, false])(
+    'renderSidebar supports independent agentNameColor and modelColor overrides with compactSidebar=%s',
+    async (compactSidebar) => {
+      const snapshot = createSnapshot({
+        agentModels: { explorer: 'anthropic/claude-haiku' },
+        agentColors: { explorer: '#cc3388' },
+      });
+      const hex = (v: string) => RGBA.fromHex(v).toInts();
+      const renderColors = async (
+        colors?: Parameters<typeof renderSidebar>[13],
+      ) => {
+        const setup = await testRender(
+          () =>
+            renderSidebar(
+              snapshot,
+              'test',
+              rowTheme,
+              false,
+              compactSidebar,
+              () => 0,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              false,
+              undefined,
+              colors,
+            ) as never,
+          { width: 60, height: 24 },
+        );
+        try {
+          await setup.renderOnce();
+          const spans = setup
+            .captureSpans()
+            .lines.flatMap((line) => line.spans);
+          const fgOf = (s: string) =>
+            spans.find((span) => span.text.includes(s))?.fg.toInts();
+          return { name: fgOf('explorer'), model: fgOf('claude-haiku') };
+        } finally {
+          setup.renderer.destroy();
+        }
+      };
+
+      expect(await renderColors()).toEqual({
+        name: hex('#cc3388'),
+        model: hex('#cc3388'),
+      });
+      expect(
+        await renderColors({ agentNameColor: '#f5a742', modelColor: 'muted' }),
+      ).toEqual({ name: hex('#f5a742'), model: hex('#aaaaaa') });
+      expect(await renderColors({ modelColor: 'text' })).toEqual({
+        name: hex('#cc3388'),
+        model: hex('#ffffff'),
+      });
+    },
+  );
+
   test('an equal-content refetch keeps the current map; a change replaces it', () => {
     const current = new Map([['anthropic/claude-haiku', 'Claude Haiku']]);
     const equal = new Map(current);

@@ -807,6 +807,29 @@ describe('PluginConfigSchema sidebar', () => {
     }
   });
 
+  it('accepts sidebar object styling and rejects invalid colors or unknown keys', () => {
+    const cases = [
+      { agentNameColor: '#f5a742', modelColor: 'muted' },
+      { enabled: false, agentNameColor: 'text', modelColor: 'agent' },
+      { agentNameColor: 'primary', modelColor: 'info' },
+    ];
+    for (const sidebar of cases) {
+      const parsed = PluginConfigSchema.safeParse({ sidebar });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) expect(parsed.data.sidebar).toEqual(sidebar);
+    }
+
+    for (const bad of [
+      { agentNameColor: '#fff' },
+      { modelColor: 'magenta' },
+      { unknownKey: true },
+    ]) {
+      expect(PluginConfigSchema.safeParse({ sidebar: bad }).success).toBe(
+        false,
+      );
+    }
+  });
+
   it('keeps sidebarShowHiddenAgents optional and accepts both values', () => {
     const omitted = PluginConfigSchema.safeParse({});
     const shown = PluginConfigSchema.safeParse({
