@@ -32,7 +32,14 @@ function makeHarness(options?: {
     sessionID: string;
     model: { id: string; providerID: string; variant?: string };
   }) => Promise<unknown>;
-  presetOwnOrchestratorModel?: (name: string) => Promise<boolean>;
+  presetOrchestratorForce?: (name: string) => Promise<
+    | {
+        model: { providerID: string; id: string; variant?: string };
+        temperature?: number;
+        providerOptions?: Record<string, unknown>;
+      }
+    | undefined
+  >;
 }) {
   const storage = new Map<string, unknown>();
   const getCalls: Array<unknown> = [];
@@ -72,9 +79,9 @@ function makeHarness(options?: {
     current: options?.current ?? (() => BUNDLE),
     currentIsFallback: options?.currentIsFallback,
     named: options?.named ?? (async () => BUNDLE),
-    ...(options?.presetOwnOrchestratorModel
+    ...(options?.presetOrchestratorForce
       ? {
-          presetOwnOrchestratorModel: options.presetOwnOrchestratorModel,
+          presetOrchestratorForce: options.presetOrchestratorForce,
         }
       : {}),
   });
@@ -660,7 +667,11 @@ describe('apply --force-orchestrator (ADR-005)', () => {
     const switches: Array<unknown> = [];
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async (input) => {
         switches.push(input);
       },
@@ -744,12 +755,16 @@ describe('apply --force-orchestrator (ADR-005)', () => {
   test('a host refusal of the model switch applies nothing', async () => {
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async () => {
         throw new Error('model not in catalog');
       },
     });
-    h.setGetResponse(rootInfo());
+    h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
 
     await expect(
       h.presets.apply('root-9', 'powerful', undefined, {
@@ -763,7 +778,7 @@ describe('apply --force-orchestrator (ADR-005)', () => {
     const switches: Array<unknown> = [];
     const h = makeHarness({
       named: async () => BUNDLE,
-      presetOwnOrchestratorModel: async () => false,
+      presetOrchestratorForce: async () => undefined,
       switchModel: async (input) => {
         switches.push(input);
       },
@@ -786,7 +801,11 @@ describe('apply --force-orchestrator (ADR-005)', () => {
     const switches: Array<unknown> = [];
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async (input) => {
         switches.push(input);
       },
@@ -815,7 +834,11 @@ describe('apply --force-orchestrator (ADR-005)', () => {
   test('a native pick consumes the forced root model at the next admission', async () => {
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async () => {},
     });
     h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
@@ -849,7 +872,11 @@ describe('apply --force-orchestrator (ADR-005)', () => {
   test('a plain root reapply drops a previous force', async () => {
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async () => {},
     });
     h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
@@ -879,7 +906,11 @@ describe('apply --force-orchestrator (ADR-005)', () => {
           },
         },
       }),
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'openai', id: 'gpt-5', variant: 'preview' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async (input) => {
         switches.push(input);
       },
@@ -917,7 +948,11 @@ describe('apply --force-orchestrator (ADR-005)', () => {
     const switches: Array<unknown> = [];
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async (input) => {
         switches.push(input);
       },
@@ -951,7 +986,11 @@ describe('apply --force-orchestrator (ADR-005)', () => {
     const switches: Array<{ model: unknown }> = [];
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
-      presetOwnOrchestratorModel: async () => true,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
       switchModel: async (input) => {
         switches.push(input);
         // Cancellation lands during the host switch: the switch itself
@@ -1004,7 +1043,7 @@ describe('apply --force-orchestrator (ADR-005)', () => {
       // The merged bundle carries a root-config orchestrator model even
       // though the preset itself defines none.
       named: async (name) => ({ ...FORCE_BUNDLE, presetName: name }),
-      presetOwnOrchestratorModel: async () => false,
+      presetOrchestratorForce: async () => undefined,
       switchModel: async (input) => {
         switches.push(input);
       },
@@ -1025,7 +1064,7 @@ describe('apply --force-orchestrator (ADR-005)', () => {
     expect(stored.rootForce).toBeUndefined();
   });
 
-  test('a missing own-orchestrator reader rejects the flag before any write', async () => {
+  test('a missing orchestrator-force reader rejects the flag before any write', async () => {
     const h = makeHarness({
       named: async () => FORCE_BUNDLE,
       switchModel: async () => {},
@@ -1038,5 +1077,257 @@ describe('apply --force-orchestrator (ADR-005)', () => {
       }),
     ).rejects.toThrow('preset orchestrator entry is not readable');
     expect(h.storage.has(storageKey('root-9'))).toBe(false);
+  });
+
+  test('a host-merged orchestrator override never becomes the force target', async () => {
+    const switches: Array<unknown> = [];
+    const h = makeHarness({
+      // The merged team bundle carries a host/root-overridden orchestrator
+      // model; the preset's own entry is the anthropic pin below.
+      named: async () => ({
+        ...FORCE_BUNDLE,
+        profiles: {
+          ...FORCE_BUNDLE.profiles,
+          orchestrator: {
+            ...FORCE_BUNDLE.profiles.orchestrator,
+            model: { providerID: 'openai', id: 'gpt-5' },
+            temperature: 1,
+            providerOptions: { overridden: true },
+          },
+        },
+      }),
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
+      switchModel: async (input) => {
+        switches.push(input);
+      },
+    });
+    h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
+
+    const state = await h.presets.apply('root-9', 'powerful', undefined, {
+      forceOrchestrator: true,
+    });
+
+    expect(switches).toEqual([
+      {
+        sessionID: 'root-9',
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      },
+    ]);
+    expect(state.rootForce).toEqual({
+      outcome: 'switched',
+      model: 'anthropic/claude-opus-4-6',
+    });
+    const stored = h.storage.get(storageKey('root-9')) as {
+      rootForce?: unknown;
+    };
+    expect(stored.rootForce).toEqual({
+      model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      temperature: 0.4,
+      providerOptions: { thinking: { type: 'enabled' } },
+      managedProviderOptionKeys: ['thinking'],
+    });
+  });
+
+  test('a missing pre-switch model rejects the flag before any mutation', async () => {
+    const switches: Array<unknown> = [];
+    const h = makeHarness({
+      named: async () => FORCE_BUNDLE,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
+      switchModel: async (input) => {
+        switches.push(input);
+      },
+    });
+    // No host model pin: there is nothing to restore on a commit failure.
+    h.setGetResponse(rootInfo());
+
+    await expect(
+      h.presets.apply('root-9', 'powerful', undefined, {
+        forceOrchestrator: true,
+      }),
+    ).rejects.toThrow('current session model is unavailable');
+    expect(switches).toEqual([]);
+    expect(h.storage.has(storageKey('root-9'))).toBe(false);
+  });
+
+  test('readState consumes a persisted mismatched force so a native pick wins', async () => {
+    const h = makeHarness({
+      named: async () => FORCE_BUNDLE,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
+      switchModel: async () => {},
+    });
+    h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
+    await h.presets.apply('root-9', 'powerful', undefined, {
+      forceOrchestrator: true,
+    });
+
+    // A native pick to another model: the read (not just the next
+    // admission) consumes and persists the stripped binding.
+    h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5-mini' }));
+    const read = await h.presets.readState('root-9');
+    expect(read.root).toEqual({
+      model: 'openai/gpt-5-mini',
+      forced: false,
+    });
+    let stored = h.storage.get(storageKey('root-9')) as {
+      rootForce?: unknown;
+      bundle: { presetName: string };
+    };
+    expect(stored.rootForce).toBeUndefined();
+    expect(stored.bundle.presetName).toBe('powerful');
+
+    // Returning to the formerly forced model natively must not resurrect
+    // the force: the persisted record stays stripped.
+    h.setGetResponse(
+      rootInfo({ providerID: 'anthropic', id: 'claude-opus-4-6' }),
+    );
+    const reread = await h.presets.readState('root-9');
+    expect(reread.root).toEqual({
+      model: 'anthropic/claude-opus-4-6',
+      forced: false,
+    });
+    stored = h.storage.get(storageKey('root-9')) as {
+      rootForce?: unknown;
+    };
+    expect(stored.rootForce).toBeUndefined();
+  });
+
+  test('stored force unions merged managed names for clearing, never merged values', async () => {
+    const switches: Array<unknown> = [];
+    const h = makeHarness({
+      // The merged bundle carries startup-generation history: a diverged
+      // `reasoning` key absent from the preset's own forced options, plus
+      // overridden values that must never become the force target.
+      named: async () => ({
+        ...FORCE_BUNDLE,
+        profiles: {
+          ...FORCE_BUNDLE.profiles,
+          orchestrator: {
+            ...FORCE_BUNDLE.profiles.orchestrator,
+            model: { providerID: 'openai', id: 'gpt-5' },
+            temperature: 1,
+            providerOptions: { overridden: true },
+            managedProviderOptionKeys: ['reasoning', 'overridden'],
+          },
+        },
+      }),
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
+      switchModel: async (input) => {
+        switches.push(input);
+      },
+    });
+    h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
+
+    await h.presets.apply('root-9', 'powerful', undefined, {
+      forceOrchestrator: true,
+    });
+
+    expect(switches).toEqual([
+      {
+        sessionID: 'root-9',
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      },
+    ]);
+    const stored = h.storage.get(storageKey('root-9')) as {
+      rootForce?: unknown;
+    };
+    // Own model/temperature/values win; the merged managed names ride
+    // along for clearing only, so the request cleanup drops a stale
+    // startup `reasoning` value the forced options no longer set.
+    expect(stored.rootForce).toEqual({
+      model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      temperature: 0.4,
+      providerOptions: { thinking: { type: 'enabled' } },
+      managedProviderOptionKeys: ['reasoning', 'overridden', 'thinking'],
+    });
+  });
+
+  test('a variant-only native pick of the same model keeps the force', async () => {
+    const h = makeHarness({
+      named: async () => FORCE_BUNDLE,
+      presetOrchestratorForce: async () => ({
+        model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+        temperature: 0.4,
+        providerOptions: { thinking: { type: 'enabled' } },
+      }),
+      switchModel: async () => {},
+    });
+    h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
+    await h.presets.apply('root-9', 'powerful', undefined, {
+      forceOrchestrator: true,
+    });
+
+    // Same forced model, new native variant: consumption compares
+    // provider+id only, so the forced temperature/options keep applying.
+    h.setGetResponse(
+      rootInfo({
+        providerID: 'anthropic',
+        id: 'claude-opus-4-6',
+        variant: 'stable',
+      }),
+    );
+    await h.presets.ensureAdmission('root-9');
+    const stored = h.storage.get(storageKey('root-9')) as {
+      rootForce?: unknown;
+    };
+    expect(stored.rootForce).toBeDefined();
+  });
+
+  test('a fresh instance after restart consumes the persisted mismatched force', async () => {
+    const forceProfile = {
+      model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      temperature: 0.4,
+      providerOptions: { thinking: { type: 'enabled' } },
+    };
+    const h = makeHarness({
+      named: async () => FORCE_BUNDLE,
+      presetOrchestratorForce: async () => forceProfile,
+      switchModel: async () => {},
+    });
+    h.setGetResponse(rootInfo({ providerID: 'openai', id: 'gpt-5' }));
+    await h.presets.apply('root-9', 'powerful', undefined, {
+      forceOrchestrator: true,
+    });
+    await h.presets.dispose();
+
+    // A native pick intervened while no instance was live. A fresh
+    // instance (empty cache, same KV) must still consume and persist.
+    const live: unknown = rootInfo({ providerID: 'openai', id: 'gpt-5-mini' });
+    const restarted = createSessionPresets({
+      storage: h.backend,
+      session: {
+        get: async () => live,
+      },
+      directory: DIRECTORY,
+      current: () => BUNDLE,
+      named: async () => FORCE_BUNDLE,
+      presetOrchestratorForce: async () => forceProfile,
+    });
+    try {
+      await restarted.ensureAdmission('root-9');
+    } finally {
+      await restarted.dispose();
+    }
+    const stored = h.storage.get(storageKey('root-9')) as {
+      rootForce?: unknown;
+      bundle: { presetName: string };
+    };
+    expect(stored.rootForce).toBeUndefined();
+    expect(stored.bundle.presetName).toBe('powerful');
   });
 });

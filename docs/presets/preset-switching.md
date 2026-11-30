@@ -31,7 +31,10 @@ the built-in `/models`, so it triggers no LLM turn.
 > entry of its own — root-level or host-merged orchestrator settings never
 > count — still binds the team and reports that the main model is unchanged.
 > The flag is all-or-nothing with the team binding: if the model switch
-> fails, nothing is applied. A later native model pick overrides the forced
+> fails, nothing is applied. When the current session model is unavailable
+> there is nothing to restore on a later failure, so the flag rejects
+> before switching or writing anything — bind the team without the flag or
+> pick a model natively instead. A later native model pick overrides the forced
 > model permanently, and a plain `/preset <name>` reapply drops the forced
 > state. A restart restores the forced model only when no native pick
 > intervened. The TUI manager stays team-only: the flag is the only path to

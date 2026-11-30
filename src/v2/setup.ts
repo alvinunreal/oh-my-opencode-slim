@@ -15,6 +15,7 @@
  */
 
 import path from 'node:path';
+import { resolveAgentInference } from '../agents/index';
 import type { RegistryFactoryBridge } from '../agents/registry-bridge';
 import {
   buildBundledSkillInfos,
@@ -82,6 +83,7 @@ import { OperationTimeoutError, withTimeout } from '../utils/session';
 import {
   adaptTool,
   applyAgentToDraft,
+  parseModelRef,
   snapshotNativeAgentForRegistry,
   v1PermKeyToV2,
 } from './adapters';
@@ -2930,21 +2932,47 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               ),
             };
           },
-          // ADR-005 gate: --force-orchestrator switches the root model only
-          // when the preset's own resolved definition sets an orchestrator
-          // model. The merged orchestrator profile also carries root-level
-          // and host settings, which are never a force target.
-          presetOwnOrchestratorModel: async (presetName) => {
+          // ADR-005 force target: the preset's own resolved orchestrator
+          // inference (model, variant, temperature, provider options).
+          // Never the host-merged bundle.profiles.orchestrator, which also
+          // carries root-level and host settings. Normalized with the same
+          // helpers as the profile projection (resolveAgentInference +
+          // parseModelRef), so string and array model forms resolve alike.
+          presetOrchestratorForce: async (presetName) => {
             try {
               const agents = resolvePreset(
                 presetName,
                 getAllConfiguredPresets(directory, 'v2'),
               );
-              return Boolean(lookupWithAliases(agents, 'orchestrator')?.model);
+              const orchestrator = lookupWithAliases(agents, 'orchestrator');
+              if (!orchestrator) return undefined;
+              const resolved = resolveAgentInference<Record<string, unknown>>(
+                {},
+                [],
+                orchestrator,
+              );
+              const ref = parseModelRef(resolved.model);
+              if (!ref) return undefined;
+              const variant =
+                typeof resolved.variant === 'string'
+                  ? resolved.variant
+                  : undefined;
+              const temperature =
+                typeof resolved.temperature === 'number'
+                  ? resolved.temperature
+                  : undefined;
+              const providerOptions = isRecord(resolved.options)
+                ? { ...(resolved.options as Record<string, unknown>) }
+                : undefined;
+              return {
+                model: { ...ref, ...(variant ? { variant } : {}) },
+                ...(temperature !== undefined ? { temperature } : {}),
+                ...(providerOptions ? { providerOptions } : {}),
+              };
             } catch {
               // A missing or broken preset chain reports no own model;
               // the named-bundle resolution surfaces the real error.
-              return false;
+              return undefined;
             }
           },
         });
