@@ -2945,12 +2945,10 @@ describe('visual read instruction injection', () => {
         .prompt;
       const promptOff = disabledSet.find((agent) => agent.name === name)?.config
         .prompt;
-      expect(prompt).toContain(`${guidance}\n\n${TASK_REJECTION_INSTRUCTION}`);
-      expect(prompt?.split(guidance)).toHaveLength(2);
-      expect(prompt).not.toContain('send @observer');
       expect(promptOff).not.toContain(guidance);
-      expect(promptOff).not.toContain('send @observer');
+      expect(prompt).toContain(`${guidance}\n\n${TASK_REJECTION_INSTRUCTION}`);
       expect(prompt?.replace(`\n\n${guidance}`, '')).toBe(promptOff);
+      expect(`${prompt}\n${promptOff}`).not.toContain('send @observer');
     }
     expect(permissionsOf(enabled, 'explorer').task).toBe('deny');
     expect(permissionsOf(disabledSet, 'explorer').task).toBe('deny');

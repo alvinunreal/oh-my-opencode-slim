@@ -558,9 +558,7 @@ describe('v2 setup feature gates', () => {
     async (source) => {
       const marketplace = source === 'selected Marketplace';
       const agent = marketplace ? 'market-agent' : 'orchestrator';
-      const providerID = marketplace ? 'pkg' : 'test';
-      const primary = marketplace ? 'a' : 'primary';
-      const backup = marketplace ? 'b' : 'backup';
+      const models = ['test/primary', { id: 'test/backup', variant: 'high' }];
       if (marketplace) {
         new MarketplaceStore({ pluginVersion: '3.0.2' }).install({
           manifest: {
@@ -580,7 +578,7 @@ describe('v2 setup feature gates', () => {
             compatibility: { plugin: '>=1.0.0' },
             model: {
               source: 'explicit',
-              candidates: ['pkg/a', { id: 'pkg/b', variant: 'high' }],
+              candidates: models,
             },
             routing: {
               description: 'Marketplace lane',
@@ -596,29 +594,19 @@ describe('v2 setup feature gates', () => {
         tui: false,
         liveConfigRefresh: false,
         fallback: { enabled: true, maxRetries: 0, retryDelayMs: 0 },
+        agents: {
+          [agent]: marketplace
+            ? { model: 'test/primary', displayName: 'MarketVisible' }
+            : { model: models },
+        },
         ...(marketplace
           ? {
               preset: 'market',
               presets: {
                 market: { marketplace: { agents: ['team/market'] } },
               },
-              agents: {
-                'market-agent': {
-                  model: 'pkg/a',
-                  displayName: 'MarketVisible',
-                },
-              },
             }
-          : {
-              agents: {
-                orchestrator: {
-                  model: [
-                    'test/primary',
-                    { id: 'test/backup', variant: 'high' },
-                  ],
-                },
-              },
-            }),
+          : {}),
       });
       const { ctx, promptHooks, retryHooks } = makeCtx(projectDir);
       if (marketplace) {
@@ -650,7 +638,7 @@ describe('v2 setup feature gates', () => {
         const event = {
           sessionID: 'ses_static_fallback',
           agent,
-          model: { providerID, id: primary },
+          model: { providerID: 'test', id: 'primary' },
           error: {
             type: 'provider.rate-limit',
             status: 429,
@@ -662,7 +650,7 @@ describe('v2 setup feature gates', () => {
         expect(switches).toEqual([
           {
             sessionID: 'ses_static_fallback',
-            model: { providerID, id: backup, variant: 'high' },
+            model: { providerID: 'test', id: 'backup', variant: 'high' },
           },
         ]);
         expect(event.decision).toEqual({ retry: true, delay: 0 });
