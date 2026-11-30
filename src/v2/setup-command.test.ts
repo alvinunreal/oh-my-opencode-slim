@@ -198,6 +198,31 @@ describe('command marker wrap/parse', () => {
     ).toEqual({ name: 'reflect', args: 'a b' });
   });
 
+  test('captures another plugin annotation before the marker', () => {
+    for (const prefix of [
+      '§1232§ ',
+      '<!-- +2h 15m -->\n',
+      '§7§ <!-- +5m -->\n',
+    ]) {
+      expect(
+        parseCommandMarker(`${prefix}${wrapCommandMarker('reflect', 'a b')}`),
+      ).toEqual({ name: 'reflect', args: 'a b', prefix });
+    }
+  });
+
+  test('typed prose or trailing text still never matches', () => {
+    const marker = wrapCommandMarker('reflect', 'a b');
+    for (const text of [
+      `explain ${marker}`,
+      `¿qué es? ${marker}`,
+      `<!-- note --> explain ${marker}`,
+      `<b>${marker}`,
+      `§1§ ${marker} after`,
+    ]) {
+      expect(parseCommandMarker(text)).toBeUndefined();
+    }
+  });
+
   test('returns undefined without a marker', () => {
     expect(parseCommandMarker('plain user text')).toBeUndefined();
     expect(parseCommandMarker(markerText('x'))).toBeUndefined();
@@ -476,6 +501,48 @@ describe('applyCommandMarkerToContext', () => {
     expect(first.messages[0].content[0].text).toContain('# Deepwork');
     expect(next.messages[0].content).toEqual(first.messages[0].content);
     expect(commandBefore).toHaveBeenCalledTimes(1);
+  });
+
+  test('expands an annotated marker, keeping the annotation', async () => {
+    const commandBefore = mock<V1CommandBeforeHook>(async (_input, output) => {
+      output.parts.push({ type: 'text', text: 'EXPANDED' });
+    });
+    const build = (tag: string) => ({
+      id: 'msg_tagged',
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `${tag}${wrapCommandMarker('reflect', 'a b')}`,
+        },
+      ],
+    });
+    const first = build('§1§ ');
+    const rebuilt = build('§2§ ');
+
+    await applyCommandMarkerToContext(makeEvent([first]), commandBefore);
+    await applyCommandMarkerToContext(makeEvent([rebuilt]), commandBefore);
+
+    expect(first.content).toEqual([{ type: 'text', text: '§1§ EXPANDED' }]);
+    expect(rebuilt.content).toEqual([{ type: 'text', text: '§2§ EXPANDED' }]);
+    expect(commandBefore).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps the annotation when the hook adds no parts', async () => {
+    const user = {
+      id: 'msg_tagged_empty',
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `§3§ ${wrapCommandMarker('reflect', 'a b')}`,
+        },
+      ],
+    };
+
+    await applyCommandMarkerToContext(makeEvent([user]), async () => {});
+
+    expect(user.content).toEqual([{ type: 'text', text: '§3§ a b' }]);
   });
 
   test('replaces the trailing marker with hook parts; other messages untouched', async () => {
