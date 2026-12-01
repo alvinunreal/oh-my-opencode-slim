@@ -3,6 +3,7 @@ import { createTimerHarness } from '../../utils/test-timers';
 import { applyRewrites } from './apply-rewrites';
 
 const ARGS = ['-p', 'old($A)', '--lang', 'javascript', '-r', 'next($A)', '.'];
+const CWD = '/session/dir';
 
 describe('applyRewrites', () => {
   test('runs a non-JSON update pass and clears its timer after success', async () => {
@@ -14,12 +15,12 @@ describe('applyRewrites', () => {
       kill,
     }));
 
-    expect(await applyRewrites('/sg', ARGS, 100, { spawn, ...timers })).toBe(
-      undefined,
-    );
+    expect(
+      await applyRewrites('/sg', ARGS, 100, CWD, { spawn, ...timers }),
+    ).toBe(undefined);
     expect(spawn).toHaveBeenCalledWith(
       ['/sg', 'run', '--update-all', ...ARGS],
-      { stdout: 'ignore', stderr: 'pipe' },
+      { cwd: CWD, stdout: 'ignore', stderr: 'pipe' },
     );
     expect(timers.pending()).toBe(0);
     await timers.advance(100);
@@ -34,9 +35,9 @@ describe('applyRewrites', () => {
       kill: () => true,
     });
 
-    expect(await applyRewrites('/sg', ARGS, 100, { spawn, ...timers })).toBe(
-      'Permission denied',
-    );
+    expect(
+      await applyRewrites('/sg', ARGS, 100, CWD, { spawn, ...timers }),
+    ).toBe('Permission denied');
     expect(timers.pending()).toBe(0);
   });
 
@@ -48,9 +49,9 @@ describe('applyRewrites', () => {
       kill: () => true,
     });
 
-    expect(await applyRewrites('/sg', ARGS, 100, { spawn, ...timers })).toBe(
-      'ast-grep exited with code 3',
-    );
+    expect(
+      await applyRewrites('/sg', ARGS, 100, CWD, { spawn, ...timers }),
+    ).toBe('ast-grep exited with code 3');
     expect(timers.pending()).toBe(0);
   });
 
@@ -60,9 +61,9 @@ describe('applyRewrites', () => {
       throw new Error('spawn failed');
     };
 
-    expect(await applyRewrites('/sg', ARGS, 100, { spawn, ...timers })).toBe(
-      'Failed to apply rewrite: spawn failed',
-    );
+    expect(
+      await applyRewrites('/sg', ARGS, 100, CWD, { spawn, ...timers }),
+    ).toBe('Failed to apply rewrite: spawn failed');
     expect(timers.pending()).toBe(0);
   });
 
@@ -74,9 +75,9 @@ describe('applyRewrites', () => {
       kill: () => true,
     });
 
-    expect(await applyRewrites('/sg', ARGS, 100, { spawn, ...timers })).toBe(
-      'Failed to apply rewrite: ENOENT',
-    );
+    expect(
+      await applyRewrites('/sg', ARGS, 100, CWD, { spawn, ...timers }),
+    ).toBe('Failed to apply rewrite: ENOENT');
     expect(timers.pending()).toBe(0);
   });
 
@@ -88,7 +89,10 @@ describe('applyRewrites', () => {
       stderr: async () => '',
       kill,
     });
-    const result = applyRewrites('/sg', ARGS, 100, { spawn, ...timers });
+    const result = applyRewrites('/sg', ARGS, 100, CWD, {
+      spawn,
+      ...timers,
+    });
 
     await timers.advance(99);
     expect(kill).not.toHaveBeenCalled();

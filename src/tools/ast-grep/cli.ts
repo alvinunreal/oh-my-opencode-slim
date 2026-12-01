@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { type CrossSpawnResult, crossSpawn } from '../../utils/compat';
 import type { TimerHandle, TimerSeamOptions } from '../../utils/timer-seam';
 import { applyRewrites } from './apply-rewrites';
@@ -17,6 +17,8 @@ import type { CliLanguage, CliMatch, SgResult } from './types';
 export interface RunOptions {
   pattern: string;
   lang: CliLanguage;
+  /** Session directory: relative paths and the '.' default resolve here. */
+  cwd: string;
   paths?: string[];
   globs?: string[];
   rewrite?: string;
@@ -37,6 +39,7 @@ interface RunDependencies extends TimerSeamOptions {
 async function executeSg(
   cliPath: string,
   args: string[],
+  cwd: string,
   dependencies: RunDependencies,
 ): Promise<[string, string, number]> {
   const spawn = dependencies.spawn ?? crossSpawn;
@@ -47,6 +50,7 @@ async function executeSg(
 
   try {
     proc = spawn([cliPath, 'run', '--json=compact', ...args], {
+      cwd,
       stdout: 'pipe',
       stderr: 'pipe',
     });
@@ -108,6 +112,29 @@ export async function getAstGrepPath(): Promise<string | null> {
   return initializeAstGrep();
 }
 
+/**
+ * Pre-spawn path check: the CLI exits 0 for a missing directory, which then
+ * looks like "no matches" instead of a bad path.
+ */
+function validatePaths(cwd: string, paths: string[]): string | undefined {
+  if (!existsSync(cwd)) {
+    return `Session directory does not exist: ${cwd}`;
+  }
+  // POSIX must resolve .. through the filesystem, not lexically across symlinks.
+  const missing = paths
+    .map((path) =>
+      process.platform === 'win32'
+        ? resolve(cwd, path)
+        : isAbsolute(path)
+          ? path
+          : `${cwd}/${path}`,
+    )
+    .filter((path) => !existsSync(path));
+  return missing.length > 0
+    ? `Path does not exist: ${missing.join(', ')}`
+    : undefined;
+}
+
 export async function runSg(
   options: RunOptions,
   dependencies: RunDependencies = {},
@@ -130,6 +157,10 @@ export async function runSg(
 
   const paths =
     options.paths && options.paths.length > 0 ? options.paths : ['.'];
+  const pathError = validatePaths(options.cwd, paths);
+  if (pathError) {
+    return { matches: [], totalMatches: 0, truncated: false, error: pathError };
+  }
   args.push(...paths);
 
   let cliPath = getSgCliPath();
@@ -142,7 +173,12 @@ export async function runSg(
   // One execution plus at most one recovery, including genuinely missing files.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      [stdout, stderr, exitCode] = await executeSg(cliPath, args, dependencies);
+      [stdout, stderr, exitCode] = await executeSg(
+        cliPath,
+        args,
+        options.cwd,
+        dependencies,
+      );
       break;
     } catch (e) {
       const error = e as NodeJS.ErrnoException;
@@ -235,7 +271,7 @@ export async function runSg(
     options.updateAll &&
     stdout.trimStart().startsWith('[{')
   ) {
-    const applyError = await applyRewrites(cliPath, args, timeout);
+    const applyError = await applyRewrites(cliPath, args, timeout, options.cwd);
     if (applyError) {
       return {
         matches: [],

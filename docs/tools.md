@@ -61,6 +61,14 @@ are applied. Write failures and timeouts return errors instead of a successful
 If the report is truncated, the output distinguishes successful writes from
 dry-run previews and does not claim complete replacement or file totals.
 
+For both `ast_grep` tools, relative `paths` resolve against the session
+directory, and omitting `paths` searches it. A `paths` entry that does not
+exist returns an error instead of an empty result. `globs` are matched against
+the file path relative to the session directory: a pattern containing `/`
+counts from there, while a pattern without `/` matches file names at any
+depth. When `paths` points outside the session directory, its files keep a
+path the glob cannot anchor to, so prefix slash patterns with `**/`.
+
 Before the built-in `grep`/`glob` tools run, the plugin pre-checks that the
 requested `path` is valid, using the host's resolution rules for both tools.
 Missing paths and paths with a non-directory
