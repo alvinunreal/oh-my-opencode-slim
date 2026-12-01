@@ -855,7 +855,7 @@ function createAgentViews(
   const nestedDispatchEnabled = !disabled.has('observer');
   // Explicitly disabling the council agent disables the whole chain: the
   // injected procedure dispatches seats and then delegates synthesis to
-  // the council agent, so seats/pointer/hook without it would dangle.
+  // the council agent, so seats/hook without it would dangle.
   if (disabled.has('council')) {
     disabled.add('councillor');
   }
@@ -1332,16 +1332,6 @@ function createAgentViews(
 
   if (rewrittenAcps.length > 0) {
     updatedPrompt = `${updatedPrompt}\n\n${rewrittenAcps.join('\n\n')}`;
-  }
-
-  // Hidden seats need an explicit static pointer unless council-roster is
-  // disabled. Procedure and assembly switches never add standing guidance.
-  const councillorSeats = councillorAgents.map((agent) => agent.name);
-  if (
-    councillorSeats.length > 0 &&
-    !runtime.disabledHooks.has('council-roster')
-  ) {
-    updatedPrompt = `${updatedPrompt}\n\n## Council\nSeats: ${councillorSeats.join(', ')}`;
   }
 
   orchestrator.config.prompt = updatedPrompt;

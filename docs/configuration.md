@@ -101,7 +101,6 @@ ESM modules cannot be unloaded; restart the host to measure cold-start savings.
 | `marketplace.enabled: false` | `marketplace_inspect`, `marketplace_manage` |
 | `backgroundJobs.mode: "off"` | Four Slim task tools; session routing unless explicitly enabled |
 | Disabled `foreground-fallback` hook | `fallback.enabled: false` |
-| Disabled `council-seats` hook | Disabled `council-inject` hook |
 | `disabled_skills: ["reflect"]` | Disabled `/reflect` command |
 
 These implications are one-way. Keep a granular disable if its feature remains
@@ -326,8 +325,8 @@ locations. User-authored content is not shortened by stock prompt changes.
 
 OpenCode owns the final registered `system` and renders the request. A native
 `agent/orchestrator.md` replacement does not get Slim's prompt appended again.
-A Slim base prompt replacement leaves independently enabled Slim features,
-such as the Council roster or a configured routing hint, in place.
+Replacing the Slim base prompt leaves configured routing hints in place.
+Neither form of replacement changes the keyword-triggered Council hook.
 
 ### Host Vocabulary in Custom Prompts
 
@@ -501,9 +500,7 @@ ownership and limits; [Tools](tools.md#background-task-control) owns tool usage.
 | `disabled_hooks` value | What is stopped |
 |---|---|
 | `phase-reminder` | Fixed-anchor workflow reminder on the first eligible Orchestrator message |
-| `council-inject` | Keyword-triggered Council procedure injection; seat assembly remains active |
-| `council-roster` | Static seat roster only; the injected procedure still lists seat names |
-| `council-seats` | `Seats:` transcript assembly and its dependent procedure injection; Council agents stay registered |
+| `council-inject` | First-keyword injection of the seat names and procedure; automatic seat assembly remains active |
 | `deepwork-goal` | Disk progress-pointer reminder, once per compaction epoch |
 | `foreground-fallback` | Model-chain manager and retry intervention |
 | `chat-headers` | Slim Copilot internal-initiator HTTP header |

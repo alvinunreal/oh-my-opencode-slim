@@ -1,7 +1,7 @@
 /**
  * Native delegation vocabulary belongs to host tool descriptions. Generated
- * role prompts keep the workflow and council roster without repeating tool
- * names, argument syntax, or model-selection mechanics.
+ * role prompts keep workflow policy without repeating tool names, argument
+ * syntax, or model-selection mechanics.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -69,53 +69,7 @@ describe('buildOrchestratorPrompt delegation vocabulary', () => {
   });
 });
 
-/** v2.0.5+ model-param guidance, appended at the two `vocab.tool` prompt
- * sites (orchestrator base prompt + council block) when the host's
- * subagent tool supports the optional `model` parameter. */
-const MODEL_PARAM_SENTENCE = ` The subagent tool also accepts an optional \`model\` argument ("providerID/modelID"). Only set it when the user explicitly asks for a specific model or variant; never guess the ID — look it up with the models tool first, filtering to your own provider.`;
-
-describe('createAgents council seat pointer vocabulary', () => {
-  test('v2 hostFlavor emits a roster-only seat pointer, not the full procedure', () => {
-    const prompt = orchestratorPromptFor('v2');
-
-    // The static pointer lists seats. The first council keyword match
-    // supplies the full procedure through the message hook.
-    expect(prompt).toContain('## Council');
-    expect(prompt).toContain('Seats: councillor-alpha');
-    expect(prompt).not.toContain('dispatch via subagent()');
-    expect(prompt).not.toContain('## Council Mode');
-    expect(prompt).not.toContain('in PARALLEL');
-    expect(prompt).not.toContain('models tool');
-    expect(prompt).not.toContain('subagent_type');
-    expect(prompt).not.toContain('task(');
-  });
-
-  test('v1 (no hostFlavor) keeps a roster-only seat pointer', () => {
-    const prompt = orchestratorPromptFor();
-
-    expect(prompt).toContain('## Council');
-    expect(prompt).toContain('Seats: councillor-alpha');
-    expect(prompt).not.toContain('dispatch via task()');
-    expect(prompt).not.toContain('## Council Mode');
-    expect(prompt).not.toContain('subagent(');
-    expect(prompt).not.toContain(MODEL_PARAM_SENTENCE);
-    expect(prompt).not.toContain('models tool');
-  });
-
-  test('disabling procedure injection adds no standing manual hint', () => {
-    const agents = createAgents(
-      runtimeFor({
-        council: councilConfig(),
-        disabled_agents: [],
-        disabled_hooks: ['council-inject'],
-      }),
-      { hostFlavor: 'v2' },
-    );
-    expect(agents.find((a) => a.name === 'orchestrator')?.config.prompt).toBe(
-      orchestratorPromptFor('v2'),
-    );
-  });
-
+describe('createAgents native delegation vocabulary', () => {
   test('v2 does not adopt the v1 task_revive-first rule', () => {
     const v2 = orchestratorPromptFor('v2');
 

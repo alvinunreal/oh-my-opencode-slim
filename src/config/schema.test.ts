@@ -367,8 +367,6 @@ describe('PluginConfigSchema disabled_hooks and disabled_commands', () => {
       'absolute-path-rescue',
       'apply-patch',
       'council-inject',
-      'council-roster',
-      'council-seats',
     ]);
     expect(DISABLED_COMMANDS_VALUES).toEqual([
       'implement',
@@ -385,11 +383,6 @@ describe('PluginConfigSchema disabled_hooks and disabled_commands', () => {
     // Config loading strips unknown entries before validation and warns
     // (see loader.test.ts). The enum remains as defense in depth and for
     // editor completion.
-    for (const hook of ['council-inject', 'council-roster', 'council-seats']) {
-      expect(
-        PluginConfigSchema.safeParse({ disabled_hooks: [hook] }).success,
-      ).toBe(true);
-    }
     expect(
       PluginConfigSchema.safeParse({
         disabled_hooks: ['council-inject', 'phase-reminder'],

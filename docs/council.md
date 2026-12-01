@@ -135,11 +135,12 @@ Add a council model and at least one council preset to your plugin config:
 ```
 
 Ask for a council in your message. Council Mode is **keyword-triggered**:
-`council-inject` attaches the dispatch procedure to the first Orchestrator
-user message with a matching keyword in retained history. Later matches reuse
-that block. The matcher skips fenced and inline code and does not trigger on
-slash commands. It matches words, not intent: an incidental or negated mention
-can also attach the procedure without directly dispatching any agents.
+`council-inject` attaches the procedure and exact seat names to the first
+matching Orchestrator user message in retained history. There is no standing
+seat list in the Orchestrator prompt. Later matches reuse the same block.
+The matcher skips fenced and inline code and does not trigger on slash
+commands. An incidental or negated mention can also attach the procedure;
+the hook does not dispatch agents.
 
 - **English**: `council` / `@council`, `councillor`, `consensus`,
   `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
@@ -338,14 +339,10 @@ Use a [trigger keyword](#quick-setup) in an Orchestrator message:
 Should we use a job queue or an outbox pattern here? Get a council's opinion.
 ```
 
-Manual native delegation by seat name still works. Control the optional layers
-with `disabled_hooks`:
-
-| Disabled entry | Effect |
-|---|---|
-| `council-inject` | Skip keyword-triggered procedure injection. Keep the roster and `Seats:` assembly. |
-| `council-roster` | Omit the static roster. The injected procedure still lists the seat names, and `Seats:` assembly remains available. |
-| `council-seats` | Skip automatic transcript assembly and its dependent procedure. Supply seat responses in the synthesis prompt yourself. |
+Set `disabled_hooks: ["council-inject"]` to skip the keyword-triggered seat list
+and procedure. Seats remain callable by their exact IDs when permitted.
+Slim still attaches their replies automatically when the synthesizer is called
+with a `Seats:` line of child session IDs.
 
 **Disabling the council.** Listing `council` in `disabled_agents` disables
 the whole chain. Without council config, the chain is never built.

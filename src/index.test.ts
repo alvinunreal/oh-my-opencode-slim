@@ -3026,10 +3026,15 @@ describe('plugin config model inheritance', () => {
           {},
           transcript as never,
         );
-        const injected = transcript.messages[0].parts.some((part) =>
+        const injected = transcript.messages[0].parts.find((part) =>
           isTaggedPart(part as never, COUNCIL_INJECT_METADATA_KEY),
         );
-        expect(injected).toBe(expected);
+        expect(injected !== undefined).toBe(expected);
+        if (expected) {
+          expect(injected?.text).toContain(
+            'Ask these seats in parallel: councillor-alpha',
+          );
+        }
       } finally {
         await hooks.dispose?.();
       }

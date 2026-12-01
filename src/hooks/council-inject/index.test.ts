@@ -121,8 +121,7 @@ describe('buildCouncilModeBlock', () => {
     expect(block).toContain(
       'When the conversation calls for multi-model consensus',
     );
-    // Seat names are listed concretely: the static `## Council` pointer may
-    // be disabled (`council-roster`) or replaced by a native prompt.
+    // The on-demand procedure publishes the concrete seat names.
     expect(block).toContain(
       'Ask these seats in parallel: councillor-alpha, councillor-beta',
     );

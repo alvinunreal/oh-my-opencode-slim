@@ -88,10 +88,8 @@ export interface CouncilModeOptions {
      * exactly which value to list on the Seats line. */
     resumeParam: string;
   };
-  /** Effective seat agent names (configured display names included). Listed
-   * explicitly so the procedure works when the static `## Council` pointer
-   * is absent (`council-roster` off) or a native prompt replacement removed
-   * it. */
+  /** Effective seat agent names (configured display names included). The
+   * keyword-triggered procedure is the only publisher of the seat list. */
   seatNames: readonly string[];
   /** Effective council synthesizer agent name (configured display name/ID). */
   synthesisAgent: string;
@@ -102,11 +100,11 @@ export interface CouncilModeOptions {
  * time options, so the rendered bytes are stable for the lifetime of the
  * plugin generation.
  *
- * Deliberately terse: seat names are listed explicitly (the static roster
- * may be replaced), and the tool schemas document themselves, so the block
- * only carries what the model cannot infer — the gate condition, the
- * dispatch shape with concrete targets, and the councillors' capability
- * boundary. The gate sentence is descriptive, not restrictive ("when the
+ * Deliberately terse: seat names are published here on demand, and the tool
+ * schemas document themselves, so the block only carries what the model
+ * cannot infer — the gate condition, the dispatch shape with concrete
+ * targets, and the councillors' capability boundary. The gate sentence is
+ * descriptive, not restrictive ("when the
  * conversation calls for it"), so weaker models still run the procedure on
  * a genuine ask while stronger models can decline incidental mentions.
  */

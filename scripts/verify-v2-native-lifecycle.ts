@@ -1817,7 +1817,7 @@ async function councilAndObserver(
           request.messages.filter(({ role }) => role === 'system'),
         );
         assert.doesNotMatch(system, /<Agents>/);
-        assert.match(system, /Seats: councillor-alpha, councillor-beta/);
+        assert.doesNotMatch(system, /## Council\b|Seats:|councillor-/);
         return {
           nativeRosterUsesDescriptions: true,
           deniedAgentCannotSpawn: true,
@@ -1839,8 +1839,8 @@ async function councilAndObserver(
           .find(({ body, plan }) => body.model === 'parent' && plan);
         assert(untriggered, 'No request for plain first turn');
         assert.doesNotMatch(
-          JSON.stringify(untriggered.body.messages),
-          /## Council Mode/,
+          JSON.stringify(untriggered.body),
+          /## Council\b|Seats:|councillor-/,
         );
         const alpha = model.plan('child', [{ text: 'COUNCIL_ALPHA_EVIDENCE' }]);
         const beta = model.plan('child', [{ text: 'COUNCIL_BETA_EVIDENCE' }]);
@@ -1859,6 +1859,18 @@ async function councilAndObserver(
           .slice(start)
           .find(({ body, plan }) => body.model === 'parent' && plan);
         assert(requested, 'No request for keyword-triggered Council');
+        assert.doesNotMatch(
+          JSON.stringify({
+            system: requested.body.messages.filter(
+              ({ role }) => role === 'system',
+            ),
+            tools: requested.body.tools,
+          }),
+          /## Council\b|Seats:|councillor-/,
+        );
+        for (const message of requested.body.messages)
+          if (!JSON.stringify(message).includes('## Council Mode'))
+            assert.doesNotMatch(JSON.stringify(message), /councillor-/);
         const requestedUser = JSON.stringify(
           requested.body.messages.filter(({ role }) => role === 'user'),
         );
@@ -1879,6 +1891,15 @@ async function councilAndObserver(
               body.model === 'parent' && plan === requested.plan && index === 1,
           );
         assert(replayed, 'No replayed request for keyword-triggered Council');
+        assert.doesNotMatch(
+          JSON.stringify({
+            system: replayed.body.messages.filter(
+              ({ role }) => role === 'system',
+            ),
+            tools: replayed.body.tools,
+          }),
+          /## Council\b|Seats:|councillor-/,
+        );
         const replayedUser = JSON.stringify(
           replayed.body.messages.filter(({ role }) => role === 'user'),
         );

@@ -1655,88 +1655,6 @@ describe('generated default permission availability', () => {
   });
 });
 
-test('orchestrator prompt carries the council seat pointer when councillors exist', () => {
-  const agents = createAgents(runtimeFor({ council: councilConfig() }));
-  const orchestrator = agents.find((a) => a.name === 'orchestrator');
-  const prompt = orchestrator?.config.prompt as string;
-  expect(prompt).toContain('## Council');
-  expect(prompt).toContain('Seats: councillor-alpha');
-  // Pointer is roster-only: the gate, the dispatch vocabulary, and the whole
-  // procedure live in the block the council-inject hook injects on the first
-  // council keyword — the static pointer must not duplicate either.
-  expect(prompt).not.toContain('dispatch via task()');
-  expect(prompt).not.toContain('## Council Mode');
-  expect(prompt).not.toContain('proceed without it');
-});
-
-test('council pointer stays the same bare seats line when a mechanism is disabled', () => {
-  const enabled = createAgents(runtimeFor({ council: councilConfig() }));
-  const enabledPrompt = enabled.find((a) => a.name === 'orchestrator')?.config
-    .prompt as string;
-  // Enabled: roster only — no dispatch hint, no injection-mechanics
-  // narrative (the block carries the procedure when it lands).
-  expect(enabledPrompt).toContain('## Council\nSeats: councillor-alpha');
-  expect(enabledPrompt).not.toContain('dispatch via task()');
-  expect(enabledPrompt).not.toContain('council-inject hook');
-
-  for (const disabled of [
-    ['council-inject'],
-    ['council-seats'],
-    ['council-inject', 'council-seats'],
-  ] as const) {
-    const prompt = createAgents(
-      runtimeFor({
-        council: councilConfig(),
-        disabled_hooks: [...disabled],
-      }),
-    ).find((a) => a.name === 'orchestrator')?.config.prompt as string;
-    // A disable never adds standing prompt text: the pointer is the same
-    // bare seats line and the seat roster stays dispatchable.
-    expect(prompt).toBe(enabledPrompt);
-    expect(prompt).toContain('## Council\nSeats: councillor-alpha');
-    expect(prompt).not.toContain('dispatch when the user asks');
-    expect(prompt).not.toContain('dispatch via task()');
-    expect(prompt).not.toContain('council-inject hook');
-  }
-
-  const withoutRosterAgents = createAgents(
-    runtimeFor({
-      council: councilConfig(),
-      disabled_hooks: ['council-roster'],
-    }),
-  );
-  const withoutRoster = withoutRosterAgents.find(
-    (agent) => agent.name === 'orchestrator',
-  )?.config.prompt as string;
-  expect(withoutRoster).toBe(
-    enabledPrompt.replace('\n\n## Council\nSeats: councillor-alpha', ''),
-  );
-  expect(
-    withoutRosterAgents.filter((agent) => agent.name !== 'orchestrator'),
-  ).toEqual(enabled.filter((agent) => agent.name !== 'orchestrator'));
-});
-
-test('pointer stays roster-only — the block dispatch clause never leaks into the static prompt', () => {
-  const agents = createAgents(runtimeFor({ council: councilConfig() }));
-  const prompt = agents.find((a) => a.name === 'orchestrator')?.config
-    .prompt as string;
-  // The dispatch clause is injected with the block (first-hit) and must never
-  // be mirrored into the static pointer, which is read every turn.
-  expect(prompt).not.toContain('exact roster name');
-  expect(prompt).not.toContain('preset models');
-});
-
-test('orchestrator prompt excludes the council pointer when no councillors', () => {
-  const agents = createAgents(runtimeFor());
-  const orchestrator = agents.find((a) => a.name === 'orchestrator');
-  const prompt = orchestrator?.config.prompt as string;
-  // Contamination-proof: assert on the pointer's distinctive plugin-owned
-  // section shape (header + roster line), not the generic '## Council'
-  // header (user-level prompt files may legitimately contain their own
-  // Council sections).
-  expect(prompt).not.toContain('\n## Council\nSeats: ');
-});
-
 test('council registers as a subagent, not a switchable primary', () => {
   const runtime = runtimeFor({ council: councilConfig() });
   const agents = createAgents(runtime);
@@ -2001,11 +1919,9 @@ describe('createAgents', () => {
     expect(names).toContain('council');
     expect(names).toContain('councillor');
     expect(names).toContain('councillor-alpha');
-    // The static council anchor is the seat pointer line; the full procedure
-    // (including the @council synthesis step) is injected per-turn by the
-    // council-inject hook only on council-triggered messages.
-    expect(orchestrator?.config.prompt).toContain('## Council');
-    expect(orchestrator?.config.prompt).toContain('Seats: councillor-alpha');
+    // Seat names and the procedure are published only on keyword matches.
+    expect(orchestrator?.config.prompt).not.toContain('## Council');
+    expect(orchestrator?.config.prompt).not.toContain('councillor-alpha');
     expect(configs.council).toBeDefined();
     expect(configs.councillor).toMatchObject({
       mode: 'subagent',

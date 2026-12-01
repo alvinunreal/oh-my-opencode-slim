@@ -763,12 +763,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
 
     const council = agentDefs.find((agent) => agent.name === 'council');
-    const councilSeatAssemblyEnabled =
-      council !== undefined && !runtime.disabledHooks.has('council-seats');
-    if (
-      councilSeatAssemblyEnabled &&
-      !runtime.disabledHooks.has('council-inject')
-    ) {
+    if (council && !runtime.disabledHooks.has('council-inject')) {
       const seatNames = agentDefs
         .filter((agent) => agent.name.startsWith('councillor-'))
         .map((agent) => agent.name);
@@ -863,7 +858,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       toolLoopGuard = createToolLoopGuardHook({ directory: ctx.directory });
     }
 
-    if (councilSeatAssemblyEnabled) {
+    if (council) {
       const { createCouncilSeatHook } = await import('./hooks/council-seats');
       councilSeatHook = createCouncilSeatHook(ctx, {
         isCouncilAgent: (name) => {

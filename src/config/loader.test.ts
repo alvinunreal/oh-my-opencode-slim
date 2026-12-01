@@ -3761,16 +3761,6 @@ describe('removed config keys', () => {
     ]);
   });
 
-  test('Council hook switches survive loading while unknown hooks are stripped', () => {
-    const { config, warnings } = load({
-      disabled_hooks: ['council-roster', 'council-seats', 'misspelled-hook'],
-    });
-
-    expect(config.disabled_hooks).toEqual(['council-roster', 'council-seats']);
-    expect(warnings.map((warning) => warning.kind)).toEqual(['normalized']);
-    expect(warnings[0]?.message).toContain('misspelled-hook');
-  });
-
   test('removed disabled_hooks members warn once, drop before enum validation, and preserve valid members', () => {
     const { config, warnings } = load({
       disabled_hooks: [
