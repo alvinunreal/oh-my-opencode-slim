@@ -338,7 +338,7 @@ describe('finalized existing-agent registry', () => {
   });
 
   test('a Council prompt file keeps its custom report format', () => {
-    const directory = fs.mkdtempSync('/tmp/opencode/lane-b-council-');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'omos-council-'));
     try {
       const prompts = path.join(directory, '.opencode', 'oh-my-opencode-slim');
       fs.mkdirSync(prompts, { recursive: true });

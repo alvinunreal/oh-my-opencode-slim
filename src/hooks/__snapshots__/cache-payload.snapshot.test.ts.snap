@@ -245,7 +245,7 @@ Use the lightest workflow: verify direct work; reconcile every writer before fin
     },
     "parts": [
       {
-        "text": "Council: review the final design before we ship",
+        "text": "run a council on the final design before we ship",
         "type": "text",
       },
       {

@@ -85,7 +85,7 @@ injectDisplayNames(orchestrator, displayNameMap);
 
 // 5. Append the static council seat pointer when dynamic councillors exist
 //    (the full dispatch block is injected per-message by the council-inject
-//    hook on an explicit Council: request; the roster is optional)
+//    hook on keyword-triggered turns; the roster is optional)
 // 6. Return agents array [orchestrator, ...allSubAgents]
 return [orchestrator, ...allSubAgents];
 ```

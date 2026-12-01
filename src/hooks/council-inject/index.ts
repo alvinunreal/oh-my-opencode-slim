@@ -1,14 +1,13 @@
 /**
- * Explicit-prefix Council Mode injection (safe cache-safe injection
- * discipline).
+ * Keyword-triggered Council Mode injection (omo keyword-detector pattern,
+ * ported onto the omo-s cache-safe injection discipline).
  *
  * The full Council Mode dispatch procedure is NOT part of the orchestrator's
  * static prompt: it is appended as a tagged synthetic part only to
- * orchestrator user messages whose first eligible text part begins with an
- * explicit `Council:` prefix (case-insensitive, optional leading
- * whitespace). Ordinary keywords, negations, quoted or fenced citations and
- * slash commands never trigger, so a message that merely mentions councils
- * pays no tokens for the procedure.
+ * orchestrator user messages whose text matches a council trigger (e.g.
+ * "@council", "consensus", "共识"). Messages without a trigger never carry
+ * the block, so a session that never asks for a council pays zero tokens
+ * for it.
  *
  * First-hit injection: at most ONE block per transcript. The block lands on
  * the FIRST triggering message and reads as a standing procedure; later
@@ -42,16 +41,39 @@ import { resolveView } from '../message-transform-view';
 
 export const COUNCIL_INJECT_METADATA_KEY = 'oh-my-opencode-slim.councilInject';
 
-/** Explicit `Council:` prefix: case-insensitive, optional leading
- * whitespace, and anchored at the start so a keyword elsewhere in prose,
- * a negated mention, a slash command, or a quoted/fenced citation never
- * triggers. Pure function of the text, as the cache-safety contract
- * requires. */
-const COUNCIL_PREFIX_PATTERN = /^\s*Council:/i;
+/**
+ * Council trigger keywords across every supported language (English,
+ * 简/繁体中文, 日本語, 한국어, فارسی). Recall-biased by design: a false
+ * positive only injects a ~140-token block once per transcript, and the
+ * block's gate sentence ("When the conversation calls for multi-model
+ * consensus") lets the model decline incidental mentions — while a false
+ * negative leaves the orchestrator unaware of the Council Mode procedure.
+ * ASCII words use \b word boundaries (covers "@council" and
+ * "@councillor-<seat>"); non-ASCII scripts use plain substring matching
+ * (JS \b is ASCII-only). Deliberately excluded: bare seat names in prose,
+ * vote/投票, and single-token hot words (model/モデル/모델/مدل).
+ */
+const COUNCIL_TRIGGER_PATTERN =
+  /\b(?:councillors?|councils?|consensus|second opinions?|roundtable|multiple opinions|multiple models|several models|multi-model|multi-?agents?|multiagent|panels?|deliberat\w*|diverse perspectives|sounding board)\b|议会|議會|評議会|協議会|顾问团|顧問團|圆桌|圓桌|円卓|共识|共識|合意|第二意见|第二意見|セカンドオピニオン|多方意见|多模型|多个模型|多個模型|几个模型|幾個模型|别的模型|別的模型|其他模型|多代理|多智能体|マルチエージェント|複数のモデル|평의회|위원회|원탁|합의|세컨드 오피니언|여러 모델|멀티에이전트|شورا|انجمن|میزگرد|اجماع|نظر دوم|چند مدل|چندعامله/i;
 
-/** Whether the text carries the explicit Council Mode prefix. */
-export function hasCouncilPrefix(text: string): boolean {
-  return COUNCIL_PREFIX_PATTERN.test(text);
+const CODE_FENCE_PATTERN = /```[\s\S]*?```/g;
+const INLINE_CODE_PATTERN = /`[^`\n]*`/g;
+const SLASH_COMMAND_LEAD_PATTERN = /^\s*\/[a-zA-Z][\w-]*(?:\s|$)/;
+
+/** Strip fenced code blocks and inline code so pasted configs/logs that
+ * merely mention "council" do not trigger the injection. */
+function stripCodeForTriggerMatch(text: string): string {
+  return text
+    .replace(CODE_FENCE_PATTERN, ' ')
+    .replace(INLINE_CODE_PATTERN, ' ');
+}
+
+/** Pure function of the message text: deterministic across turns and
+ * across plugin restarts (the cache-safety contract above). */
+export function matchesCouncilTrigger(text: string): boolean {
+  const clean = stripCodeForTriggerMatch(text);
+  if (SLASH_COMMAND_LEAD_PATTERN.test(clean)) return false;
+  return COUNCIL_TRIGGER_PATTERN.test(clean);
 }
 
 /** Construction-time Council identity for the injected procedure. */
@@ -102,12 +124,12 @@ export function buildCouncilModeBlock(options: CouncilModeOptions): string {
 }
 
 /**
- * Creates the experimental.chat.messages.transform hook for explicit-prefix
+ * Creates the experimental.chat.messages.transform hook for keyword-triggered
  * Council Mode injection. Runs right before sending to API (no UI display).
  * Injection eligibility is per-message: only the FIRST orchestrator-authored
- * message whose first eligible text part carries the prefix carries the
- * block — later triggering messages reuse the block already planted in
- * history (first-hit, one block per transcript).
+ * message whose text matches a council trigger carries the block — later
+ * triggering messages reuse the block already planted in history (first-hit,
+ * one block per transcript).
  *
  * `view` is an internal wiring argument (see ../message-transform-view): the
  * root transform passes the request-local view so the latest-user lookup and
@@ -147,7 +169,11 @@ export function createCouncilInjectHook(options: CouncilModeOptions) {
         return;
       }
 
+      let injected = false;
       for (const message of resolved.userMessages) {
+        if (injected) {
+          break;
+        }
         if (
           message.info.agent !== 'orchestrator' ||
           message.info.sessionID !== sessionID
@@ -155,26 +181,43 @@ export function createCouncilInjectHook(options: CouncilModeOptions) {
           continue;
         }
 
-        // Only the FIRST eligible real text part is a trigger candidate.
-        // A prefix in a later part must not inject around prose that opened
-        // the message.
-        const firstText = message.parts.find(
-          (part) =>
+        // Collect eligible text parts once: the message-level slash gate
+        // and the trigger scan share the same eligibility.
+        const eligibleTexts: string[] = [];
+        for (const part of message.parts) {
+          if (
             part.type === 'text' &&
             typeof part.text === 'string' &&
             part.synthetic !== true &&
-            !isInternalInitiatorPart(part),
-        );
-        if (!firstText || typeof firstText.text !== 'string') {
+            !isInternalInitiatorPart(part)
+          ) {
+            eligibleTexts.push(part.text);
+          }
+        }
+        if (eligibleTexts.length === 0) {
           continue;
         }
 
-        if (hasCouncilPrefix(firstText.text)) {
+        // Slash commands never trigger (documented behavior): a message
+        // whose FIRST eligible text part leads with a slash is a host
+        // command, and the whole message is skipped — a later part
+        // containing a trigger word must not inject around the command.
+        if (
+          SLASH_COMMAND_LEAD_PATTERN.test(
+            stripCodeForTriggerMatch(eligibleTexts[0]),
+          )
+        ) {
+          continue;
+        }
+
+        // Scan every eligible text part (not just the first): a trigger in
+        // any part of a multi-part message still injects.
+        if (eligibleTexts.some((text) => matchesCouncilTrigger(text))) {
           appendTaggedSyntheticPart(message, {
             text: block,
             metadataKey: COUNCIL_INJECT_METADATA_KEY,
           });
-          return;
+          injected = true;
         }
       }
     },

@@ -501,8 +501,8 @@ ownership and limits; [Tools](tools.md#background-task-control) owns tool usage.
 | `disabled_hooks` value | What is stopped |
 |---|---|
 | `phase-reminder` | Fixed-anchor workflow reminder on the first eligible Orchestrator message |
-| `council-inject` | Procedure injection for messages starting with `Council:`; seat assembly remains active |
-| `council-roster` | Static seat roster only; explicit requests still get the seat names with the procedure |
+| `council-inject` | Keyword-triggered Council procedure injection; seat assembly remains active |
+| `council-roster` | Static seat roster only; the injected procedure still lists seat names |
 | `council-seats` | `Seats:` transcript assembly and its dependent procedure injection; Council agents stay registered |
 | `deepwork-goal` | Disk progress-pointer reminder, once per compaction epoch |
 | `foreground-fallback` | Model-chain manager and retry intervention |

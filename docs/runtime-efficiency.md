@@ -97,8 +97,8 @@ repeating native delegation syntax, continuation or completion mechanics. The
 native `subagent` tool renders permitted, visible IDs with their descriptions
 and routing criteria. OpenCode owns system construction, serialization and
 Skill access. Slim does not reappend agent systems or rewrite aliases in user
-text. The optional Council roster exposes hidden seat IDs. When enabled, the
-`Council:` procedure carries its own seat names. The phase reminder stays on
+text. The optional Council roster exposes hidden seat IDs. The keyword-triggered
+Council procedure carries its own seat names. The phase reminder stays on
 the first eligible message. See
 [Cache Verification](cache-verification.md).
 

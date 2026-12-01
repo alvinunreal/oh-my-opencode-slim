@@ -110,10 +110,9 @@ JSONC files that take precedence, ancestor `.opencode` directories and
 each project. The [discovery rules](configuration.md#config-files) apply to both
 runtime and diagnostics.
 
-Start a request with `Council:` to activate the Council procedure; incidental
-keywords no longer activate it. Native agent replacement prompts and literal
-user text now reach the model without Slim reappending its registered system
-prompt or rewriting display-name mentions.
+Native agent replacement prompts and literal user text now reach the model
+without Slim reappending its registered system prompt or rewriting display-name
+mentions.
 
 OpenCode now owns child execution, same-session continuation, steering, durable
 Jobs, restart recovery and completion notifications. Slim has no job board,

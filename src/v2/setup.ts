@@ -806,7 +806,7 @@ export function createChatHeadersBridge(
 
 /**
  * Metadata keys whose tagged synthetic parts the compaction bridge
- * strips: phase reminders, the explicit Council Mode block, and
+ * strips: phase reminders, the keyword-triggered Council Mode block, and
  * the deepwork goal pointer are regenerated on the next turn
  * (pure-function re-derivation over the surviving message history).
  * Background job boards must survive to tell the summary which jobs are

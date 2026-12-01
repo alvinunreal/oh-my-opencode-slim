@@ -1826,48 +1826,63 @@ async function councilAndObserver(
     );
     await checkCase(
       results,
-      'off: explicit Council request and renamed synthesis with native seat bodies',
+      'off: keyword-triggered Council and renamed synthesis with native seat bodies',
       async () => {
         const parent = await host.create('Council without task tools');
         const before = model.requests.length;
-        const noCouncil = model.plan('parent', [
-          { text: 'COUNCIL_NEGATION_FINISHED' },
-        ]);
-        await host.prompt(parent.id, `${noCouncil}\nDo not use council.`);
-        await host.contains(parent.id, 'COUNCIL_NEGATION_FINISHED');
+        const plain = model.plan('parent', [{ text: 'PLAIN_TURN_FINISHED' }]);
+        await host.prompt(parent.id, `${plain}\nReview the proposed design.`);
+        await host.contains(parent.id, 'PLAIN_TURN_FINISHED');
         await host.idle(parent.id);
-        const negated = model.requests.slice(before).find(({ plan }) => plan);
-        assert(negated, 'No request for Council negation');
+        const untriggered = model.requests
+          .slice(before)
+          .find(({ body, plan }) => body.model === 'parent' && plan);
+        assert(untriggered, 'No request for plain first turn');
         assert.doesNotMatch(
-          JSON.stringify(negated.body.messages),
+          JSON.stringify(untriggered.body.messages),
           /## Council Mode/,
         );
         const alpha = model.plan('child', [{ text: 'COUNCIL_ALPHA_EVIDENCE' }]);
         const beta = model.plan('child', [{ text: 'COUNCIL_BETA_EVIDENCE' }]);
         const start = model.requests.length;
-        const explicit = model.plan('parent', [
+        const review = model.plan('parent', [
           subagent(alpha, { agent: 'councillor-alpha' }),
           subagent(beta, { agent: 'councillor-beta' }),
           { text: 'COUNCIL_SEATS_LAUNCHED' },
         ]);
         await host.prompt(
           parent.id,
-          `Council: ${explicit}\nReview the proposed design.`,
+          `${review}\nPlease give the proposed design a second opinion.`,
         );
         await host.contains(parent.id, 'COUNCIL_SEATS_LAUNCHED');
         const requested = model.requests
           .slice(start)
           .find(({ body, plan }) => body.model === 'parent' && plan);
-        assert(requested, 'No request for explicit Council');
-        const explicitUser = JSON.stringify(
+        assert(requested, 'No request for keyword-triggered Council');
+        const requestedUser = JSON.stringify(
           requested.body.messages.filter(({ role }) => role === 'user'),
         );
-        assert.equal(explicitUser.split('## Council Mode').length - 1, 1);
-        assert.match(explicitUser, /councillor-alpha, councillor-beta/);
-        assert.match(explicitUser, /\bjudge\b/);
+        assert.equal(requestedUser.split('## Council Mode').length - 1, 1);
+        assert.match(
+          requestedUser,
+          /When the conversation calls for multi-model consensus, run this procedure:/,
+        );
+        assert.match(requestedUser, /councillor-alpha, councillor-beta/);
+        assert.match(requestedUser, /\bjudge\b/);
         await host.contains(parent.id, 'COUNCIL_ALPHA_EVIDENCE');
         await host.contains(parent.id, 'COUNCIL_BETA_EVIDENCE');
         await host.idle(parent.id);
+        const replayed = model.requests
+          .slice(start)
+          .find(
+            ({ body, plan, index }) =>
+              body.model === 'parent' && plan === requested.plan && index === 1,
+          );
+        assert(replayed, 'No replayed request for keyword-triggered Council');
+        const replayedUser = JSON.stringify(
+          replayed.body.messages.filter(({ role }) => role === 'user'),
+        );
+        assert.equal(replayedUser.split('## Council Mode').length - 1, 1);
         const seats = host.children(parent.id);
         assert.deepEqual(seats.map((seat) => seat.agent).sort(), [
           'councillor-alpha',

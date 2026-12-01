@@ -134,14 +134,27 @@ Add a council model and at least one council preset to your plugin config:
 }
 ```
 
-Start an Orchestrator user message with `Council:` (case-insensitive). A
-mention in ordinary prose, such as `Do not use council`, does not activate
-the procedure. The hook attaches one procedure to the first explicit request
-in retained history; subsequent requests reuse that part instead of adding
-copies. The static prompt contains the seat names, not the full procedure.
+Ask for a council in your message. Council Mode is **keyword-triggered**:
+`council-inject` attaches the dispatch procedure to the first Orchestrator
+user message with a matching keyword in retained history. Later matches reuse
+that block. The matcher skips fenced and inline code and does not trigger on
+slash commands. It matches words, not intent: an incidental or negated mention
+can also attach the procedure without directly dispatching any agents.
+
+- **English**: `council` / `@council`, `councillor`, `consensus`,
+  `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
+  `several models`, `multi-model`, `multi-agent`, `panel`, `deliberate`,
+  `deliberation`, `diverse perspectives`, `sounding board`
+- **简体中文**: `议会`, `顾问团`, `圆桌`, `共识`, `第二意见`, `多方意见`,
+  `多模型`, `多个模型`, `几个模型`, `别的模型`, `其他模型`, `多代理`, `多智能体`
+- **日本語**: `評議会`, `協議会`, `円卓`, `合意`, `セカンドオピニオン`,
+  `複数のモデル`, `マルチエージェント`
+- **한국어**: `평의회`, `위원회`, `원탁`, `합의`, `세컨드 오피니언`,
+  `여러 모델`, `멀티에이전트`
+- **فارسی**: `شورا`, `انجمن`, `میزگرد`, `اجماع`, `نظر دوم`, `چند مدل`, `چندعامله`
 
 ```text
-Council: What is the safest migration strategy for this schema change?
+What is the safest migration strategy for this schema change? Get a second opinion.
 ```
 
 ---
@@ -319,10 +332,10 @@ prompt** (not the user prompt):
 
 ### Invocation
 
-Use an explicit request to supply the procedure for the Orchestrator:
+Use a [trigger keyword](#quick-setup) in an Orchestrator message:
 
 ```text
-Council: Should we use a job queue or an outbox pattern here?
+Should we use a job queue or an outbox pattern here? Get a council's opinion.
 ```
 
 Manual native delegation by seat name still works. Control the optional layers
@@ -330,8 +343,8 @@ with `disabled_hooks`:
 
 | Disabled entry | Effect |
 |---|---|
-| `council-inject` | Skip the procedure for `Council:` messages. Keep the roster and `Seats:` assembly. |
-| `council-roster` | Omit the static roster. Explicit requests still get the seat names with the procedure, and `Seats:` assembly remains available. |
+| `council-inject` | Skip keyword-triggered procedure injection. Keep the roster and `Seats:` assembly. |
+| `council-roster` | Omit the static roster. The injected procedure still lists the seat names, and `Seats:` assembly remains available. |
 | `council-seats` | Skip automatic transcript assembly and its dependent procedure. Supply seat responses in the synthesis prompt yourself. |
 
 **Disabling the council.** Listing `council` in `disabled_agents` disables

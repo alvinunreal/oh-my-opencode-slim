@@ -78,7 +78,7 @@ describe('createAgents council seat pointer vocabulary', () => {
   test('v2 hostFlavor emits a roster-only seat pointer, not the full procedure', () => {
     const prompt = orchestratorPromptFor('v2');
 
-    // The static pointer lists seats. The first explicit Council request
+    // The static pointer lists seats. The first council keyword match
     // supplies the full procedure through the message hook.
     expect(prompt).toContain('## Council');
     expect(prompt).toContain('Seats: councillor-alpha');

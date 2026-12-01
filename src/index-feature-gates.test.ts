@@ -122,7 +122,7 @@ describe('plugin feature gates through exported hooks', () => {
               sessionID: 'ses_parent',
               id: 'msg_council',
             },
-            parts: [{ type: 'text', text: 'Council: Review this design' }],
+            parts: [{ type: 'text', text: 'run a council on this design' }],
           },
         ];
         await hooks['experimental.chat.messages.transform']?.(

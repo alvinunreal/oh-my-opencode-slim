@@ -166,7 +166,7 @@ export function buildHistory(): unknown[] {
     // Council-triggered turn: exercises the council-inject transform in the
     // property pipeline (block appended to this turn must stay byte-stable
     // across replays like every other tagged injection).
-    userTurn('m10', 'Council: review the final design before we ship'),
+    userTurn('m10', 'run a council on the final design before we ship'),
   ];
 }
 

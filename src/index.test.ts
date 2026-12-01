@@ -3017,7 +3017,7 @@ describe('plugin config model inheritance', () => {
               role: 'user',
               agent: 'orchestrator',
             },
-            parts: [{ type: 'text', text: 'Council: review this design' }],
+            parts: [{ type: 'text', text: 'run a council on this design' }],
           },
         ],
       };
