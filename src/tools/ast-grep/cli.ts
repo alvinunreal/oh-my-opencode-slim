@@ -40,6 +40,7 @@ async function executeSg(
   cliPath: string,
   args: string[],
   cwd: string,
+  env: NodeJS.ProcessEnv | undefined,
   dependencies: RunDependencies,
 ): Promise<[string, string, number]> {
   const spawn = dependencies.spawn ?? crossSpawn;
@@ -51,6 +52,7 @@ async function executeSg(
   try {
     proc = spawn([cliPath, 'run', '--json=compact', ...args], {
       cwd,
+      env,
       stdout: 'pipe',
       stderr: 'pipe',
     });
@@ -164,6 +166,21 @@ export async function runSg(
   args.push(...paths);
 
   let cliPath = getSgCliPath();
+  const path = process.env.PATH;
+  const entries = path?.split(':');
+  const serverPrefix = `${process.cwd().replace(/\/$/, '')}/`;
+  // Keep symlink/.. traversal intact; path.resolve would change PATH lookup.
+  const env =
+    process.platform !== 'win32' && entries?.some((entry) => !isAbsolute(entry))
+      ? {
+          ...process.env,
+          PATH: entries
+            .map((entry) =>
+              isAbsolute(entry) ? entry : `${serverPrefix}${entry}`,
+            )
+            .join(':'),
+        }
+      : undefined;
 
   const timeout = DEFAULT_TIMEOUT_MS;
   let stdout = '';
@@ -177,6 +194,7 @@ export async function runSg(
         cliPath,
         args,
         options.cwd,
+        env,
         dependencies,
       );
       break;
@@ -271,7 +289,15 @@ export async function runSg(
     options.updateAll &&
     stdout.trimStart().startsWith('[{')
   ) {
-    const applyError = await applyRewrites(cliPath, args, timeout, options.cwd);
+    const applyError = await applyRewrites(
+      cliPath,
+      args,
+      timeout,
+      options.cwd,
+      {
+        env,
+      },
+    );
     if (applyError) {
       return {
         matches: [],

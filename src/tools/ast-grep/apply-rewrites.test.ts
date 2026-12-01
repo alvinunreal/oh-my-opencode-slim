@@ -20,11 +20,27 @@ describe('applyRewrites', () => {
     ).toBe(undefined);
     expect(spawn).toHaveBeenCalledWith(
       ['/sg', 'run', '--update-all', ...ARGS],
-      { cwd: CWD, stdout: 'ignore', stderr: 'pipe' },
+      { cwd: CWD, env: undefined, stdout: 'ignore', stderr: 'pipe' },
     );
     expect(timers.pending()).toBe(0);
     await timers.advance(100);
     expect(kill).not.toHaveBeenCalled();
+  });
+
+  test('forwards the search environment to the rewrite process', async () => {
+    const spawn = mock(() => ({
+      exited: Promise.resolve(0),
+      stderr: async () => '',
+      kill: () => true,
+    }));
+    const env = { PATH: '/server/bin' };
+    expect(await applyRewrites('/sg', ARGS, 100, CWD, { spawn, env })).toBe(
+      undefined,
+    );
+    expect(spawn).toHaveBeenCalledWith(
+      ['/sg', 'run', '--update-all', ...ARGS],
+      { cwd: CWD, env, stdout: 'ignore', stderr: 'pipe' },
+    );
   });
 
   test('returns stderr on a failed write and clears its timer', async () => {

@@ -5,6 +5,7 @@ type RewriteProcess = Pick<CrossSpawnResult, 'exited' | 'stderr' | 'kill'>;
 
 interface RewriteDependencies extends TimerSeamOptions {
   spawn?: (...args: Parameters<typeof crossSpawn>) => RewriteProcess;
+  env?: NodeJS.ProcessEnv;
 }
 
 export async function applyRewrites(
@@ -23,6 +24,7 @@ export async function applyRewrites(
     const proc = spawn([cliPath, 'run', '--update-all', ...args], {
       // Same scope as the search pass: relative paths resolve here.
       cwd,
+      env: dependencies.env,
       // The JSON pass already captured the report. Do not collect it twice.
       stdout: 'ignore',
       stderr: 'pipe',
