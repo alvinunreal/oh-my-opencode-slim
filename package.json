@@ -95,6 +95,7 @@
     "check:ci": "biome check .",
     "mutation": "bun run mutation:foreground-fallback",
     "mutation:foreground-fallback": "bun install --cwd tools/mutation --frozen-lockfile && bun tools/mutation/node_modules/@stryker-mutator/core/bin/stryker.js run stryker.foreground-fallback.conf.mjs && node scripts/check-mutation-targets.mjs",
+    "mutation:companion-manager": "bun install --cwd tools/mutation --frozen-lockfile && bun tools/mutation/node_modules/@stryker-mutator/core/bin/stryker.js run stryker.companion-manager.conf.mjs",
     "knip": "knip",
     "eval": "bun run src/cli/eval.ts",
     "eval:smoke": "bun run src/cli/eval.ts --smoke",
