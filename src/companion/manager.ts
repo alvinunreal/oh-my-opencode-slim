@@ -611,6 +611,8 @@ export class CompanionManager {
   private presetResultOk: boolean | undefined;
   private presetLastScope: CompanionPresetScope | undefined;
   private readonly appliedPresetRequestIds = new Set<string>();
+  // Keep the result until the target row is written, including across replacement.
+  private pendingPresetResult?: { requestId: string; publish: () => boolean };
   /**
    * Fingerprint of the config snapshot the published preset state was
    * derived from. `undefined` while nothing was derived yet, and never set
@@ -811,6 +813,7 @@ export class CompanionManager {
     this.publishRetryTimer = setTimeout(() => {
       this.publishRetryTimer = null;
       if (!activeManagers.has(this)) return;
+      this.publishPendingPresetResult();
       this.flush();
     }, STATE_PUBLISH_RETRY_MS);
     this.publishRetryTimer.unref();
@@ -818,8 +821,8 @@ export class CompanionManager {
 
   /**
    * Publish completion feedback on this session's row. A request that resolved
-   * to another project reports on that project's row only, so this row keeps
-   * its own feedback; its request id is still recorded for dedup fencing.
+   * to another or unknown project leaves this row's feedback unchanged; its
+   * request id is still recorded for dedup fencing.
    */
   private publishPresetResult(
     result: { ok: boolean; message: string },
@@ -827,13 +830,25 @@ export class CompanionManager {
     targetCwd: string | null,
   ): void {
     const ownProject =
-      targetCwd === null ||
+      targetCwd !== null &&
       normalizeCompanionDirectory(targetCwd) ===
         normalizeCompanionDirectory(this.cwd);
     if (!ownProject) return;
     this.presetMessage = result.message;
     this.presetResultOk = result.ok;
     this.presetLastScope = scope;
+  }
+
+  private publishPendingPresetResult(): boolean {
+    const pending = this.pendingPresetResult;
+    if (!pending) return true;
+    if (!pending.publish()) {
+      this.schedulePublishRetry();
+      return false;
+    }
+    this.pendingPresetResult = undefined;
+    this.acknowledgePresetRequest(pending.requestId);
+    return true;
   }
 
   private acknowledgePresetRequest(requestId: string): boolean {
@@ -870,6 +885,10 @@ export class CompanionManager {
 
   private consumePresetRequest(state: CompanionState = readState()): boolean {
     if (this.config?.enabled !== true) return false;
+    if (this.pendingPresetResult) {
+      this.publishPendingPresetResult();
+      return true;
+    }
     // One shared read serves both the request selection and the offline
     // known-project validation; a second identical read adds only latency.
     const request = state.preset_requests?.find(
@@ -972,46 +991,54 @@ export class CompanionManager {
       const next = result.ok
         ? getPresetSelectionState(targetCwd, this.hostFlavor)
         : null;
-      writeState((state) => {
-        const known = state.known_projects?.find(
-          (project) =>
-            normalizeCompanionDirectory(project.cwd) ===
-            normalizeCompanionDirectory(targetCwd),
-        );
-        if (!known) return;
-        known.preset = {
-          // The frozen snapshot handed out above may have been consumed by
-          // the switch; the memoized known-project row is persisted JSON, so
-          // clone the derived objects to keep the cache private.
-          current: cloneConfigValue(
-            next ? next.effective : known.preset?.current,
-          ),
-          available: next?.projectAvailable ?? known.preset?.available ?? [],
-          effective: cloneConfigValue(
-            next ? next.effective : known.preset?.effective,
-          ),
-          project: cloneConfigValue(
-            next ? next.project : known.preset?.project,
-          ),
-          global: cloneConfigValue(next ? next.global : known.preset?.global),
-          project_available:
-            next?.projectAvailable ?? known.preset?.project_available ?? [],
-          global_available:
-            next?.globalAvailable ?? known.preset?.global_available ?? [],
-          message: result.message,
-          last_request_id: request.request_id,
-          result_ok: result.ok,
-          last_scope: scope,
-        };
-      });
+      this.pendingPresetResult = {
+        requestId: request.request_id,
+        publish: () =>
+          writeState((state) => {
+            const known = state.known_projects?.find(
+              (project) =>
+                normalizeCompanionDirectory(project.cwd) ===
+                normalizeCompanionDirectory(targetCwd),
+            );
+            if (!known) return;
+            known.preset = {
+              // The frozen snapshot handed out above may have been consumed by
+              // the switch; the memoized known-project row is persisted JSON, so
+              // clone the derived objects to keep the cache private.
+              current: cloneConfigValue(
+                next ? next.effective : known.preset?.current,
+              ),
+              available:
+                next?.projectAvailable ?? known.preset?.available ?? [],
+              effective: cloneConfigValue(
+                next ? next.effective : known.preset?.effective,
+              ),
+              project: cloneConfigValue(
+                next ? next.project : known.preset?.project,
+              ),
+              global: cloneConfigValue(
+                next ? next.global : known.preset?.global,
+              ),
+              project_available:
+                next?.projectAvailable ?? known.preset?.project_available ?? [],
+              global_available:
+                next?.globalAvailable ?? known.preset?.global_available ?? [],
+              message: result.message,
+              last_request_id: request.request_id,
+              result_ok: result.ok,
+              last_scope: scope,
+            };
+          }),
+      };
     }
     this.refreshPresetState();
     this.publishPresetResult(result, scope, targetCwd);
     this.presetLastRequestId = request.request_id;
     this.appliedPresetRequestIds.add(request.request_id);
 
-    this.acknowledgePresetRequest(request.request_id);
-    // Even if acknowledgement removal failed, publish the completion fence.
+    if (this.pendingPresetResult) this.publishPendingPresetResult();
+    else this.acknowledgePresetRequest(request.request_id);
+    // Even if publication or acknowledgement failed, publish the completion fence.
     // A later poll (or restart that recovered last_request_id) can then retry
     // acknowledgement without repeating the config side effect.
     this.flush();
@@ -1040,10 +1067,16 @@ export class CompanionManager {
   private registerActiveManager(): void {
     for (const manager of [...activeManagers]) {
       if (manager === this || manager.id !== this.id) continue;
+      this.pendingPresetResult = manager.pendingPresetResult;
+      if (this.pendingPresetResult) {
+        this.appliedPresetRequestIds.add(this.pendingPresetResult.requestId);
+        this.presetLastRequestId = this.pendingPresetResult.requestId;
+      }
       manager.disposeForReplacement();
     }
 
     activeManagers.add(this);
+    if (this.pendingPresetResult) this.schedulePublishRetry();
     if (!activeExitListener) {
       activeExitListener = () => CompanionManager.disposeActiveManagers();
       process.on('exit', activeExitListener);

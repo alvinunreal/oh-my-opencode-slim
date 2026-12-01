@@ -23,7 +23,7 @@ The companion system consists of two main components following a **Producer-Cons
   - Publishes the current/available preset catalog for the active project
   - Maintains a bounded (64) history of previously opened project directories and their last observed preset catalog; never scans disk for repositories
   - Consumes typed preset requests from the native Companion and applies them through the shared preset-switch domain
-  - For remembered/offline targets, routes writes only through a live TypeScript manager, checks registered absolute paths, directory accessibility, and invalid JSONC before any preset mutation; returns explicit rejection feedback without changing the relay's config
+  - For remembered/offline targets, routes writes only through a live TypeScript manager, checks registered absolute paths, directory accessibility, and invalid JSONC before any preset mutation; rejection feedback requires a known target row and never changes the relay's config
   - Publishes a relayed target's completion feedback on that target's known-project row only; the relay row keeps its own message and still records the request id for dedup and completion matching
   - Implements a locking mechanism for concurrent state writes
 

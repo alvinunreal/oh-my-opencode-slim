@@ -77,9 +77,10 @@ from the dropdown. Project scope offers **Inherit**. When a remembered project
 has no active OpenCode instance, a live TypeScript CompanionManager relays its
 request to the registered directory; Rust never writes OMO config or JSONC.
 Its last observed preset catalog may be stale, and the interface indicates
-this. Nonexistent/unregistered folders and invalid configurations reject writes
-and return feedback. A remembered project can be edited only while at least one
-OpenCode instance is available to relay its request. A relayed result is
+this. Inaccessible remembered folders and invalid configurations reject writes
+and return feedback on their remembered row. An unregistered target has no row
+and publishes no feedback. A remembered project can be edited only while at
+least one OpenCode instance is available to relay its request. A relayed result is
 published on the edited project's own row, so a live project never displays
 another project's success or error message.
 
