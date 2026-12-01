@@ -47,20 +47,6 @@ CI runs the same sweep via `bun run mutation:foreground-fallback`. It targets
 The JSON report lands at `reports/mutation/mutation.json` (`reports/` is
 gitignored). Keep sweep output out of commits.
 
-## Companion manager sweep
-
-`bun run mutation:companion-manager` mutates `src/companion/manager.ts` and is
-report-only: `thresholds.break` is `null` and its report lands at
-`reports/mutation/companion-manager.json`, separate from the gate's. It is not
-wired into CI; run it before a change to that file.
-
-The baseline (1401 mutants) scored 59.60% total, 64.28% covered: 833 killed,
-2 timeout, 464 survived, 102 no coverage. The `#1972` fix lives in
-`publishPresetResult`; all 11 mutants in that function are killed, so the
-target is meaningful for change-specific mutants even though the file's
-overall score is low. The rest of the survivors are pre-existing behaviour with
-no discriminating test — raising the score needs tests, not config.
-
 ## Reading results
 
 | Status | Meaning |
