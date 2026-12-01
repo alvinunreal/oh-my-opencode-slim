@@ -147,7 +147,7 @@ jobs:
           gate: new-only
           fail-on-issues: false
           annotations: false
-          args: '--no-css'
+          args: '--no-css --coverage coverage/coverage-final.json'
 
   bun-latest-canary:
     name: Canary / Bun latest

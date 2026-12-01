@@ -90,6 +90,9 @@ test('fallow audit consumes the pinned coverage artifact', () => {
   );
   expect(auditIndex).toBeGreaterThan(steps.indexOf(download));
   expect(steps[auditIndex].with['fail-on-issues']).toBe(false);
+  expect(String(steps[auditIndex].with.args)).toContain(
+    '--coverage coverage/coverage-final.json',
+  );
 
   const setupBunIndex = steps.findIndex(
     (step) => step.uses === 'oven-sh/setup-bun@v2',
