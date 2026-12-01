@@ -816,6 +816,26 @@ export class CompanionManager {
     this.publishRetryTimer.unref();
   }
 
+  /**
+   * Publish completion feedback on this session's row. A request that resolved
+   * to another project reports on that project's row only, so this row keeps
+   * its own feedback; its request id is still recorded for dedup fencing.
+   */
+  private publishPresetResult(
+    result: { ok: boolean; message: string },
+    scope: CompanionPresetScope,
+    targetCwd: string | null,
+  ): void {
+    const ownProject =
+      targetCwd === null ||
+      normalizeCompanionDirectory(targetCwd) ===
+        normalizeCompanionDirectory(this.cwd);
+    if (!ownProject) return;
+    this.presetMessage = result.message;
+    this.presetResultOk = result.ok;
+    this.presetLastScope = scope;
+  }
+
   private acknowledgePresetRequest(requestId: string): boolean {
     const acknowledged = writeState((state) => {
       state.preset_requests = (state.preset_requests ?? []).filter(
@@ -986,18 +1006,7 @@ export class CompanionManager {
       });
     }
     this.refreshPresetState();
-    // A request that resolved to another project publishes its message on that
-    // project's row only; this row keeps its own feedback. The request id is
-    // still recorded so acknowledgement and restart dedup fencing work.
-    const foreignTarget =
-      targetCwd !== null &&
-      normalizeCompanionDirectory(targetCwd) !==
-        normalizeCompanionDirectory(this.cwd);
-    if (!foreignTarget) {
-      this.presetMessage = result.message;
-      this.presetResultOk = result.ok;
-      this.presetLastScope = scope;
-    }
+    this.publishPresetResult(result, scope, targetCwd);
     this.presetLastRequestId = request.request_id;
     this.appliedPresetRequestIds.add(request.request_id);
 
