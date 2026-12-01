@@ -68,6 +68,9 @@ the file path relative to the session directory: a pattern containing `/`
 counts from there, while a pattern without `/` matches file names at any
 depth. When `paths` points outside the session directory, its files keep a
 path the glob cannot anchor to, so prefix slash patterns with `**/`.
+On OpenCode v2, the tools use the new directory after a session move takes
+effect. If the session lookup fails or returns an invalid directory, the
+tools stop instead of searching or rewriting in the original checkout.
 
 Before the built-in `grep`/`glob` tools run, the plugin pre-checks that the
 requested `path` is valid, using the host's resolution rules for both tools.

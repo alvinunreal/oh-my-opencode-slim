@@ -8,6 +8,7 @@
  * - `applyAgentToDraft`: mutate a v2 agent draft entry from a v1 agent config.
  */
 
+import { isAbsolute } from 'node:path';
 import { log } from '../utils/logger';
 import type {
   ModelRef,
@@ -109,6 +110,7 @@ export function adaptTool(
   directory: string,
   inputSchema: unknown,
   permission?: Pick<NonNullable<V2Context['permission']>, 'assert'>,
+  session?: Pick<V2Context['session'], 'get'>,
 ): V2ToolDefinition {
   const description =
     (v1Tool.description as string | undefined) ?? `Tool ${name}`;
@@ -138,6 +140,31 @@ export function adaptTool(
         signal?: AbortSignal;
         progress?: (m: Record<string, unknown>) => Promise<void>;
       };
+      let toolDirectory = directory;
+      if (session?.get) {
+        const sessionID = ctx?.sessionID;
+        if (!sessionID)
+          throw new Error(
+            `Session directory unavailable for ${name}: missing session ID`,
+          );
+        const response = await session.get({ sessionID });
+        const value = response as Record<string, unknown> | undefined;
+        const info = (value?.data ?? value) as
+          | Record<string, unknown>
+          | undefined;
+        const location = info?.location as { directory?: unknown } | undefined;
+        const resolved = location?.directory;
+        if (
+          info?.id !== sessionID ||
+          typeof resolved !== 'string' ||
+          !isAbsolute(resolved)
+        ) {
+          throw new Error(
+            `Session directory unavailable for ${name}: invalid session location`,
+          );
+        }
+        toolDirectory = resolved;
+      }
       const v1Ctx = {
         sessionID: ctx?.sessionID ?? '',
         messageID: ctx?.messageID ?? '',
@@ -146,8 +173,8 @@ export function adaptTool(
           (name === 'marketplace_inspect' || name === 'marketplace_manage'
             ? undefined
             : 'orchestrator'),
-        directory,
-        worktree: directory,
+        directory: toolDirectory,
+        worktree: toolDirectory,
         abort: ctx?.signal ?? new AbortController().signal,
         metadata(m: { title?: string; metadata?: Record<string, unknown> }) {
           void ctx
