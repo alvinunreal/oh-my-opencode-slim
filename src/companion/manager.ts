@@ -986,10 +986,19 @@ export class CompanionManager {
       });
     }
     this.refreshPresetState();
-    this.presetMessage = result.message;
+    // A request that resolved to another project publishes its message on that
+    // project's row only; this row keeps its own feedback. The request id is
+    // still recorded so acknowledgement and restart dedup fencing work.
+    const foreignTarget =
+      targetCwd !== null &&
+      normalizeCompanionDirectory(targetCwd) !==
+        normalizeCompanionDirectory(this.cwd);
+    if (!foreignTarget) {
+      this.presetMessage = result.message;
+      this.presetResultOk = result.ok;
+      this.presetLastScope = scope;
+    }
     this.presetLastRequestId = request.request_id;
-    this.presetResultOk = result.ok;
-    this.presetLastScope = scope;
     this.appliedPresetRequestIds.add(request.request_id);
 
     this.acknowledgePresetRequest(request.request_id);

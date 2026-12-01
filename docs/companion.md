@@ -79,7 +79,9 @@ request to the registered directory; Rust never writes OMO config or JSONC.
 Its last observed preset catalog may be stale, and the interface indicates
 this. Nonexistent/unregistered folders and invalid configurations reject writes
 and return feedback. A remembered project can be edited only while at least one
-OpenCode instance is available to relay its request.
+OpenCode instance is available to relay its request. A relayed result is
+published on the edited project's own row, so a live project never displays
+another project's success or error message.
 
 Project scope is the safe default for desktop use with multiple projects open.
 It always writes the current project's `.opencode` layer, creating the
