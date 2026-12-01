@@ -1422,6 +1422,7 @@ describe('CompanionManager', () => {
       current: 'cheap',
       last_request_id: 'req-ack',
       result_ok: true,
+      last_scope: 'effective',
     });
 
     // External edit lands before the native Companion has observed req-ack.
@@ -1439,7 +1440,9 @@ describe('CompanionManager', () => {
       current: 'old',
       last_request_id: 'req-ack',
     });
+    expect(state.sessions[0].preset.message).toBeUndefined();
     expect(state.sessions[0].preset.result_ok).toBeUndefined();
+    expect(state.sessions[0].preset.last_scope).toBeUndefined();
   });
 
   it('keeps the last-known preset state when an external edit is malformed', () => {
@@ -2787,6 +2790,78 @@ describe('CompanionManager', () => {
     expect(readState().sessions[0].preset.last_scope).toBe(
       priorFeedback.last_scope,
     );
+  });
+
+  it('clears live feedback when an offline global request changes its inherited preset', () => {
+    const liveDir = path.join(TEST_DIR, 'inheriting-live');
+    const closedDir = path.join(TEST_DIR, 'global-offline');
+    mkdirSync(liveDir, { recursive: true });
+    mkdirSync(closedDir, { recursive: true });
+    writeFileSync(
+      path.join(TEST_DIR, 'config', 'opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        preset: 'old',
+        presets: {
+          old: { orchestrator: { model: 'old-model' } },
+          cheap: { orchestrator: { model: 'cheap-model' } },
+        },
+      }),
+    );
+    const relay = make('inheriting-relay', liveDir);
+    relay.onLoad();
+    const consume = () =>
+      (
+        relay as unknown as { consumePresetRequest: () => boolean }
+      ).consumePresetRequest();
+    let state = readState();
+    state.preset_requests = [
+      {
+        request_id: 'live-global',
+        session_id: 'inheriting-relay',
+        scope: 'global',
+        preset: 'old',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    expect(consume()).toBe(true);
+    state = readState();
+    expect(state.sessions[0].preset).toMatchObject({
+      current: 'old',
+      result_ok: true,
+      last_scope: 'global',
+    });
+    expect(state.sessions[0].preset.message).toBeString();
+
+    rememberKnownCompanionProject(state, closedDir, state.sessions[0].preset);
+    state.preset_requests = [
+      {
+        request_id: 'offline-global',
+        session_id: 'inheriting-relay',
+        target_cwd: closedDir,
+        scope: 'global',
+        preset: 'cheap',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    expect(consume()).toBe(true);
+    state = readState();
+    expect(state.sessions[0].preset).toMatchObject({
+      current: 'cheap',
+      global: 'cheap',
+      last_request_id: 'offline-global',
+    });
+    expect(state.sessions[0].preset.message).toBeUndefined();
+    expect(state.sessions[0].preset.result_ok).toBeUndefined();
+    expect(state.sessions[0].preset.last_scope).toBeUndefined();
+    expect(
+      state.known_projects.find((p: { cwd: string }) => p.cwd === closedDir)
+        .preset,
+    ).toMatchObject({
+      current: 'cheap',
+      last_request_id: 'offline-global',
+      result_ok: true,
+      last_scope: 'global',
+    });
   });
 
   it('retries a contended target publication after replacement without reapplying', async () => {

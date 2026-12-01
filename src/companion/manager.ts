@@ -710,6 +710,10 @@ export class CompanionManager {
     this.globalPreset = next.global;
     this.projectAvailablePresets = next.projectAvailable;
     this.globalAvailablePresets = next.globalAvailable;
+    // Keep the request id for completion matching, but discard stale feedback.
+    this.presetMessage = undefined;
+    this.presetResultOk = undefined;
+    this.presetLastScope = undefined;
     return true;
   }
 
@@ -786,12 +790,6 @@ export class CompanionManager {
    */
   private refreshConfigDrivenPresetState(): void {
     if (this.refreshPresetState()) {
-      // An external /preset or manual config edit supersedes feedback from an
-      // older Companion request.
-      this.presetMessage = undefined;
-      // Keep the last request id long enough for the native Companion to
-      // observe completion even if an external edit races this refresh.
-      this.presetResultOk = undefined;
       this.flush();
     }
   }
@@ -821,7 +819,7 @@ export class CompanionManager {
 
   /**
    * Publish completion feedback on this session's row. A request that resolved
-   * to another or unknown project leaves this row's feedback unchanged; its
+   * to another or unknown project does not publish feedback on this row; its
    * request id is still recorded for dedup fencing.
    */
   private publishPresetResult(
