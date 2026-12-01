@@ -27,7 +27,7 @@ import {
   type PermissionCeilings,
 } from '../v2/permissions';
 import type { V2PermissionRule } from '../v2/types';
-import { ensureCouncilPrompt } from './council';
+import { ensureCouncilCompactionException } from './council';
 import {
   applyModelInheritanceToConfig,
   createAgents,
@@ -1518,7 +1518,7 @@ export function buildResolvedAgentRegistry(
       if (modelOverride?.variant === undefined) delete entry.variant;
     }
     if (name === 'council' && typeof entry.prompt === 'string')
-      entry.prompt = ensureCouncilPrompt(entry.prompt);
+      entry.prompt = ensureCouncilCompactionException(entry.prompt);
     const scalars = effectiveScalars(entry);
     effective[name] = scalars;
     const displayModel = followsSession
@@ -1688,7 +1688,9 @@ export function buildResolvedAgentRegistry(
         definition.name === 'council' &&
         typeof visibleConfig.prompt === 'string'
       ) {
-        visibleConfig.prompt = ensureCouncilPrompt(visibleConfig.prompt);
+        visibleConfig.prompt = ensureCouncilCompactionException(
+          visibleConfig.prompt,
+        );
       }
       let visiblePermission = normalizePermission(visibleConfig.permission);
       const visibleMcps = (visibleConfig.mcps as string[] | undefined) ?? [];

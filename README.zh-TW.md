@@ -413,7 +413,7 @@ ping all agents
 ### 04. Council：心智合唱團
 
 > [!NOTE]
-> **為什麼 Orchestrator 不更常自動呼叫 Council？** 這是刻意的設計。Council 會同時執行多個模型，通常是系統中成本最高的路徑，因此自動委派的條件刻意放得很嚴格。實務上，請在訊息中主動要求——提到 `council`、`@council`、`consensus`、`共识` 或其他觸發詞，就會在每個工作階段中注入一次 Council 模式的流程（第一次觸發時；之後的觸發不會重複注入），接著 orchestrator 會平行派發每一個 councillor 席位，例如：<code>run a council on these two architectures</code>。完整流程不會固定帶在提示中：從不要求 council 的工作階段完全不會為它耗用任何 token，而且這項注入也可以用 <code>disabled_hooks: ["council-inject"]</code> 完全關閉。
+> 以 `Council:` 開頭明確要求議會流程，例如 `Council: 比較這兩種架構。` 一般提及不會觸發。參閱 [Council 設定](docs/council.md#invocation)。
 
 <table>
   <tr>

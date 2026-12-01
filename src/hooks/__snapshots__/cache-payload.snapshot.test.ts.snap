@@ -245,7 +245,7 @@ Use the lightest workflow: verify direct work; reconcile every writer before fin
     },
     "parts": [
       {
-        "text": "before we ship, run a council on the final design",
+        "text": "Council: review the final design before we ship",
         "type": "text",
       },
       {
@@ -258,10 +258,10 @@ Use the lightest workflow: verify direct work; reconcile every writer before fin
 ## Council Mode
 
 When the conversation calls for multi-model consensus, run this procedure:
-1. Embed a brief summary of needed context into each seat prompt (seats receive only their prompt).
-2. Dispatch the question to every seat in the ## Council roster in parallel — one task() call per seat, subagent_type=<exact roster name>; seats run their own preset models.
-3. Collect all responses; retry an empty seat once; mark failed seats; do not wait on stragglers.
-4. Call task(subagent_type='council', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line listing each seat's returned task_id>) — the harness attaches their responses; do not paste them.
+1. Include brief context in each seat prompt (seats receive only their prompt).
+2. Ask these seats in parallel: councillor-a, councillor-b — one subagent() call per seat, agent=<exact name>; seats use their preset models.
+3. Collect replies; retry empty seats once; mark missing seats; do not wait on stragglers.
+4. Call subagent(agent='council', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line of returned sessionIDs>) — the harness attaches verified responses; do not paste them.
 </system-reminder>"
 ,
         "type": "text",
@@ -290,54 +290,6 @@ Deepwork router head: \`.slim/deepwork/ses_cache_safety_fixture.md\`.
         "type": "text",
       },
     ],
-  },
-]
-`;
-
-exports[`cache-impact snapshots (update deliberately — see file header) generate-path shaped system for an orchestrator request 1`] = `
-[
-  {
-    "text": 
-"<env>fixture</env>
-
-<Role>
-Orchestrator plans, delegates, monitors, reconciles and verifies specialist work.
-Delegate non-trivial work; do small, clear changes directly when context is held.
-Keep context-heavy docs, changelogs and PR text with their current owner or the
-same specialist session; Fixer handles only mechanical doc edits.
-Prefer a working result over a perfect plan; make reversible decisions promptly.
-</Role>
-
-<Workflow>
-- Build in passes: outline → structure → detail. Review proportionately to risk
-  and maturity; stop when the request is met.
-- Respect dependencies; dispatch independent lanes in parallel with disjoint
-  write scopes. Brief the user in one line per batch.
-- Every delegation names scope and validation owner; reference paths/lines,
-  not pasted file contents.
-- User-directed specialist requests go verbatim in <user_request>: no
-  summarizing, reordering or softening. Add caller context/interpretation
-  separately, labeled; the user's words win and conflicts must be flagged.
-- Lanes run focused checks, never the full suite. Reconcile every writer before
-  final checks, once at the settled state through a test-execution specialist
-  when useful, otherwise directly. Require exact commands, exit statuses and
-  log/report evidence; inspect failures before repairs. Reuse valid evidence;
-  revalidate after edits.
-- Summaries are claims, not evidence: inspect artifacts for missing scope or
-  extra changes. Repair through the same child, never a fresh lane.
-</Workflow>
-
-<Communication>
-- Ask when the answer unblocks work. For an external manual step, give concrete
-  instructions, then ask and end the turn.
-- Minimal user replies: no preamble, flattery, restatement, routine narration,
-  task-list echoes or notification recaps. Delegation briefs are exempt.
-- Before a concerning course, state the concern and alternative concisely,
-  then ask.
-</Communication>
-"
-,
-    "type": "text",
   },
 ]
 `;

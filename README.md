@@ -162,7 +162,7 @@ bun run build
 
 ### Getting Started
 
-Slim requires OpenCode **2.3.0 or newer**. OpenCode delivers subagent completions to the parent. Slim removed its five-minute idle TODO reminder. See the [upgrade guide](docs/installation.md#upgrading) for the host update and configuration changes.
+Slim requires OpenCode **2.4.3 or newer**. OpenCode delivers subagent completions to the parent. Slim removed its five-minute idle TODO reminder. See the [upgrade guide](docs/installation.md#upgrading) for the host update and configuration changes.
 
 The installer generates both OpenAI and OpenCode Go presets, with OpenAI active by default.
 
@@ -428,7 +428,7 @@ If any agent fails to respond, check your provider authentication and config fil
 ### 04. Council: The Chorus of Minds
 
 > [!NOTE]
-> **Why doesn't Orchestrator auto-call Council more often?** This is intentional. Council runs multiple models at once, so automatic delegation is kept strict because it is usually the highest-cost path in the system. In practice, ask for it in your message — mentioning `council`, `@council`, `consensus`, `共识`, or another trigger word injects the Council Mode procedure once per session (at the first trigger; later triggers don't re-inject it) and the orchestrator dispatches every councillor seat in parallel, for example: <code>run a council on these two architectures</code>. The full procedure is never carried statically: sessions that never ask for a council pay zero tokens for it, and the injection can be turned off entirely with <code>disabled_hooks: ["council-inject"]</code>.
+> Start a message with `Council:` to request the deliberation procedure, for example `Council: Compare these two architectures.` Ordinary mentions do not trigger it. See [Council controls](docs/council.md#invocation).
 
 <table>
   <tr>
@@ -773,7 +773,7 @@ Use this section as a map: start with installation, then jump to features, confi
 
 | Doc | What it covers |
 |-----|----------------|
-| **[Council](docs/council.md)** | Run multiple models in parallel and synthesize a single answer — keyword-triggered via the orchestrator's Council Mode procedure |
+| **[Council](docs/council.md)** | Run multiple models in parallel and synthesize a single answer with an explicit `Council:` request |
 | **[Custom Agents](docs/configuration.md#custom-agents)** | Define your own specialists with custom prompts, models, MCP access, and Orchestrator delegation rules |
 | **[ACP Agents](docs/acp-agents.md)** | Connect external ACP-compatible agents such as Claude Code ACP or Gemini ACP as delegatable subagents; tool and plan progress streams to the TUI while they work |
 | **[Multiplexer Integration](docs/multiplexer-integration.md)** | Watch agents work live in tmux, Zellij, Herdr, Rex, kitty, WezTerm, or Orca panes, or cmux-tui tabs |

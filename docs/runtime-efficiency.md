@@ -67,10 +67,11 @@ hook, tool or utility barrels:
   while it actually owns admission captures (routing enabled).
 - Disabling both AST tools skips their shared implementation. ACP loads only
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
-  removes its unusable wrapper agents.
-- Council seat assembly is loaded only when the council agent is present.
-  Interview and Marketplace retain their feature gates, with one Interview
-  owner per host.
+  removes its unusable wrapper agents. Each wrapper can omit its generated
+  routing prompt without removing the tool.
+- Council seat assembly loads only when the Council agent is present and
+  `council-seats` is enabled. Interview and Marketplace retain their gates,
+  with one Interview owner per host.
 - Disabled Companion startup uses a small cleanup module. It still disposes
   managers from earlier generations when no state file exists; persisted state
   uses the original manager's locking and pruning path.
@@ -94,10 +95,11 @@ fresh host process to measure the full memory benefit of a smaller feature set.
 Default agent prompts retain roles, routing and workflow constraints without
 repeating native delegation syntax, continuation or completion mechanics. The
 native `subagent` tool renders permitted, visible IDs with their descriptions
-and routing criteria. OpenCode owns Skill access; Council separately exposes its
-exact hidden seat IDs. The phase reminder stays
-on the first eligible message, not the latest turn. Stock prose cuts do not
-change user-authored prompt composition or injection placement. See
+and routing criteria. OpenCode owns system construction, serialization and
+Skill access. Slim does not reappend agent systems or rewrite aliases in user
+text. The optional Council roster exposes hidden seat IDs. When enabled, the
+`Council:` procedure carries its own seat names. The phase reminder stays on
+the first eligible message. See
 [Cache Verification](cache-verification.md).
 
 ## State and events

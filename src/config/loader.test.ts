@@ -2378,6 +2378,53 @@ describe('deepMerge behavior', () => {
     }
   });
 
+  test('an ACP orchestratorPrompt false survives merging and sanitization', () => {
+    const userOpencodeDir = path.join(userConfigDir, 'opencode');
+    fs.mkdirSync(userOpencodeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(userOpencodeDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        acpAgents: {
+          reviewer: {
+            command: 'old-acp',
+            args: ['--acp'],
+            orchestratorPrompt: 'User routing.',
+          },
+          helper: { command: 'helper-acp', orchestratorPrompt: false },
+        },
+      }),
+    );
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        acpAgents: {
+          reviewer: { command: 'new-acp', orchestratorPrompt: false },
+          helper: { command: 'helper-acp', description: 'Project helper' },
+        },
+      }),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(config.acpAgents?.reviewer).toMatchObject({
+      command: 'new-acp',
+      args: ['--acp'],
+      orchestratorPrompt: false,
+    });
+    expect(config.acpAgents?.helper).toMatchObject({
+      command: 'helper-acp',
+      description: 'Project helper',
+      orchestratorPrompt: false,
+    });
+    expect(warnings).toHaveLength(0);
+  });
+
   test('the active fallback retry delay produces no deprecation warning', () => {
     const userOpencodeDir = path.join(userConfigDir, 'opencode');
     fs.mkdirSync(userOpencodeDir, { recursive: true });
@@ -3712,6 +3759,16 @@ describe('removed config keys', () => {
       'Config key "fallback.timeoutMs" was removed in this version and is ignored; see docs/configuration.md',
       'Config key "fallback.runtimeOverride" was removed in this version and is ignored; see docs/configuration.md',
     ]);
+  });
+
+  test('Council hook switches survive loading while unknown hooks are stripped', () => {
+    const { config, warnings } = load({
+      disabled_hooks: ['council-roster', 'council-seats', 'misspelled-hook'],
+    });
+
+    expect(config.disabled_hooks).toEqual(['council-roster', 'council-seats']);
+    expect(warnings.map((warning) => warning.kind)).toEqual(['normalized']);
+    expect(warnings[0]?.message).toContain('misspelled-hook');
   });
 
   test('removed disabled_hooks members warn once, drop before enum validation, and preserve valid members', () => {

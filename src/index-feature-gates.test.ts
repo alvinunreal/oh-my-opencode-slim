@@ -97,6 +97,55 @@ describe('plugin feature gates through exported hooks', () => {
       ...(hostFlavor ? { hostFlavor } : {}),
     } as never);
 
+  test.each([
+    [[], true, true],
+    [['council-inject'], false, true],
+    [['council-roster'], true, true],
+    [['council-seats'], false, false],
+  ] as const)(
+    'Council disabled_hooks %j control procedure and assembly independently',
+    async (disabled, injectsProcedure, assemblesSeats) => {
+      await configure({
+        council: { presets: { default: { red: { model: 'test/seat' } } } },
+        backgroundJobs: { mode: 'off' },
+        disabled_hooks: ['phase-reminder', ...disabled],
+        marketplace: { enabled: false },
+      });
+      const readSession = mock((_sessionID: string) => {});
+      const hooks = await createHooks('v2', createClient(readSession));
+      try {
+        const messages = [
+          {
+            info: {
+              role: 'user',
+              agent: 'orchestrator',
+              sessionID: 'ses_parent',
+              id: 'msg_council',
+            },
+            parts: [{ type: 'text', text: 'Council: Review this design' }],
+          },
+        ];
+        await hooks['experimental.chat.messages.transform']?.(
+          {} as never,
+          { messages } as never,
+        );
+        expect(JSON.stringify(messages).includes('## Council Mode')).toBe(
+          injectsProcedure,
+        );
+        const prompt = 'Review the design\nSeats: ses_seat';
+        const output = { args: { subagent_type: 'council', prompt } };
+        await hooks['tool.execute.before']?.(
+          { tool: 'task', sessionID: 'ses_parent', callID: 'call-council' },
+          output,
+        );
+        expect(readSession).toHaveBeenCalledTimes(assemblesSeats ? 1 : 0);
+        expect(output.args.prompt === prompt).toBe(!assemblesSeats);
+      } finally {
+        await hooks.dispose?.();
+      }
+    },
+  );
+
   for (const [label, options, enabled] of [
     ['enabled', { disabled_tools: [] }, true],
     ['tool disabled', {}, false],

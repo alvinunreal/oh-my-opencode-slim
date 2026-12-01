@@ -4,97 +4,63 @@ import {
   buildCouncilModeBlock,
   COUNCIL_INJECT_METADATA_KEY,
   createCouncilInjectHook,
-  matchesCouncilTrigger,
+  hasCouncilPrefix,
 } from './index';
 
-describe('matchesCouncilTrigger', () => {
-  test('matches ASCII keywords with word boundaries', () => {
-    expect(matchesCouncilTrigger('run a council on this')).toBe(true);
-    expect(matchesCouncilTrigger('please get a second opinion')).toBe(true);
-    expect(matchesCouncilTrigger('this plan needs consensus')).toBe(true);
-    expect(matchesCouncilTrigger('@council compare these')).toBe(true);
-    expect(matchesCouncilTrigger('dispatch @councillor-a now')).toBe(true);
-    // Plural forms are natural council phrasing and must trigger too.
-    expect(matchesCouncilTrigger('ask the councillors')).toBe(true);
-    expect(matchesCouncilTrigger('gather opinions from multiple models')).toBe(
-      true,
+const SEATS = ['councillor-alpha', 'councillor-beta'] as const;
+
+function blockFor(
+  wording: {
+    tool: string;
+    agentParam: string;
+    resumeParam: string;
+  },
+  seatNames: readonly string[] = SEATS,
+  synthesisAgent = 'council',
+): string {
+  return buildCouncilModeBlock({ wording, seatNames, synthesisAgent });
+}
+
+describe('hasCouncilPrefix', () => {
+  test('matches an explicit Council: prefix, case-insensitively', () => {
+    expect(hasCouncilPrefix('Council: review this design')).toBe(true);
+    expect(hasCouncilPrefix('council: review this design')).toBe(true);
+    expect(hasCouncilPrefix('COUNCIL: review this design')).toBe(true);
+    expect(hasCouncilPrefix('  Council: review this design')).toBe(true);
+  });
+
+  test('does not match ordinary council keywords', () => {
+    expect(hasCouncilPrefix('run a council on this')).toBe(false);
+    expect(hasCouncilPrefix('please get a second opinion')).toBe(false);
+    expect(hasCouncilPrefix('this plan needs consensus')).toBe(false);
+    expect(hasCouncilPrefix('@council compare these')).toBe(false);
+    expect(hasCouncilPrefix('ask the councillors')).toBe(false);
+    expect(hasCouncilPrefix('拉个议会评估一下')).toBe(false);
+    expect(hasCouncilPrefix('この件は評議会にかけよう')).toBe(false);
+    expect(hasCouncilPrefix('평의회에 부탁해보자')).toBe(false);
+    expect(hasCouncilPrefix('لطفاً از شورا بپرس')).toBe(false);
+  });
+
+  test('does not match quoted, fenced or inline citations', () => {
+    expect(hasCouncilPrefix('they wrote "Council: run this" in the log')).toBe(
+      false,
     );
+    expect(hasCouncilPrefix('```\nCouncil: run this\n```')).toBe(false);
+    expect(hasCouncilPrefix('the `Council:` prefix goes first')).toBe(false);
+    // A prefix mentioned later in prose is not a prefix.
+    expect(hasCouncilPrefix('Note: Council: is the trigger')).toBe(false);
   });
 
-  test('matches CJK keywords by substring', () => {
-    expect(matchesCouncilTrigger('拉个议会评估一下')).toBe(true);
-    expect(matchesCouncilTrigger('多方代理讨论，要共识')).toBe(true);
-    expect(matchesCouncilTrigger('多模型交叉验证')).toBe(true);
-    expect(matchesCouncilTrigger('用多代理的方式再讨论一遍')).toBe(true);
-  });
-
-  test('matches keywords in every supported language', () => {
-    // 日本語
-    expect(matchesCouncilTrigger('この件は評議会にかけよう')).toBe(true);
-    expect(matchesCouncilTrigger('円卓会議で合意を取りたい')).toBe(true);
-    expect(matchesCouncilTrigger('セカンドオピニオンが欲しい')).toBe(true);
-    expect(matchesCouncilTrigger('マルチエージェントで意見を集めて')).toBe(
-      true,
-    );
-    // 한국어
-    expect(matchesCouncilTrigger('평의회에 부탁해보자')).toBe(true);
-    expect(matchesCouncilTrigger('원탁 토의로 합의를 만들자')).toBe(true);
-    expect(matchesCouncilTrigger('여러 모델에게 물어봐')).toBe(true);
-    // فارسی
-    expect(matchesCouncilTrigger('لطفاً از شورا بپرس')).toBe(true);
-    expect(matchesCouncilTrigger('اینجا به اجماع نیاز داریم')).toBe(true);
-    expect(matchesCouncilTrigger('چند مدل نظر بدهند')).toBe(true);
-    // 繁體中文
-    expect(matchesCouncilTrigger('開個圓桌會議求共識')).toBe(true);
-    expect(matchesCouncilTrigger('問問其他模型的第二意見')).toBe(true);
-  });
-
-  test('matches broader English council phrasings', () => {
-    expect(matchesCouncilTrigger('get diverse perspectives on this')).toBe(
-      true,
-    );
-    expect(matchesCouncilTrigger('use it as a sounding board')).toBe(true);
-    expect(matchesCouncilTrigger('is this a deliberate design choice?')).toBe(
-      true,
-    );
-    expect(matchesCouncilTrigger('compare it as a multi-agent approach')).toBe(
-      true,
-    );
-  });
-
-  test('does not match single-token hot words', () => {
-    expect(matchesCouncilTrigger('switch the model for this task')).toBe(false);
-    expect(matchesCouncilTrigger('このモデルは速い')).toBe(false);
-  });
-
-  test('does not match plain text without triggers', () => {
-    expect(matchesCouncilTrigger('fix the login bug')).toBe(false);
-    expect(matchesCouncilTrigger('refactor the parser module')).toBe(false);
-  });
-
-  test('does not match keywords inside code fences or inline code', () => {
-    expect(
-      matchesCouncilTrigger(
-        'review my config:\n```jsonc\n"council": { "presets": {} }\n```\nthanks',
-      ),
-    ).toBe(false);
-    expect(
-      matchesCouncilTrigger('the `council` key goes in the plugin config'),
-    ).toBe(false);
-  });
-
-  test('does not match slash commands', () => {
-    expect(matchesCouncilTrigger('/council run this')).toBe(false);
-  });
-
-  test('does not do negation parsing (recall-biased)', () => {
-    expect(matchesCouncilTrigger('上次没用 council，这次来一次')).toBe(true);
+  test('does not match slash commands or negations', () => {
+    expect(hasCouncilPrefix('/council run this')).toBe(false);
+    expect(hasCouncilPrefix('/Council: run this')).toBe(false);
+    expect(hasCouncilPrefix('do not use Council: here')).toBe(false);
   });
 });
 
 describe('buildCouncilModeBlock', () => {
-  test('v2 wording renders the terse standing procedure', () => {
-    const block = buildCouncilModeBlock({
+  test('v2 wording renders the concrete two-seat procedure', () => {
+    const block = blockFor({
       tool: 'subagent',
       agentParam: 'agent',
       resumeParam: 'sessionID',
@@ -106,55 +72,63 @@ describe('buildCouncilModeBlock', () => {
     expect(block).toContain(
       'When the conversation calls for multi-model consensus',
     );
-    expect(block).not.toContain('INSTEAD of delegating');
-    // Positive-only dispatch (user directive): the parameter positively
-    // names the roster name — the substitution prohibition is redundant —
-    // and the preset-models fact removes the model-override motive without
-    // naming any parameter, on either flavor.
+    // Seat names are listed concretely: the static `## Council` pointer may
+    // be disabled (`council-roster`) or replaced by a native prompt.
     expect(block).toContain(
-      'Dispatch the question to every seat in the ## Council roster in parallel — one subagent() call per seat, agent=<exact roster name>; seats run their own preset models.',
+      'Ask these seats in parallel: councillor-alpha, councillor-beta',
     );
-    expect(block).toContain('agent=<exact roster name>');
-    expect(block).toContain('preset models');
-    // The synthesis call must show the prompt= parameter (the old static
-    // block omitted it, teaching the model a bad example).
+    expect(block).toContain('one subagent() call per seat');
+    expect(block).toContain('agent=<exact name>');
+    expect(block).toContain('seats use their preset models');
+    expect(block).not.toContain('## Council roster');
+    // The synthesis call names the configured synthesizer and its parameters.
     expect(block).toMatch(
-      /subagent\(agent='council', description='[^']+', prompt=/,
+      /subagent\(agent='council', description='Council synthesis', prompt=/,
     );
-    // Harness assembly: the synthesis call carries only seat refs; the
-    // harness attaches the responses. Pinning both halves of the contract.
-    // Refs are the IDs the seat calls RETURN (P2: names would not resolve).
+    // Harness assembly: the synthesis call carries only returned refs; the
+    // harness attaches the responses.
     expect(block).toContain("'Seats: <id, id>' line");
-    expect(block).toContain(`each seat's returned sessionID`);
-    expect(block).toContain('the harness attaches their responses');
+    expect(block).toContain('returned sessionIDs');
+    expect(block).toContain('the harness attaches verified responses');
     expect(block).toContain('do not paste them');
-    // Seat names are not enumerated: the orchestrator's static seat pointer
-    // already lists them, and duplicating them here invites drift.
-    expect(block).not.toMatch(/councillor-/);
   });
 
   test('v1 wording uses task/subagent_type', () => {
-    const block = buildCouncilModeBlock({
+    const block = blockFor({
       tool: 'task',
       agentParam: 'subagent_type',
       resumeParam: 'task_id',
     });
 
-    // The same flavor-neutral template in v1 vocabulary; the roster-gap
-    // language is v2-host guidance and must not leak here.
     expect(block).toContain(
-      'Dispatch the question to every seat in the ## Council roster in parallel — one task() call per seat, subagent_type=<exact roster name>; seats run their own preset models.',
+      'Ask these seats in parallel: councillor-alpha, councillor-beta',
     );
-    expect(block).toContain('subagent_type=<exact roster name>');
-    expect(block).not.toContain('hidden');
-    expect(block).toMatch(/task\(subagent_type='council', description=/);
+    expect(block).toContain('one task() call per seat');
+    expect(block).toContain('subagent_type=<exact name>');
     expect(block).not.toContain('subagent(');
-    // Same ref-passing contract as v2, in v1 vocabulary.
+    expect(block).toMatch(/task\(subagent_type='council', description=/);
     expect(block).toContain("'Seats: <id, id>' line");
-    expect(block).toContain(`each seat's returned task_id`);
-    expect(block).toContain('the harness attaches their responses');
-    expect(block).toContain('do not paste them');
-    expect(block).not.toMatch(/councillor-/);
+    expect(block).toContain('returned task_ids');
+    expect(block).toContain('the harness attaches verified responses');
+  });
+
+  test('a custom seat name is listed verbatim', () => {
+    const block = blockFor(
+      { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
+      ['ConfiguredSeat'],
+    );
+    expect(block).toContain('Ask these seats in parallel: ConfiguredSeat');
+    expect(block).not.toContain('councillor-alpha');
+  });
+
+  test('a custom synthesizer display name is targeted verbatim', () => {
+    const block = blockFor(
+      { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
+      SEATS,
+      'ArchitectureCouncil',
+    );
+    expect(block).toContain("agent='ArchitectureCouncil'");
+    expect(block).not.toContain("agent='council'");
   });
 
   test('ref-passing wording replaced the old paste-the-responses instruction', () => {
@@ -162,32 +136,27 @@ describe('buildCouncilModeBlock', () => {
       { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
       { tool: 'task', agentParam: 'subagent_type', resumeParam: 'task_id' },
     ]) {
-      const block = buildCouncilModeBlock(wording);
+      const block = blockFor(wording);
       expect(block).not.toContain('every seat response labeled');
       expect(block).not.toContain('Synthesize council report');
     }
   });
 
-  // Budget re-based to the block's new size: step 2's positive-only dispatch
-  // clause is the only growth (+75 v2 / +83 v1 chars, one-time cost on the
-  // first council trigger only). v1 is the longer flavor now — its
-  // `subagent_type=` parameter name exceeds v2's `agent=` — so the cap is
-  // v1's exact size.
-  test('rendered block stays within the 680-character budget for both flavors', () => {
-    expect(
-      buildCouncilModeBlock({
-        tool: 'subagent',
-        agentParam: 'agent',
-        resumeParam: 'sessionID',
-      }).length,
-    ).toBeLessThanOrEqual(680);
-    expect(
-      buildCouncilModeBlock({
-        tool: 'task',
-        agentParam: 'subagent_type',
-        resumeParam: 'task_id',
-      }).length,
-    ).toBeLessThanOrEqual(680);
+  test('two- and three-seat procedures fit 715 bytes including the wrapper', () => {
+    for (const seatNames of [
+      ['councillor-alpha', 'councillor-beta'],
+      ['councillor-alpha', 'councillor-beta', 'councillor-gamma'],
+    ]) {
+      for (const wording of [
+        { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
+        { tool: 'task', agentParam: 'subagent_type', resumeParam: 'task_id' },
+      ]) {
+        const block = blockFor(wording, seatNames, 'ArchitectureCouncil');
+        expect(
+          Buffer.byteLength(`<system-reminder>\n${block}\n</system-reminder>`),
+        ).toBeLessThanOrEqual(715);
+      }
+    }
   });
 
   test('block bytes are pure and stable across repeated renders and transforms (cache safety)', async () => {
@@ -200,18 +169,22 @@ describe('buildCouncilModeBlock', () => {
       { tool: 'task', agentParam: 'subagent_type', resumeParam: 'task_id' },
     ];
     for (const wording of wordings) {
-      // Pure function of the wording: repeated renders are byte-identical.
-      const block1 = buildCouncilModeBlock(wording);
-      const block2 = buildCouncilModeBlock(wording);
+      // Pure function of the options: repeated renders are byte-identical.
+      const block1 = blockFor(wording);
+      const block2 = blockFor(wording);
       expect(block1).toContain('## Council Mode');
       expect(block1).toBe(block2);
-      const hook = createCouncilInjectHook({ wording });
+      const hook = createCouncilInjectHook({
+        wording,
+        seatNames: SEATS,
+        synthesisAgent: 'council',
+      });
       const repeat = hook['experimental.chat.messages.transform'];
       const render = () => ({
         messages: [
           {
             info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-            parts: [{ type: 'text', text: 'run a council on this' }],
+            parts: [{ type: 'text', text: 'Council: run this' }],
           },
         ],
       });
@@ -239,6 +212,8 @@ describe('createCouncilInjectHook', () => {
       agentParam: 'agent',
       resumeParam: 'sessionID',
     },
+    seatNames: SEATS,
+    synthesisAgent: 'council',
   });
   const transform = hook['experimental.chat.messages.transform'];
 
@@ -251,7 +226,7 @@ describe('createCouncilInjectHook', () => {
         },
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'run a council on the plan' }],
+          parts: [{ type: 'text', text: 'council: run on the plan' }],
         },
       ],
     };
@@ -266,6 +241,120 @@ describe('createCouncilInjectHook', () => {
       metadata: { [COUNCIL_INJECT_METADATA_KEY]: true },
     });
     expect(injected.text).toContain('## Council Mode');
+    expect(injected.text).toContain('councillor-alpha, councillor-beta');
+  });
+
+  test('ordinary council keywords never inject', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            { type: 'text', text: 'get a consensus from multiple models' },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(1);
+  });
+
+  test('quoted and fenced citations never inject', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            {
+              type: 'text',
+              text: 'The docs say "Council: run this" and:\n```\nCouncil: run this\n```',
+            },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(1);
+  });
+
+  test('the prefix must sit on the first eligible text part', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            { type: 'text', text: 'compare these two designs' },
+            { type: 'text', text: 'Council: and review both' },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    // A prefix in a later part must not inject around prose that opened the
+    // message.
+    expect(output.messages[0].parts.length).toBe(2);
+  });
+
+  test('ineligible leading parts do not consume the prefix slot', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            {
+              type: 'text',
+              synthetic: true,
+              text: 'prior reminder',
+            },
+            createInternalAgentTextPart('internal note'),
+            { type: 'text', text: 'Council: review this' },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(4);
+    expect(output.messages[0].parts[3]).toMatchObject({ synthetic: true });
+  });
+
+  test('does not inject onto non-orchestrator messages', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'explorer', sessionID: 's1' },
+          parts: [{ type: 'text', text: 'Council: review this' }],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(1);
+  });
+
+  test('does not inject onto internal initiator parts', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            createInternalAgentTextPart('wake: Council: run a council now'),
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(1);
   });
 
   test('council block persists across a specialist turn (issue #1640)', async () => {
@@ -273,7 +362,7 @@ describe('createCouncilInjectHook', () => {
       messages: [
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'run a council on this' }],
+          parts: [{ type: 'text', text: 'Council: run on this' }],
         },
       ],
     };
@@ -301,66 +390,12 @@ describe('createCouncilInjectHook', () => {
     expect(output.messages[1].parts).toHaveLength(1);
   });
 
-  test('scans every text part, not just the first', async () => {
-    const output = {
-      messages: [
-        {
-          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [
-            { type: 'text', text: 'compare these two designs' },
-            { type: 'text', text: 'and run a council before choosing' },
-          ],
-        },
-      ],
-    };
-
-    await transform({}, output);
-
-    expect(output.messages[0].parts.length).toBe(3);
-    expect(output.messages[0].parts[2]).toMatchObject({ synthetic: true });
-  });
-
-  test('a leading slash command disables the whole multipart message', async () => {
-    const output = {
-      messages: [
-        {
-          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [
-            { type: 'text', text: '/preset openai' },
-            { type: 'text', text: 'and run a council after that' },
-          ],
-        },
-      ],
-    };
-
-    await transform({}, output);
-
-    // Slash commands never trigger, even when a later part carries a
-    // trigger word.
-    expect(output.messages[0].parts.length).toBe(2);
-  });
-
-  test('does not inject onto internal initiator parts', async () => {
-    const output = {
-      messages: [
-        {
-          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [createInternalAgentTextPart('wake: run a council now')],
-        },
-      ],
-    };
-
-    await transform({}, output);
-
-    expect(output.messages[0].parts.length).toBe(1);
-  });
-
   test('is idempotent across repeated transforms on the same payload', async () => {
     const output = {
       messages: [
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'run a council' }],
+          parts: [{ type: 'text', text: 'Council: run' }],
         },
       ],
     };
@@ -379,7 +414,7 @@ describe('createCouncilInjectHook', () => {
       messages: [
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'run a council on this' }],
+          parts: [{ type: 'text', text: 'Council: run on this' }],
         },
       ],
     };
@@ -392,7 +427,7 @@ describe('createCouncilInjectHook', () => {
       messages: [
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'run a council on this' }],
+          parts: [{ type: 'text', text: 'Council: run on this' }],
         },
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
@@ -407,22 +442,20 @@ describe('createCouncilInjectHook', () => {
     expect(turnTwo.messages[1].parts.length).toBe(1);
   });
 
-  test('injects once per transcript: later triggers never add a second block', async () => {
+  test('injects once per transcript: later prefixes never add a second block', async () => {
     const output = {
       messages: [
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'run a council on the API design' }],
+          parts: [{ type: 'text', text: 'Council: review the API design' }],
         },
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [
-            { type: 'text', text: 'also get a second opinion on the CLI' },
-          ],
+          parts: [{ type: 'text', text: 'Council: also review the CLI' }],
         },
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: '再来一轮共识确认一下' }],
+          parts: [{ type: 'text', text: 'Council: one more round' }],
         },
       ],
     };
@@ -441,7 +474,7 @@ describe('createCouncilInjectHook', () => {
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
           parts: [
-            { type: 'text', text: 'run a council on this' },
+            { type: 'text', text: 'Council: run on this' },
             {
               type: 'text',
               synthetic: true,
@@ -452,7 +485,7 @@ describe('createCouncilInjectHook', () => {
         },
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'another trigger: consensus check' }],
+          parts: [{ type: 'text', text: 'Council: another round' }],
         },
       ],
     };

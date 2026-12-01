@@ -143,6 +143,18 @@ describe('PluginConfigSchema ACP wrapper models', () => {
       expect(result.data.acpAgents?.helper?.wrapperModel).toBe(wrapperModel);
     }
   });
+
+  it('accepts an ACP orchestratorPrompt string or literal false only', () => {
+    const parse = (orchestratorPrompt: unknown) =>
+      PluginConfigSchema.safeParse({
+        acpAgents: { helper: { command: 'acp-helper', orchestratorPrompt } },
+      }).success;
+
+    expect(parse('Custom routing.')).toBe(true);
+    expect(parse(false)).toBe(true);
+    expect(parse(true)).toBe(false);
+    expect(parse('')).toBe(false);
+  });
 });
 
 describe('PluginConfigSchema fallback settings', () => {
@@ -355,6 +367,8 @@ describe('PluginConfigSchema disabled_hooks and disabled_commands', () => {
       'absolute-path-rescue',
       'apply-patch',
       'council-inject',
+      'council-roster',
+      'council-seats',
     ]);
     expect(DISABLED_COMMANDS_VALUES).toEqual([
       'implement',
@@ -371,6 +385,11 @@ describe('PluginConfigSchema disabled_hooks and disabled_commands', () => {
     // Config loading strips unknown entries before validation and warns
     // (see loader.test.ts). The enum remains as defense in depth and for
     // editor completion.
+    for (const hook of ['council-inject', 'council-roster', 'council-seats']) {
+      expect(
+        PluginConfigSchema.safeParse({ disabled_hooks: [hook] }).success,
+      ).toBe(true);
+    }
     expect(
       PluginConfigSchema.safeParse({
         disabled_hooks: ['council-inject', 'phase-reminder'],

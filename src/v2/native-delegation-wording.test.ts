@@ -78,10 +78,8 @@ describe('createAgents council seat pointer vocabulary', () => {
   test('v2 hostFlavor emits a roster-only seat pointer, not the full procedure', () => {
     const prompt = orchestratorPromptFor('v2');
 
-    // Static pointer: seat roster only. The gate, the native vocabulary,
-    // and the full Council Mode dispatch procedure all live in the block
-    // the council-inject hook injects (first-hit, at the first council
-    // trigger) — never carried statically.
+    // The static pointer lists seats. The first explicit Council request
+    // supplies the full procedure through the message hook.
     expect(prompt).toContain('## Council');
     expect(prompt).toContain('Seats: councillor-alpha');
     expect(prompt).not.toContain('dispatch via subagent()');
@@ -104,28 +102,18 @@ describe('createAgents council seat pointer vocabulary', () => {
     expect(prompt).not.toContain('models tool');
   });
 
-  test("the disabled-hook manual hint carries the flavor's native tool", () => {
-    // With the hook off no block ever appears, so the roster's one-line
-    // hint is the pointer's only vocabulary site — it must stay native.
-    const disabledRuntime = () =>
+  test('disabling procedure injection adds no standing manual hint', () => {
+    const agents = createAgents(
       runtimeFor({
         council: councilConfig(),
         disabled_agents: [],
         disabled_hooks: ['council-inject'],
-      });
-    const disabledPromptFor = (hostFlavor?: string): string => {
-      const agents = createAgents(disabledRuntime(), { hostFlavor });
-      return agents.find((a) => a.name === 'orchestrator')?.config
-        .prompt as string;
-    };
-
-    const expected =
-      'Seats: councillor-alpha — dispatch when the user asks for consensus.';
-    const v2 = disabledPromptFor('v2');
-    expect(v2).toContain(expected);
-
-    const v1 = disabledPromptFor();
-    expect(v1).toContain(expected);
+      }),
+      { hostFlavor: 'v2' },
+    );
+    expect(agents.find((a) => a.name === 'orchestrator')?.config.prompt).toBe(
+      orchestratorPromptFor('v2'),
+    );
   });
 
   test('v2 does not adopt the v1 task_revive-first rule', () => {

@@ -761,7 +761,12 @@ export const AcpAgentConfigSchema = z
     cwd: z.string().min(1).optional(),
     description: z.string().min(1).optional(),
     prompt: z.string().min(1).optional(),
-    orchestratorPrompt: z.string().min(1).optional(),
+    orchestratorPrompt: z
+      .union([z.string().min(1), z.literal(false)])
+      .optional()
+      .describe(
+        'Orchestrator routing guidance for this ACP wrapper. Omitted appends the generated lane block; a string replaces it; false appends nothing. The wrapper agent and its tools are unchanged.',
+      ),
     wrapperModel: ProviderModelIdSchema.optional(),
     timeoutMs: z
       .number()
@@ -810,6 +815,8 @@ export const DISABLED_HOOKS_VALUES = [
   'absolute-path-rescue',
   'apply-patch',
   'council-inject',
+  'council-roster',
+  'council-seats',
 ] as const;
 
 /** Valid `disabled_commands` entries; single source for the enum and the loader. */
@@ -944,7 +951,7 @@ const RawPluginConfigSchema = z
       .describe(
         'Hook names to disable completely. Valid values: ' +
           DISABLED_HOOKS_VALUES.join(', ') +
-          '. "phase-reminder" is not registered, so orchestrator phase reminders are never injected; "foreground-fallback" prevents the fallback manager and its retry hook from being constructed at all, so no automatic intervention runs on any host (fallback.enabled = false still leaves the retry bookkeeping registered on v2 hosts, where a live per-session enable can switch it back on); "chat-headers" is not registered, so the Copilot x-initiator header is never stamped (v1 chat.headers and the v2 model.request bridge); "cache-monitor" stops the prompt-cache bust watchdog, so cache warnings are never logged; the on-demand tool guards ("tool-loop-guard", "search-path-guard", "absolute-path-rescue", "apply-patch" — v1 apply_patch / v2 patch) stop intercepting tool calls entirely, so repeated identical calls and invalid or guessed paths surface raw to the model; "council-inject" is not registered, so the keyword-triggered Council Mode injection is never appended to orchestrator messages. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
+          '. "phase-reminder" is not registered, so orchestrator phase reminders are never injected; "foreground-fallback" prevents the fallback manager and its retry hook from being constructed at all, so no automatic intervention runs on any host (fallback.enabled = false still leaves the retry bookkeeping registered on v2 hosts, where a live per-session enable can switch it back on); "chat-headers" is not registered, so the Copilot x-initiator header is never stamped (v1 chat.headers and the v2 model.request bridge); "cache-monitor" stops the prompt-cache bust watchdog, so cache warnings are never logged; the on-demand tool guards ("tool-loop-guard", "search-path-guard", "absolute-path-rescue", "apply-patch" — v1 apply_patch / v2 patch) stop intercepting tool calls entirely, so repeated identical calls and invalid or guessed paths surface raw to the model; "council-inject" is not registered, so the explicit-prefix Council Mode procedure is never appended to orchestrator messages; "council-roster" omits the static "## Council" seat pointer while keeping the Council agents; "council-seats" stops rewriting final Seats: refs into seat bodies and disables the dependent Council Mode procedure while keeping the roster. Disabling council-inject, council-roster or council-seats adds no standing prompt text. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
       ),
     disabled_commands: z
       .array(z.enum(DISABLED_COMMANDS_VALUES))

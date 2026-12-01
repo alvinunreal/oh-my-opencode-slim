@@ -134,29 +134,14 @@ Add a council model and at least one council preset to your plugin config:
 }
 ```
 
-Then ask for it in your message. Council Mode is **keyword-triggered**: the
-orchestrator's static prompt carries only the seat roster (a `## Council`
-line listing the seats), and the `council-inject` hook watches orchestrator
-user messages and injects the full Council Mode procedure **once** — on the
-first message that carries a trigger. The block then stays in history as a
-standing procedure: later triggers don't re-inject it, so the token cost is
-paid once per session, not per trigger. Code blocks and inline code are
-stripped before matching, and slash commands never trigger:
-
-- **English**: `council` / `@council`, `councillor`, `consensus`,
-  `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
-  `several models`, `multi-model`, `multi-agent`, `panel`, `deliberate`,
-  `deliberation`, `diverse perspectives`, `sounding board`
-- **简体中文**: `议会`, `顾问团`, `圆桌`, `共识`, `第二意见`, `多方意见`,
-  `多模型`, `多个模型`, `几个模型`, `别的模型`, `其他模型`, `多代理`, `多智能体`
-- **日本語**: `評議会`, `協議会`, `円卓`, `合意`, `セカンドオピニオン`,
-  `複数のモデル`, `マルチエージェント`
-- **한국어**: `평의회`, `위원회`, `원탁`, `합의`, `세컨드 오피니언`,
-  `여러 모델`, `멀티에이전트`
-- **فارسی**: `شورا`, `انجمن`, `میزگرد`, `اجماع`, `نظر دوم`, `چند مدل`, `چندعامله`
+Start an Orchestrator user message with `Council:` (case-insensitive). A
+mention in ordinary prose, such as `Do not use council`, does not activate
+the procedure. The hook attaches one procedure to the first explicit request
+in retained history; subsequent requests reuse that part instead of adding
+copies. The static prompt contains the seat names, not the full procedure.
 
 ```text
-Run a council: what is the safest migration strategy for this schema change?
+Council: What is the safest migration strategy for this schema change?
 ```
 
 ---
@@ -334,31 +319,23 @@ prompt** (not the user prompt):
 
 ### Invocation
 
-Ask for consensus in your message — see the [trigger list](#quick-setup)
-above; the first trigger keyword in a session injects the Council Mode
-procedure (once — later triggers don't re-inject), and the orchestrator
-dispatches every councillor seat in parallel:
+Use an explicit request to supply the procedure for the Orchestrator:
 
 ```text
-Should we use a job queue or an outbox pattern here? Get a council's opinion.
+Council: Should we use a job queue or an outbox pattern here?
 ```
 
-The orchestrator may also run a council on its own for high-stakes or
-ambiguous decisions. The injection is keyword-triggered and paid once per
-session, so sessions that never ask pay zero tokens for the procedure.
+Manual native delegation by seat name still works. Control the optional layers
+with `disabled_hooks`:
 
-**Disabling injection.** Turn the keyword injection off entirely with
-`disabled_hooks: ["council-inject"]` (see
-[Hooks](configuration.md#hooks)). The council agent and councillor seats
-stay available — you can still dispatch them by name — but the automatic
-procedure injection no longer happens. The seat roster in the orchestrator
-prompt remains as the only static cost; with the hook disabled it grows a
-one-line manual dispatch hint (`Seats: ... — dispatch via <tool>() when the
-user asks for consensus.`) because no procedure block will ever appear.
+| Disabled entry | Effect |
+|---|---|
+| `council-inject` | Skip the procedure for `Council:` messages. Keep the roster and `Seats:` assembly. |
+| `council-roster` | Omit the static roster. Explicit requests still get the seat names with the procedure, and `Seats:` assembly remains available. |
+| `council-seats` | Skip automatic transcript assembly and its dependent procedure. Supply seat responses in the synthesis prompt yourself. |
 
 **Disabling the council.** Listing `council` in `disabled_agents` disables
-the whole chain (council agent, councillor seats, seat pointer, keyword
-injection). Without council config at all, the chain is never built.
+the whole chain. Without council config, the chain is never built.
 
 ### What you see
 
@@ -382,7 +359,7 @@ placeholder instead of historical text.
 
 ### Output
 
-Council responses include:
+The default synthesis prompt asks for:
 
 1. **Council Response** — the synthesized final answer.
 2. **Per-Councillor Details** — each seat's key insight or failure status,
@@ -390,6 +367,9 @@ Council responses include:
 3. **Council Summary** — agreements, disagreements and their resolution,
    remaining uncertainty, next action, and the consensus level among responding
    seats (`unanimous`, `majority`, or `split`).
+
+Set `agents.council.prompt` to choose a different format. Slim does not add the
+default report headings to a replacement prompt.
 
 ### Failure behavior
 

@@ -1,10 +1,10 @@
 # OpenCode 2 adapter
 
-Slim requires **OpenCode 2.3.0+**. `src/plugin.ts` exports `{ id, setup }`
+Slim requires **OpenCode 2.4.3+**. `src/plugin.ts` exports `{ id, setup }`
 and loads `setup.ts`, which adapts the shared factory's V1-shaped hooks into
 OpenCode 2 registrations. This is an internal calling convention, not a V1
 runtime entry point. `types.ts` mirrors the consumed Promise hook surface;
-`mirror-conformance.ts` checks it against `@opencode/plugin` 2.3.2 at typecheck.
+`mirror-conformance.ts` checks it against `@opencode/plugin` 2.4.3 at typecheck.
 That pin is not integration coverage for every provider or unreleased host.
 
 [Installation](../../docs/installation.md) covers package loading and upgrades;
@@ -66,16 +66,12 @@ shares native command-marker submission between command and Interview paths.
   inference policy, and tracks internal admissions separately. Native
   `session.model.request` can stamp the Copilot internal-initiator header only
   for supported request kinds when `chat-headers` is enabled.
-- `context` replays command markers, applies the active message transforms and
-  shapes system and request options. User attribution uses native identity or
-  stored `agent-switched` markers when absent; already-attributed completion
-  notices no longer trigger a history read for retired observer timestamps.
-  Interview has one V2 owner in `interview-bridge.ts`.
-- `generate` reuses idempotent system/profile shaping for a matching warm-up
-  prefix; it does not replay turn-dependent message transforms. Title requests
-  do not get Orchestrator instructions. The adapter collapses system text parts
-  for provider compatibility; native segmentation/instruction metadata does not
-  survive that text seam for later custom hooks.
+- `context` replays command markers, applies active message transforms and sets
+  inference options. Native identity or stored `agent-switched` markers provide
+  user attribution; agent aliases do not rewrite user text.
+- `generate` reuses inference options without replaying message transforms.
+  The host owns system construction and serialization in both hooks. Slim does
+  not append another Orchestrator prompt or flatten native system parts.
 - `compaction` strips Slim-tagged reminders without discarding native replay
   metadata or results. Council follows the host checkpoint template instead of
   its normal report format. When tagged content is present, the context bridge

@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { createCouncilAgent, ensureCouncilPrompt } from './council';
+import {
+  createCouncilAgent,
+  ensureCouncilCompactionException,
+} from './council';
 
 const COMPACTION_EXCEPTION =
   'Exception: if the host asks you to produce a session checkpoint or compaction summary in a specific template, follow that template exactly and do not use the council report format.';
@@ -21,37 +24,44 @@ describe('council synthesis', () => {
   });
 
   test('the default report and compaction exception appear once', () => {
-    expect(ensureCouncilPrompt(base)).toBe(base);
+    expect(ensureCouncilCompactionException(base)).toBe(base);
     for (const section of [...headings, COMPACTION_EXCEPTION]) {
       expect(base.split(section)).toHaveLength(2);
     }
+    expect(base).toStartWith('Report:');
     expect(base).toContain('By exact seat name');
     expect(base).toContain('failure status');
     expect(base).toContain(
       'If no seat answered, report synthesis unavailable.',
     );
+    expect(base).toContain('Consensus Level (unanimous | majority | split)');
+    expect(base).toEndWith(COMPACTION_EXCEPTION);
   });
 
-  test('a formatless override gets the same report as the default', () => {
+  test('a formatless override gains only the checkpoint exception', () => {
     const custom = 'Custom council prompt without format rules.';
-    const finalized = ensureCouncilPrompt(custom);
-    expect(finalized).toBe(`${custom}\n\n${base}`);
-    expect(ensureCouncilPrompt(finalized)).toBe(finalized);
+    const finalized = ensureCouncilCompactionException(custom);
+    expect(finalized).toBe(`${custom}\n\n${COMPACTION_EXCEPTION}`);
+    expect(finalized).not.toContain('Report:');
+    for (const heading of headings) expect(finalized).not.toContain(heading);
   });
 
-  test('an override with a report format gains only the compaction exception', () => {
-    const custom = 'Custom prompt with its own ## Council Response format.';
-    const finalized = `${custom}\n\n${COMPACTION_EXCEPTION}`;
-    expect(ensureCouncilPrompt(custom)).toBe(finalized);
-    expect(ensureCouncilPrompt(finalized)).toBe(finalized);
+  test('custom report headings are preserved, never replaced', () => {
+    const custom =
+      '## Verdict\nState the decision.\n\n## Dissent\nList disagreements.';
+    const finalized = ensureCouncilCompactionException(custom);
+    expect(finalized).toBe(`${custom}\n\n${COMPACTION_EXCEPTION}`);
+    expect(finalized.split('## Verdict')).toHaveLength(2);
+    expect(finalized.split('## Dissent')).toHaveLength(2);
+    for (const heading of headings) expect(finalized).not.toContain(heading);
   });
 
-  test('restoring a missing report preserves an existing compaction exception', () => {
-    const custom = `Custom instructions.\n\n${COMPACTION_EXCEPTION}`;
-    const finalized = ensureCouncilPrompt(custom);
-    expect(finalized).toStartWith(custom);
+  test('the exception is idempotent and never duplicated', () => {
+    const finalized = ensureCouncilCompactionException('Custom format.');
+    expect(ensureCouncilCompactionException(finalized)).toBe(finalized);
     expect(finalized.split(COMPACTION_EXCEPTION)).toHaveLength(2);
-    for (const heading of headings) expect(finalized).toContain(heading);
-    expect(ensureCouncilPrompt(finalized)).toBe(finalized);
+
+    const withException = `Custom headings.\n\n${COMPACTION_EXCEPTION}`;
+    expect(ensureCouncilCompactionException(withException)).toBe(withException);
   });
 });

@@ -76,7 +76,7 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 2. **Interactive request handling**
    - The orchestrator prompt drives routing decisions.
    - Tool calls resolve through `src/tools/` or built-in OpenCode tools.
-   - Hooks can transform prompts/messages, normalize system message arrays, repair tool failures, or intercept runtime commands before/after execution.
+   - OpenCode assembles and serializes the registered agent system prompt. Slim's feature hooks can project command and message content or repair tool calls.
    - Prompt content is injected only through the cache-safe helpers in `src/hooks/cache-safe-injection.ts` so provider prompt-cache prefixes stay byte-stable.
 
 3. **Delegated execution**

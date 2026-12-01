@@ -85,7 +85,7 @@ injectDisplayNames(orchestrator, displayNameMap);
 
 // 5. Append the static council seat pointer when dynamic councillors exist
 //    (the full dispatch block is injected per-message by the council-inject
-//    hook on keyword-triggered turns — see src/hooks/council-inject/)
+//    hook on an explicit Council: request; the roster is optional)
 // 6. Return agents array [orchestrator, ...allSubAgents]
 return [orchestrator, ...allSubAgents];
 ```
@@ -95,9 +95,9 @@ return [orchestrator, ...allSubAgents];
 The council agent is a synthesis-only specialist:
 - Receives raw responses from multiple councillors (different models) via orchestrator dispatch
 - Has NO tools - cannot read, glob, grep, or run shell commands
-- Uses one report format: Council Response, Per-Councillor Details, and Council Summary
-- `ensureCouncilPrompt()` restores that format only when an override drops it and
-  keeps the host compaction exception without duplication
+- Defaults to Council Response, Per-Councillor Details, and Council Summary.
+  Replacing the prompt replaces those sections; the Slim registry retains only
+  the host checkpoint exception.
 
 ### Model Resolution and Fallback
 

@@ -1,7 +1,7 @@
 # Configuration Reference
 
 Core settings, feature switches, and configuration precedence for the current
-OpenCode 2.3+ plugin. The generated
+OpenCode 2.4.3+ plugin. The generated
 [`oh-my-opencode-slim.schema.json`](../oh-my-opencode-slim.schema.json) lists
 accepted fields and types. Feature-specific settings live in the guides linked
 below; they are not separate configuration systems.
@@ -101,6 +101,7 @@ ESM modules cannot be unloaded; restart the host to measure cold-start savings.
 | `marketplace.enabled: false` | `marketplace_inspect`, `marketplace_manage` |
 | `backgroundJobs.mode: "off"` | Four Slim task tools; session routing unless explicitly enabled |
 | Disabled `foreground-fallback` hook | `fallback.enabled: false` |
+| Disabled `council-seats` hook | Disabled `council-inject` hook |
 | `disabled_skills: ["reflect"]` | Disabled `/reflect` command |
 
 These implications are one-way. Keep a granular disable if its feature remains
@@ -323,6 +324,11 @@ file prompts coexist, Slim warns that inline wins. Append text follows that
 base, separated by two newlines. File and append inputs can come from different
 locations. User-authored content is not shortened by stock prompt changes.
 
+OpenCode owns the final registered `system` and renders the request. A native
+`agent/orchestrator.md` replacement does not get Slim's prompt appended again.
+A Slim base prompt replacement leaves independently enabled Slim features,
+such as the Council roster or a configured routing hint, in place.
+
 ### Host Vocabulary in Custom Prompts
 
 Use native `subagent`, `agent` and `sessionID` names in every supplied prompt:
@@ -341,6 +347,10 @@ Non-Orchestrator agents can add routing guidance under a project-specific
 section of the Orchestrator prompt. Use this for cross-agent policy rather than
 repeating `description`. It is omitted for disabled agents. Start the guidance
 with `@<agent-name>`; setting it on Orchestrator is rejected.
+
+For an ACP wrapper, `acpAgents.<name>.orchestratorPrompt` accepts a string to
+replace the default routing block, or `false` to omit it while keeping the
+wrapper and `acp_run` available.
 
 ## Custom Agents
 
@@ -491,7 +501,9 @@ ownership and limits; [Tools](tools.md#background-task-control) owns tool usage.
 | `disabled_hooks` value | What is stopped |
 |---|---|
 | `phase-reminder` | Fixed-anchor workflow reminder on the first eligible Orchestrator message |
-| `council-inject` | First-keyword Council procedure injection; seat assembly remains active |
+| `council-inject` | Procedure injection for messages starting with `Council:`; seat assembly remains active |
+| `council-roster` | Static seat roster only; explicit requests still get the seat names with the procedure |
+| `council-seats` | `Seats:` transcript assembly and its dependent procedure injection; Council agents stay registered |
 | `deepwork-goal` | Disk progress-pointer reminder, once per compaction epoch |
 | `foreground-fallback` | Model-chain manager and retry intervention |
 | `chat-headers` | Slim Copilot internal-initiator HTTP header |

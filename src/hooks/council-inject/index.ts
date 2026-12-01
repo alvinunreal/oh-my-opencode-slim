@@ -1,13 +1,14 @@
 /**
- * Keyword-triggered Council Mode injection (omo keyword-detector pattern,
- * ported onto the omo-s cache-safe injection discipline).
+ * Explicit-prefix Council Mode injection (safe cache-safe injection
+ * discipline).
  *
  * The full Council Mode dispatch procedure is NOT part of the orchestrator's
  * static prompt: it is appended as a tagged synthetic part only to
- * orchestrator user messages whose text matches a council trigger (e.g.
- * "@council", "consensus", "共识"). Messages without a trigger never carry
- * the block, so a session that never asks for a council pays zero tokens
- * for it.
+ * orchestrator user messages whose first eligible text part begins with an
+ * explicit `Council:` prefix (case-insensitive, optional leading
+ * whitespace). Ordinary keywords, negations, quoted or fenced citations and
+ * slash commands never trigger, so a message that merely mentions councils
+ * pays no tokens for the procedure.
  *
  * First-hit injection: at most ONE block per transcript. The block lands on
  * the FIRST triggering message and reads as a standing procedure; later
@@ -41,98 +42,81 @@ import { resolveView } from '../message-transform-view';
 
 export const COUNCIL_INJECT_METADATA_KEY = 'oh-my-opencode-slim.councilInject';
 
-/**
- * Council trigger keywords across every supported language (English,
- * 简/繁体中文, 日本語, 한국어, فارسی). Recall-biased by design: a false
- * positive only injects a ~140-token block once per transcript, and the
- * block's gate sentence ("When the conversation calls for multi-model
- * consensus") lets the model decline incidental mentions — while a false
- * negative leaves the orchestrator unaware of the Council Mode procedure.
- * ASCII words use \b word boundaries (covers "@council" and
- * "@councillor-<seat>"); non-ASCII scripts use plain substring matching
- * (JS \b is ASCII-only). Deliberately excluded: bare seat names in prose,
- * vote/投票, and single-token hot words (model/モデル/모델/مدل).
- */
-const COUNCIL_TRIGGER_PATTERN =
-  /\b(?:councillors?|councils?|consensus|second opinions?|roundtable|multiple opinions|multiple models|several models|multi-model|multi-?agents?|multiagent|panels?|deliberat\w*|diverse perspectives|sounding board)\b|议会|議會|評議会|協議会|顾问团|顧問團|圆桌|圓桌|円卓|共识|共識|合意|第二意见|第二意見|セカンドオピニオン|多方意见|多模型|多个模型|多個模型|几个模型|幾個模型|别的模型|別的模型|其他模型|多代理|多智能体|マルチエージェント|複数のモデル|평의회|위원회|원탁|합의|세컨드 오피니언|여러 모델|멀티에이전트|شورا|انجمن|میزگرد|اجماع|نظر دوم|چند مدل|چندعامله/i;
+/** Explicit `Council:` prefix: case-insensitive, optional leading
+ * whitespace, and anchored at the start so a keyword elsewhere in prose,
+ * a negated mention, a slash command, or a quoted/fenced citation never
+ * triggers. Pure function of the text, as the cache-safety contract
+ * requires. */
+const COUNCIL_PREFIX_PATTERN = /^\s*Council:/i;
 
-const CODE_FENCE_PATTERN = /```[\s\S]*?```/g;
-const INLINE_CODE_PATTERN = /`[^`\n]*`/g;
-const SLASH_COMMAND_LEAD_PATTERN = /^\s*\/[a-zA-Z][\w-]*(?:\s|$)/;
-
-/** Strip fenced code blocks and inline code so pasted configs/logs that
- * merely mention "council" do not trigger the injection. */
-function stripCodeForTriggerMatch(text: string): string {
-  return text
-    .replace(CODE_FENCE_PATTERN, ' ')
-    .replace(INLINE_CODE_PATTERN, ' ');
+/** Whether the text carries the explicit Council Mode prefix. */
+export function hasCouncilPrefix(text: string): boolean {
+  return COUNCIL_PREFIX_PATTERN.test(text);
 }
 
-/** Pure function of the message text: deterministic across turns and
- * across plugin restarts (the cache-safety contract above). */
-export function matchesCouncilTrigger(text: string): boolean {
-  const clean = stripCodeForTriggerMatch(text);
-  if (SLASH_COMMAND_LEAD_PATTERN.test(clean)) return false;
-  return COUNCIL_TRIGGER_PATTERN.test(clean);
-}
-
-/** Delegation wording subset needed to render the dispatch examples.
- * Structurally typed so the hooks layer does not import from src/v2. */
-export interface CouncilWording {
-  tool: string;
-  agentParam: string;
-  /** The session-ID parameter name the seat dispatches return (v2
-   * `sessionID`, v1 `task_id`) — step 4 names it so the model knows
-   * exactly which value to list on the Seats line. */
-  resumeParam: string;
+/** Construction-time Council identity for the injected procedure. */
+export interface CouncilModeOptions {
+  /** Native delegation wording for the host flavor. Structurally typed so
+   * the hooks layer does not import from src/v2. */
+  wording: {
+    tool: string;
+    agentParam: string;
+    /** The session-ID parameter name the seat dispatches return (v2
+     * `sessionID`, v1 `task_id`) — step 4 names it so the model knows
+     * exactly which value to list on the Seats line. */
+    resumeParam: string;
+  };
+  /** Effective seat agent names (configured display names included). Listed
+   * explicitly so the procedure works when the static `## Council` pointer
+   * is absent (`council-roster` off) or a native prompt replacement removed
+   * it. */
+  seatNames: readonly string[];
+  /** Effective council synthesizer agent name (configured display name/ID). */
+  synthesisAgent: string;
 }
 
 /**
- * Build the Council Mode dispatch block. Pure function of the delegation
- * vocabulary — a construction-time constant, so the rendered bytes are
- * stable for the lifetime of the plugin generation.
+ * Build the Council Mode dispatch block. Pure function of the construction-
+ * time options, so the rendered bytes are stable for the lifetime of the
+ * plugin generation.
  *
- * Deliberately terse: the orchestrator is a strong model, seat names live
- * in the orchestrator's static seat pointer, and the tool schemas document
- * themselves, so the block only carries what the model cannot infer —
- * the gate condition, the dispatch shape, and the councillors' capability
+ * Deliberately terse: seat names are listed explicitly (the static roster
+ * may be replaced), and the tool schemas document themselves, so the block
+ * only carries what the model cannot infer — the gate condition, the
+ * dispatch shape with concrete targets, and the councillors' capability
  * boundary. The gate sentence is descriptive, not restrictive ("when the
- * conversation calls for it"), so weaker models still run the procedure
- * on a genuine ask while stronger models can decline incidental mentions.
+ * conversation calls for it"), so weaker models still run the procedure on
+ * a genuine ask while stronger models can decline incidental mentions.
  */
-export function buildCouncilModeBlock(wording: CouncilWording): string {
+export function buildCouncilModeBlock(options: CouncilModeOptions): string {
+  const { wording, seatNames, synthesisAgent } = options;
   return [
     '## Council Mode',
     '',
     'When the conversation calls for multi-model consensus, run this procedure:',
-    '1. Embed a brief summary of needed context into each seat prompt (seats receive only their prompt).',
-    `2. Dispatch the question to every seat in the ## Council roster in parallel — one ${wording.tool}() call per seat, ${wording.agentParam}=<exact roster name>; seats run their own preset models.`,
-    '3. Collect all responses; retry an empty seat once; mark failed seats; do not wait on stragglers.',
-    `4. Call ${wording.tool}(${wording.agentParam}='council', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line listing each seat's returned ${wording.resumeParam}>) — the harness attaches their responses; do not paste them.`,
+    '1. Include brief context in each seat prompt (seats receive only their prompt).',
+    `2. Ask these seats in parallel: ${seatNames.join(', ')} — one ${wording.tool}() call per seat, ${wording.agentParam}=<exact name>; seats use their preset models.`,
+    '3. Collect replies; retry empty seats once; mark missing seats; do not wait on stragglers.',
+    `4. Call ${wording.tool}(${wording.agentParam}='${synthesisAgent}', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line of returned ${wording.resumeParam}s>) — the harness attaches verified responses; do not paste them.`,
   ].join('\n');
 }
 
-interface CouncilInjectOptions {
-  /** Native delegation wording for the host flavor (construction-time). */
-  wording: CouncilWording;
-}
-
 /**
- * Creates the experimental.chat.messages.transform hook for keyword-triggered
+ * Creates the experimental.chat.messages.transform hook for explicit-prefix
  * Council Mode injection. Runs right before sending to API (no UI display).
  * Injection eligibility is per-message: only the FIRST orchestrator-authored
- * message whose text matches a council trigger carries the block — later
- * triggering messages reuse the block already planted in history (first-hit,
- * one block per transcript).
+ * message whose first eligible text part carries the prefix carries the
+ * block — later triggering messages reuse the block already planted in
+ * history (first-hit, one block per transcript).
  *
  * `view` is an internal wiring argument (see ../message-transform-view): the
  * root transform passes the request-local view so the latest-user lookup and
- * both user scans reuse one traversal. When omitted the hook builds its own
- * view; `resolveView` rebuilds when the view's identity or length no longer
+ * user scans reuse one traversal. When omitted the hook builds its own view;
+ * `resolveView` rebuilds when the view's identity or length no longer
  * matches the array.
  */
-export function createCouncilInjectHook(options: CouncilInjectOptions) {
-  const block = formatSystemReminder(buildCouncilModeBlock(options.wording));
+export function createCouncilInjectHook(options: CouncilModeOptions) {
+  const block = formatSystemReminder(buildCouncilModeBlock(options));
 
   return {
     'experimental.chat.messages.transform': async (
@@ -163,11 +147,7 @@ export function createCouncilInjectHook(options: CouncilInjectOptions) {
         return;
       }
 
-      let injected = false;
       for (const message of resolved.userMessages) {
-        if (injected) {
-          break;
-        }
         if (
           message.info.agent !== 'orchestrator' ||
           message.info.sessionID !== sessionID
@@ -175,43 +155,26 @@ export function createCouncilInjectHook(options: CouncilInjectOptions) {
           continue;
         }
 
-        // Collect eligible text parts once: the message-level slash gate
-        // and the trigger scan share the same eligibility.
-        const eligibleTexts: string[] = [];
-        for (const part of message.parts) {
-          if (
+        // Only the FIRST eligible real text part is a trigger candidate.
+        // A prefix in a later part must not inject around prose that opened
+        // the message.
+        const firstText = message.parts.find(
+          (part) =>
             part.type === 'text' &&
             typeof part.text === 'string' &&
             part.synthetic !== true &&
-            !isInternalInitiatorPart(part)
-          ) {
-            eligibleTexts.push(part.text);
-          }
-        }
-        if (eligibleTexts.length === 0) {
+            !isInternalInitiatorPart(part),
+        );
+        if (!firstText || typeof firstText.text !== 'string') {
           continue;
         }
 
-        // Slash commands never trigger (documented behavior): a message
-        // whose FIRST eligible text part leads with a slash is a host
-        // command, and the whole message is skipped — a later part
-        // containing a trigger word must not inject around the command.
-        if (
-          SLASH_COMMAND_LEAD_PATTERN.test(
-            stripCodeForTriggerMatch(eligibleTexts[0]),
-          )
-        ) {
-          continue;
-        }
-
-        // Scan every eligible text part (not just the first): a trigger in
-        // any part of a multi-part message still injects.
-        if (eligibleTexts.some((text) => matchesCouncilTrigger(text))) {
+        if (hasCouncilPrefix(firstText.text)) {
           appendTaggedSyntheticPart(message, {
             text: block,
             metadataKey: COUNCIL_INJECT_METADATA_KEY,
           });
-          injected = true;
+          return;
         }
       }
     },

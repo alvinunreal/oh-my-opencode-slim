@@ -10,10 +10,7 @@ import {
   mergeHostAgentConfigs,
   projectAgentRuntimeState,
 } from './agents';
-import {
-  type AgentDefinition,
-  buildOrchestratorPrompt,
-} from './agents/orchestrator';
+import type { AgentDefinition } from './agents/orchestrator';
 import {
   buildResolvedAgentRegistry,
   type RegistryHostSnapshot,
@@ -85,7 +82,6 @@ import {
   withTuiSnapshotBatch,
 } from './tui-state';
 import {
-  createDisplayNameMentionRewriter,
   normalizeAgentName,
   resolveRuntimeAgentName,
 } from './utils/agent-variant';
@@ -107,10 +103,6 @@ import {
 } from './utils/model-image-capability';
 import { parseModelReference, withTimeout } from './utils/session';
 import { SessionMetadataStore } from './utils/session-metadata';
-import {
-  collapseSystemInPlace,
-  looksLikeMainChatRequest,
-} from './utils/system-collapse';
 import { parseModelRef } from './v2/adapters';
 import { delegationWording } from './v2/delegation';
 import {
@@ -563,9 +555,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let acpRunTools: Record<string, ReturnType<typeof createAcpRunTool>>;
   let webfetch: ReturnType<typeof createWebfetchTool> | undefined;
   let tools: Record<string, ToolDefinition>;
-  let rewriteDisplayNameMentions: ReturnType<
-    typeof createDisplayNameMentionRewriter
-  >;
 
   /** Swap the published chain table's contents in one synchronous step, then
    *  re-apply the model-switch disables through the manager's own method.
@@ -713,7 +702,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       config,
       activePresetName,
     );
-    rewriteDisplayNameMentions = createDisplayNameMentionRewriter(runtime);
     const delegation = delegationWording();
     // Slash-command hooks are lifecycle-independent, but disabled commands
     // need neither a handler nor its captured state.
@@ -774,23 +762,24 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       });
     }
 
-    // Keyword-triggered Council Mode injection: per-message eligibility just
-    // like the phase reminder, scoped to sessions with configured councillor
-    // seats. The seat gate uses the same agentDefs the orchestrator prompt's
-    // seat pointer lists; the injected block no longer enumerates seats (the
-    // pointer already does), so the hook only needs the delegation wording.
-    if (!runtime.disabledHooks.has('council-inject')) {
-      const councilSeats = agentDefs
-        .filter((a) => a.name.startsWith('councillor-'))
-        .map((a) => a.name);
-      const orchestratorPrompt = agentDefs.find(
-        (a) => a.name === 'orchestrator',
-      )?.config.prompt;
-      if (
-        councilSeats.length > 0 &&
-        orchestratorPrompt?.includes('\n## Council\nSeats: ')
-      ) {
-        councilInject = createCouncilInjectHook({ wording: delegation });
+    const council = agentDefs.find((agent) => agent.name === 'council');
+    const councilSeatAssemblyEnabled =
+      council !== undefined && !runtime.disabledHooks.has('council-seats');
+    if (
+      councilSeatAssemblyEnabled &&
+      !runtime.disabledHooks.has('council-inject')
+    ) {
+      const seatNames = agentDefs
+        .filter((agent) => agent.name.startsWith('councillor-'))
+        .map((agent) => agent.name);
+      if (seatNames.length > 0) {
+        councilInject = createCouncilInjectHook({
+          wording: delegation,
+          seatNames,
+          synthesisAgent: normalizeAgentName(
+            council.displayName ?? council.name,
+          ),
+        });
       }
     }
 
@@ -874,11 +863,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       toolLoopGuard = createToolLoopGuardHook({ directory: ctx.directory });
     }
 
-    // The hook only acts on council delegations carrying a final `Seats:`
-    // line and never throws. Constructed (and its modules loaded) only when
-    // a real council agent exists — no council, no seat machinery.
-    // Council-inject stays independently switchable by disabled_hooks above.
-    if (agentDefs.some((a) => a.name === 'council')) {
+    if (councilSeatAssemblyEnabled) {
       const { createCouncilSeatHook } = await import('./hooks/council-seats');
       councilSeatHook = createCouncilSeatHook(ctx, {
         isCouncilAgent: (name) => {
@@ -2387,80 +2372,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       }
     },
 
-    // Inject orchestrator system prompt for serve-mode sessions. In serve
-    // mode, the agent's prompt field may be absent from the agents
-    // registry (built before plugin config hooks run). This hook injects
-    // it at LLM call time. Uses the already-resolved prompt from
-    // agentDefs (which has custom replacement or append prompts applied)
-    // instead of rebuilding the default.
-    'experimental.chat.system.transform': async (
-      input: { sessionID?: string; agent?: unknown },
-      output: { system: string[] },
-    ): Promise<void> => {
-      // Prefer the request-scoped agent forwarded by the v2 context bridge.
-      // Otherwise fall back to the tracked SESSION agent: auxiliary LLM requests
-      // (title generation, compaction) run in the same session under
-      // their own agent and must not receive orchestrator instructions.
-      const requestAgent =
-        typeof input.agent === 'string' && input.agent
-          ? input.agent
-          : undefined;
-      const sessionAgent = input.sessionID
-        ? sessionMetadata.getAgent(input.sessionID)
-        : undefined;
-      const targetAgentRaw = requestAgent ?? sessionAgent;
-      const targetAgent = targetAgentRaw
-        ? resolveRuntimeAgentName(runtime, targetAgentRaw)
-        : undefined;
-      if (
-        targetAgent === 'orchestrator' &&
-        (requestAgent !== undefined || looksLikeMainChatRequest(output.system))
-      ) {
-        const targetDef = agentDefs.find((a) => a.name === targetAgent);
-        const finalizedName =
-          resolvedAgentRegistry?.identities[targetAgent] ?? targetAgent;
-        const finalizedConfig =
-          (resolvedAgentRegistry?.finalAgentConfig[finalizedName] as
-            | Record<string, unknown>
-            | undefined) ??
-          (resolvedAgentRegistry?.finalAgentConfig[targetAgent] as
-            | Record<string, unknown>
-            | undefined);
-        const targetPrompt =
-          typeof finalizedConfig?.prompt === 'string'
-            ? finalizedConfig.prompt
-            : typeof targetDef?.config?.prompt === 'string'
-              ? targetDef.config.prompt
-              : buildOrchestratorPrompt();
-        // Dedup by the EFFECTIVE prompt, not by default-prompt markers:
-        // a custom replacement without `<Role>` previously slipped past
-        // the marker check and was appended twice (P + host + P).
-        const alreadyInjected =
-          !!targetPrompt &&
-          output.system.some(
-            (s) => typeof s === 'string' && s.includes(targetPrompt),
-          );
-        if (!alreadyInjected && targetPrompt) {
-          // Place the orchestrator prompt after AGENTS.md so the user's
-          // behavioral rules (language, code conventions, etc.) retain
-          // their intended priority. AGENTS.md is injected by OpenCode
-          // core into system[0]; prepending the orchestrator prompt before
-          // it buries user-defined rules under thousands of lines of
-          // orchestration instructions.
-          output.system[0] = `${output.system[0] || ''}\n\n${targetPrompt}`;
-        }
-      }
-
-      // Collapse to single system message for provider compatibility.
-      // Some providers (e.g. Qwen via VLLM/DashScope) reject multiple
-      // system messages. Sub-hooks above may push additional entries; join
-      // them back into one element so OpenCode emits a single system
-      // message.
-      collapseSystemInPlace(output.system);
-    },
-
-    // Inject phase reminder and filter available skills before sending to
-    // API (doesn't show in UI)
+    // Project feature-specific message content without rewriting user prose.
     'experimental.chat.messages.transform': async (
       input: Record<string, never>,
       output: { messages: unknown[] },
@@ -2477,14 +2389,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         // byte-stable so each request can reuse the provider cache prefix.
         collapseActiveInterviewHistory?.(typedOutput.messages);
         view = createMessageTransformView(typedOutput.messages);
-      }
-      for (const message of view.userMessages) {
-        for (const part of message.parts) {
-          if (part.type !== 'text' || typeof part.text !== 'string') {
-            continue;
-          }
-          part.text = rewriteDisplayNameMentions(part.text);
-        }
       }
 
       // Strip image parts from orchestrator messages when @observer is
