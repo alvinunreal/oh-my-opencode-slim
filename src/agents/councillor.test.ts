@@ -5,6 +5,7 @@ describe('createCouncillorAgent', () => {
   test('asks for independent evidence and relevant code inspection', () => {
     const { prompt } = createCouncillorAgent('test-model').config;
     expect(prompt).toContain('independent assessment with evidence');
+    expect(prompt).toContain('assumptions, and uncertainty');
     expect(prompt).toContain('Inspect the codebase when relevant');
     expect(prompt).toContain('file and line references');
   });
@@ -31,28 +32,25 @@ describe('createCouncillorAgent', () => {
 
   test('sets default prompt when no custom prompts provided', () => {
     const agent = createCouncillorAgent('test-model');
-    expect(agent.config.prompt).toContain(
-      'councillor in a multi-model council',
-    );
+    expect(agent.config.prompt?.trim()).toBeTruthy();
+    expect(agent.config.prompt).not.toMatch(/^You are\b/);
   });
 
   test('uses custom prompt when provided', () => {
     const customPrompt = 'You are a custom advisor.';
     const agent = createCouncillorAgent('test-model', customPrompt);
     expect(agent.config.prompt).toBe(customPrompt);
-    expect(agent.config.prompt).not.toContain('multi-model council');
   });
 
   test('appends custom append prompt', () => {
     const customAppendPrompt = 'Additional instructions here.';
+    const base = createCouncillorAgent('test-model').config.prompt;
     const agent = createCouncillorAgent(
       'test-model',
       undefined,
       customAppendPrompt,
     );
-    expect(agent.config.prompt).toContain('multi-model council');
-    expect(agent.config.prompt).toContain(customAppendPrompt);
-    expect(agent.config.prompt).toContain('Additional instructions here.');
+    expect(agent.config.prompt).toBe(`${base}\n\n${customAppendPrompt}`);
   });
 
   test('custom prompt and append prompt compose together', () => {

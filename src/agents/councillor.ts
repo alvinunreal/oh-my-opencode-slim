@@ -5,7 +5,7 @@ import {
 } from './permissions';
 
 const COUNCILLOR_PROMPT =
-  'You are a councillor in a multi-model council. Give a concise, independent assessment with evidence, assumptions, and uncertainty. Inspect the codebase when relevant and cite file and line references.';
+  'Give a concise, independent assessment with evidence, assumptions, and uncertainty. Inspect the codebase when relevant and cite file and line references.';
 
 export function createCouncillorAgent(
   model: string,

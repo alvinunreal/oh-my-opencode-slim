@@ -112,7 +112,6 @@ function buildAcpAgentDefinition(
   const prompt =
     config.prompt ??
     [
-      `You are the ${name} ACP wrapper agent.`,
       `You proxy tasks to the configured external ACP agent ${JSON.stringify(
         name,
       )} and return its result; do not implement tasks yourself.`,

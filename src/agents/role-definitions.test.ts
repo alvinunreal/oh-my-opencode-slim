@@ -72,6 +72,10 @@ describe('specialist role definitions', () => {
   test('keeps behavioral steering while fixing local prompt inconsistencies', () => {
     const designerPrompt = ROLE_DEFINITIONS.designer.prompt;
 
+    expect(designerPrompt).toContain('Craft and review cohesive UI/UX');
+    expect(designerPrompt).toContain('balances visual impact with usability');
+    expect(designerPrompt).toContain('Commit fully to distinctive visions');
+    expect(designerPrompt).not.toContain('extraordinary creative work');
     expect(designerPrompt).toContain(
       'Prioritize visual excellence-code perfection comes second',
     );
@@ -81,9 +85,18 @@ describe('specialist role definitions', () => {
 
   test('default prompts keep role and guardrails, not tool catalogs', () => {
     const explorerPrompt = ROLE_DEFINITIONS.explorer.prompt;
-    expect(explorerPrompt).toContain('codebase navigation');
+    expect(explorerPrompt).toContain('Navigate the codebase');
+    expect(explorerPrompt).toContain('research external docs/libraries');
     expect(explorerPrompt).toContain('link official docs');
     expect(explorerPrompt).toContain('READ-ONLY: inspect and report');
+    expect(ROLE_DEFINITIONS.oracle.prompt).toContain('Advise on architecture');
+    expect(ROLE_DEFINITIONS.oracle.prompt).toContain(
+      'Do not implement changes.',
+    );
+    expect(ROLE_DEFINITIONS.fixer.prompt).toContain(
+      "Implement the Orchestrator's bounded specification",
+    );
+    expect(ROLE_DEFINITIONS.fixer.prompt).toContain('Do not research or plan.');
     expect(ROLE_DEFINITIONS.observer.prompt).toContain('never guess');
     expect(ROLE_DEFINITIONS.observer.prompt).toContain('never paraphrase');
     expect(explorerPrompt).not.toContain('**Tool selection**');
@@ -99,6 +112,8 @@ describe('specialist role definitions', () => {
 
     for (const role of SUPPORTED_SPECIALIST_ROLES) {
       const prompt = ROLE_DEFINITIONS[role].prompt;
+      expect(prompt.trim()).not.toBe('');
+      expect(prompt).not.toMatch(/^You are\b/);
       expect(prompt).not.toContain('glob/grep/ast_grep_search');
       expect(prompt).not.toContain('cat/head/tail/sed/awk');
     }

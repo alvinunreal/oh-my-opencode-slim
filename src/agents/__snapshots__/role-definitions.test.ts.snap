@@ -5,27 +5,27 @@ exports[`specialist role definitions matches golden factory prompts and descript
   {
     "description": "Read-only codebase recon, parallel searches, official docs, current APIs and tricky bugs. Do known-file reads and use facts already in context directly.",
     "name": "explorer",
-    "promptSha256": "c28c6949e60f9ef42250a30de4c177cc7d81ba63ed52c4e5343112465f0582a3",
+    "promptSha256": "febfe2d42c058325e1b27a3d3e6d9b3a8aefbbeb4916a5128ea14a6727e6b2ca",
   },
   {
     "description": "Escalate major architecture, high-risk trade-offs, simplification, or debugging after two failed fixes. Not for routine verification.",
     "name": "oracle",
-    "promptSha256": "2ec5fd7f9a0ae8712e7b0a7465bae9ff2925639e9ead3d611b55189ecc0e0f03",
+    "promptSha256": "0fe5b911e3da55a172deb9be58c6509e051516f6cc7e9ed9aeff848bb1f85f84",
   },
   {
     "description": "Delegate all UI/UX: layout, hierarchy, motion, styling and responsive behavior. Review user-facing copy separately without changing visuals.",
     "name": "designer",
-    "promptSha256": "7ae53c825f83cb41602d37047adb8b9aa587517eb837ddcb49e158632fe912ce",
+    "promptSha256": "4d3e025443571a7ac0f3a96df1f105ae0e34e874408fc03791793a6d7ae71f00",
   },
   {
     "description": "Use for bounded multi-file or mechanical edits. Not for investigation, design judgment, small clear fixes, or context-heavy writing.",
     "name": "fixer",
-    "promptSha256": "6ce471c6680643629d307cea23fbd82bd6a5cbd550f1256df530af81b4ad38cf",
+    "promptSha256": "9a4ffb0a3a94886cabe214a0a3af1aff688a55e945ef9e70157aecc9df285517",
   },
   {
     "description": "Analyze images, PDFs or diagrams, not plain text. Send the full file path and goal; requires a vision-capable model.",
     "name": "observer",
-    "promptSha256": "f6d6cdbe60527c132f8064488f688f70284583ea7ea0968cb9f22f9bf76f404d",
+    "promptSha256": "34e09037a57939071fa67ff6bd3ea445c3141a2f3ba337ffa6a55bcea60dffe5",
   },
 ]
 `;

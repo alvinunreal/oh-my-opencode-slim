@@ -1878,6 +1878,11 @@ describe('createAgents', () => {
       expect(wrapperPrompt).toContain(
         'You proxy tasks to the configured external ACP agent "bridge"',
       );
+      expect(wrapperPrompt).not.toMatch(/^You are\b/);
+      expect(wrapperPrompt).toContain('do not implement tasks yourself');
+      expect(wrapperPrompt).toContain(
+        'Preserve any explicitly requested inner ACP selector',
+      );
       // The default wrapper prompt stays role-sized: the tool-usage
       // paragraphs now live in the acp_run parameter descriptions.
       expect(wrapperPrompt).not.toContain('acp_run');
