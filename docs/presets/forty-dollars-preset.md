@@ -1,16 +1,16 @@
-# $40 Preset
+# $40 预设
 
-This preset pairs **Claude Pro ($20/month)** with **ChatGPT Plus ($20/month)**.
+此预设搭配使用 **Claude Pro（$20/月）** 和 **ChatGPT Plus（$20/月）**。
 
-It represents the powerhouse dual-subscription setup for developers holding both top-tier consumer plans, totaling **$40/month**.
+对于同时订阅这两款顶级个人套餐的开发者，这是一套强大的双订阅配置，总计 **$40/月**。
 
-- **Anthropic (Claude Pro)** handles high-level human interaction and visual aesthetics via `claude-opus-5-5` as **Orchestrator** and **Designer**, eliminating interrogation loops and stiff robotic hesitation.
-- **OpenAI (ChatGPT Plus)** handles lightning-fast reconnaissance via `gpt-6-luna` (**Explorer**), adversarial architectural and bug scrutiny via `gpt-6-astra` (**Oracle**), and concrete code implementation via `gpt-6.1-sol` (**Fixer**).
-- **Council** uses `gpt-6.1-sol` as the synthesizer, cross-examining competing verdicts between `gpt-6-astra` (Seat Alpha) and `claude-opus-5-5` (Seat Beta).
+- **Anthropic（Claude Pro）** 通过担任**编排器**和**设计师**的 `claude-opus-5-5` 负责高层次的人机交互与视觉美感，消除反复盘问以及生硬、机械的犹豫。
+- **OpenAI（ChatGPT Plus）** 通过 `gpt-6-luna`（**探索者**）执行极速探查，通过 `gpt-6-astra`（**架构顾问**）对架构和缺陷进行对抗式审查，并通过 `gpt-6.1-sol`（**修复者**）完成具体的代码实现。
+- **理事会**使用 `gpt-6.1-sol` 作为综合器，对 `gpt-6-astra`（Alpha 席位）和 `claude-opus-5-5`（Beta 席位）的不同裁决进行交叉质询。
 
 ---
 
-## The Config
+## 配置
 
 ```jsonc
 {
@@ -73,10 +73,10 @@ It represents the powerhouse dual-subscription setup for developers holding both
 }
 ```
 
-## Skill Reference
+## 技能参考
 
-| Skill | Description | Source |
+| 技能 | 说明 | 来源 |
 | --- | --- | --- |
-| `*` | All installed skills (wildcard) | `public` |
+| `*` | 所有已安装技能（通配符） | `public` |
 
-For the complete configuration reference, see [Configuration](../configuration.md).
+完整配置参考请参阅[配置](../configuration.md)。

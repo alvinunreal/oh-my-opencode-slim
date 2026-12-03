@@ -1,10 +1,10 @@
-# Author's Preset
+# 作者预设
 
-This is the exact configuration the author runs day-to-day.
+以下配置与作者日常使用的配置完全一致。
 
 ---
 
-## The Config
+## 配置
 
 ```jsonc
 {
@@ -119,33 +119,33 @@ This is the exact configuration the author runs day-to-day.
 
 ```
 
-## Skill Reference
+## 技能参考
 
-Each skill is listed with a short description and its source. The config block above shows which agent uses it. `author` means the author's own third party skill (not part of the plugin); `public` means a public tool, framework, or MCP server.
+下表列出了各项技能的简要说明和来源。上方配置块展示了各智能体使用的技能。`author` 表示作者自己的第三方技能（不属于本插件）；`public` 表示公开的工具、框架或 MCP 服务器。
 
-| Skill | Description | Source |
+| 技能 | 说明 | 来源 |
 | --- | --- | --- |
-| `*` (excl. `!make-interfaces-feel-better`) | All installed skills except those explicitly excluded | `author` |
-| `better-icons` | Icon design | `author` |
-| `ce-brainstorm` | Brainstorming workflow | `author` |
-| `codegraph` | (MCP) code graph navigation | `public` |
-| `context7` | (MCP) library docs lookup | `public` |
-| `crawl4ai` | (MCP) web crawling | `public` |
-| `customer-research` | Customer research | `author` |
-| `gh_app` | (MCP) GitHub app access | `public` |
-| `image` | Image generation/editing | `author` |
-| `make-interfaces-feel-better` | UI/UX polish | `author` |
-| `marketing-psychology` | Marketing psychology | `author` |
-| `motion` | Animation/motion design | `author` |
-| `nuxt` | Nuxt framework | `public` |
-| `pnpm` | pnpm package manager | `public` |
-| `searxng` | (MCP) metasearch engine | `public` |
-| `tsdown` | tsdown bundler | `public` |
-| `video` | Video generation/editing | `author` |
-| `vitest` | Vitest test runner | `public` |
-| `vite` | Vite build tool | `public` |
-| `vue` | Vue framework | `public` |
-| `web-perf` | Web performance optimization | `author` |
-| `workers-best-practices` | Worker best practices | `author` |
+| `*`（排除 `!make-interfaces-feel-better`） | 除明确排除项以外的所有已安装技能 | `author` |
+| `better-icons` | 图标设计 | `author` |
+| `ce-brainstorm` | 头脑风暴工作流 | `author` |
+| `codegraph` | （MCP）代码图谱导航 | `public` |
+| `context7` | （MCP）库文档查询 | `public` |
+| `crawl4ai` | （MCP）网页爬取 | `public` |
+| `customer-research` | 客户研究 | `author` |
+| `gh_app` | （MCP）GitHub 应用访问 | `public` |
+| `image` | 图像生成/编辑 | `author` |
+| `make-interfaces-feel-better` | UI/UX 打磨 | `author` |
+| `marketing-psychology` | 营销心理学 | `author` |
+| `motion` | 动画/动效设计 | `author` |
+| `nuxt` | Nuxt 框架 | `public` |
+| `pnpm` | pnpm 包管理器 | `public` |
+| `searxng` | （MCP）元搜索引擎 | `public` |
+| `tsdown` | tsdown 打包工具 | `public` |
+| `video` | 视频生成/编辑 | `author` |
+| `vitest` | Vitest 测试运行器 | `public` |
+| `vite` | Vite 构建工具 | `public` |
+| `vue` | Vue 框架 | `public` |
+| `web-perf` | Web 性能优化 | `author` |
+| `workers-best-practices` | Worker 最佳实践 | `author` |
 
-For the complete configuration reference, see [Configuration](../configuration.md).
+完整配置参考请参阅[配置](../configuration.md)。

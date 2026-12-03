@@ -1,125 +1,106 @@
-# Runtime efficiency
+<a id="runtime-efficiency"></a>
 
-Slim keeps the same features and enabled defaults while avoiding repeated work.
-Feature switches stay independent: disabling the sidebar does not remove pane
-management, and disabling background task controls does not remove native
-subagents, council or observer.
+# 运行时效率
 
-## Configuration reads
+Slim 保留原有功能和默认启用项，同时避免重复工作。
+各功能开关保持独立：禁用侧边栏不会移除窗格管理，禁用后台任务控制工具也不会移除
+原生子智能体、理事会或观察者。
 
-Setup, TUI gates and Companion share one bounded merged-config cache. Its
-fingerprint covers the selected source paths, their stat fields and referenced
-`{env:NAME}` values. A watcher or explicit configuration notification passes
-`fresh`, covering writes that timestamp granularity cannot distinguish. Read
-failures are not cached. Preset editors keep their own raw user and validated
-project reads.
+<a id="configuration-reads"></a>
 
-The sidebar keeps its 1s render poll. With `sidebar: false`, the 5s config poll
-still detects external multiplexer edits, but unchanged files are not parsed
-again. `OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS` overrides the interval (minimum
-10 ms); leave this test knob unset in normal use. `tui: false` also stops the
-server-side sidebar recorder: no state-file writes or parent-hydration
-`session.get` reads.
-`disabled_tools: ["webfetch"]` skips the enhanced implementation. Even when
-enabled, its JSDOM parser stays unloaded until HTML extraction is requested.
-Companion request detection keeps its 250ms interval; its config refresh is a
-separate once-per-second duty.
+## 配置读取
 
-## Pass-local facts
+初始化、TUI 门禁和伴侣共用一个有界的合并配置缓存。其指纹涵盖选定的源路径、
+这些路径的文件状态字段，以及引用的 `{env:NAME}` 值。监视器或显式配置通知会传入
+`fresh`，以覆盖时间戳精度无法区分的写入。读取失败不会被缓存。
+预设编辑器仍自行读取原始用户配置和经过验证的项目配置。
 
-Agent registration reuses merged overrides, model arrays and MCP inputs within
-each pass; a larger custom-agent roster no longer repeats those whole-table
-derivations. Health accounting comes from completed registrations.
+侧边栏保持每 1 秒轮询渲染一次。设置 `sidebar: false` 后，每 5 秒一次的配置轮询
+仍会检测终端复用器配置的外部编辑，但不会重新解析未更改的文件。
+`OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS` 可覆盖该间隔（最短 10 ms）；正常使用时，
+请勿设置这个测试用参数。`tui: false` 还会停止服务端的侧边栏记录器：不再写入状态文件，
+也不会为补全父会话数据而执行 `session.get` 读取。
+`disabled_tools: ["webfetch"]` 会跳过增强实现。即使启用，JSDOM 解析器也只会在
+请求提取 HTML 时加载。伴侣请求检测保持 250 ms 的间隔；其配置刷新是独立的每秒一次的任务。
 
-On v2 with session preset routing enabled, one prompt admission reuses its
-validated session identity and preset binding for profile capture; the next
-admission rechecks host identity and storage. `backgroundJobs.mode: "off"`
-defaults session-preset routing off; set `sessionPresetRouting: true` to keep
-it. With routing off, `off` constructs neither the preset store nor the child
-profile bridge, registers no session-preset RPC or server command, and leaves
-the native executor unchanged. When neither session presets, the sidebar, nor
-the native retry path consumes runtime profiles, v2 also skips the startup
-profile seed and automatic refresh; every agent keeps its startup model,
-variant, request options, and `inheritModelFrom`. Preset delegation, prompt and
-event paths perform no session reads or KV work in that mode; static agent
-inference settings still register with the host.
-Stored history is read for agent attribution only when a user message lacks
-an agent. Native completion notices do not trigger a separate timestamp read
-or projection; the retired managed-delivery observer has no replacement in
-Slim. Message transforms use a request-local view of valid/user messages,
-rebuilt after structural edits, preserving phase/council anchors and the
-trailing goal pointer byte-for-byte.
+<a id="pass-local-facts"></a>
 
-## Optional implementations
+## 单次处理内的信息复用
 
-The server entry keeps shared coordination in small leaf modules. Optional
-implementations load inside their existing activation gates instead of through
-hook, tool or utility barrels:
+智能体注册在每次处理内复用合并后的覆盖配置、模型数组和 MCP 输入；自定义智能体名单
+再大，也不会重复推导这些完整表格。健康统计以已完成的注册为依据。
 
-- `backgroundJobs.mode: "native"` loads thin host-read controls and the child
-  report; `"off"` loads neither implementation.
-- `autoUpdate: false` skips loading the v1 update implementation. On v2 the
-  v1 server updater is never loaded
-  (it cannot install there and its toast is a shim no-op); the host owns
-  package management and the TUI notice. Tool guards follow their existing
-  hook switches. When every post-tool consumer is off, the shared v1
-  `tool.execute.after` hook is absent; on v2 the bridge keeps that hook only
-  while it actually owns admission captures (routing enabled).
-- Disabling both AST tools skips their shared implementation. ACP loads only
-  when at least one enabled wrapper can use `acp_run`; disabling that tool also
-  removes its unusable wrapper agents.
-- Council seat assembly is loaded only when the council agent is present.
-  Interview and Marketplace retain their feature gates, with one Interview
-  owner per host.
-- Disabled Companion startup uses a small cleanup module. It still disposes
-  managers from earlier generations when no state file exists; persisted state
-  uses the original manager's locking and pruning path.
+在启用会话预设路由的 v2 上，一次提示词准入会复用已验证的会话身份和预设绑定来捕获配置档案；
+下一次准入则重新检查宿主身份和存储。`backgroundJobs.mode: "off"` 默认关闭会话预设路由；
+设置 `sessionPresetRouting: true` 可保留该路由。路由关闭时，`off` 既不构造预设存储，
+也不构造子会话配置档案桥接层，不注册会话预设 RPC 或服务端命令，并保持原生执行器不变。
+当会话预设、侧边栏和原生重试路径都不使用运行时配置档案时，v2 还会跳过启动时的档案初始化
+和自动刷新；每个智能体都保留启动时的模型、模型变体、请求选项和 `inheritModelFrom`。
+在此模式下，预设委派、提示词和事件路径都不读取会话，也不执行 KV 操作；
+静态智能体推理设置仍会注册到宿主。
+只有用户消息缺少智能体信息时，才会读取已存储的历史记录以确定智能体归属。
+原生完成通知不会触发额外的时间戳读取或投影；Slim 不为已退役的托管投递观察器提供替代实现。
+消息变换使用请求内有效消息和用户消息的视图，在结构性编辑后重建，逐字节保留阶段与理事会
+锚点，以及末尾的目标指针。
 
-Fallback retains the manager required by explicit preset applications and saved
-session bindings on v2, even with the file watcher off. When no preset routing,
-sidebar, or retry consumer exists, the runtime-profile seed is skipped too.
-Disabling the `foreground-fallback` hook removes that implementation entirely.
+<a id="optional-implementations"></a>
 
-Both contracts on the thin TUI entry check the environment and `tui` gate before
-loading the render stack. Public entry paths are unchanged and ESM chunks ship
-with the package; release verification checks every relative static and dynamic
-import target.
+## 可选实现
 
-These are cold-start savings. ESM modules already evaluated in a process cannot
-be unloaded by a later configuration change. Disposal stops owned work; start a
-fresh host process to measure the full memory benefit of a smaller feature set.
+服务端入口将共享协调逻辑保留在小型叶子模块中。可选实现在现有启用门禁内加载，
+不通过钩子、工具或实用函数的汇总导出模块加载：
 
-## Prompt size
+- `backgroundJobs.mode: "native"` 加载轻量的宿主读取控制工具和子智能体报告；
+  `"off"` 不加载这两类实现。
+- `autoUpdate: false` 跳过加载 v1 更新实现。在 v2 上，始终不加载 v1 服务端更新器
+  （它无法在该环境安装，其轻提示也只是无操作的兼容实现）；包管理和 TUI 通知由宿主负责。
+  工具守卫沿用现有钩子开关。当所有工具执行后的使用方都被关闭时，不会注册共享的 v1
+  `tool.execute.after` 钩子；在 v2 上，桥接层仅在实际负责准入捕获时（路由启用）保留该钩子。
+- 同时禁用两个 AST 工具会跳过它们的共享实现。只有至少一个已启用的包装智能体能够使用
+  `acp_run` 时，才加载 ACP；禁用该工具也会移除因此无法使用的包装智能体。
+- 只有存在理事会智能体时，才加载理事会席位汇集实现。
+  访谈和市场保留各自的功能门禁，每个宿主只设一个访谈负责人。
+- 禁用伴侣时，启动流程使用一个小型清理模块。即使没有状态文件，它仍会释放前几代管理器；
+  对于持久化状态，则沿用原管理器的加锁和裁剪路径。
 
-Default agent prompts retain roles, routing and workflow constraints without
-repeating native delegation syntax, continuation or completion mechanics. The
-native `subagent` tool renders permitted, visible IDs with their descriptions
-and routing criteria. OpenCode owns Skill access; Council separately exposes its
-exact hidden seat IDs. The phase reminder stays
-on the first eligible message, not the latest turn. Stock prose cuts do not
-change user-authored prompt composition or injection placement. See
-[Cache Verification](cache-verification.md).
+即使文件监视器已关闭，回退机制仍会在 v2 上保留显式应用预设和已保存会话绑定所需的管理器。
+没有预设路由、侧边栏或重试使用方时，也会跳过运行时配置档案初始化。
+禁用 `foreground-fallback` 钩子会完全移除该实现。
 
-## State and events
+轻量 TUI 入口的两种接口约定都会先检查环境和 `tui` 门禁，再加载渲染栈。
+公开入口路径保持不变，ESM 分块随包发布；发布验证会检查每个相对静态导入和动态导入的目标。
 
-Native event batches coalesce recorder writes and projection work into one
-locked commit. Cross-process locks, atomic
-publication, retries and per-owner disposal remain in place.
+这些优化节省的是冷启动开销。进程中已求值的 ESM 模块无法通过后续配置更改卸载。
+释放操作会停止其负责的工作；要衡量减少功能后带来的完整内存收益，请启动新的宿主进程。
 
-The v2 event subscription freezes the union required by enabled consumers.
-Identity, move and deletion events always serve permissions and cleanup.
-Lifecycle events follow status consumers; step events follow fallback or cache
-telemetry. Forms and permission wait events follow Companion, and Interview
-adds its text streams. With the sidebar off, event fan-out also skips TUI
-snapshot batches.
+<a id="prompt-size"></a>
 
-## Verification
+## 提示词大小
 
-Focused tests count reads/derivations and exercise file replacement, malformed
-configuration, admission identity, event selection and publication. Prompt
-snapshots and prefix-stability properties guard model-facing bytes. Build and
-packed-artifact checks cover lazy imports. `bun run verify:optional-loading`
-runs the built server entry in fresh processes, comparing evaluated module
-bytes, registrations, heap/code stats and disposal across isolated feature
-matrices. Operation counts and emitted bytes are not CPU, RSS or end-to-end
-latency benchmarks.
+默认智能体提示词保留角色、路由和工作流约束，不重复原生委派语法、继续执行或完成机制。
+原生 `subagent` 工具展示获准且可见的 ID，以及它们的说明和路由条件。
+OpenCode 负责技能访问；理事会另行公开其隐藏席位的精确 ID。
+阶段提醒保留在第一条符合条件的消息上，而非最新轮次。精简内置文字不会改变用户自写提示词的
+组合方式或注入位置。参阅[缓存验证](cache-verification.md)。
+
+<a id="state-and-events"></a>
+
+## 状态与事件
+
+原生事件批次将记录器写入和投影工作合并为一次加锁提交。
+跨进程锁、原子发布、重试和按负责人释放资源的机制均予以保留。
+
+v2 事件订阅会冻结已启用使用方所需事件的并集。
+身份、移动和删除事件始终用于权限处理和清理。生命周期事件随状态使用方启用；
+步骤事件随回退或缓存遥测启用。表单和权限等待事件随伴侣启用，访谈则额外加入其文本流。
+关闭侧边栏后，事件分发也会跳过 TUI 快照批次。
+
+<a id="verification"></a>
+
+## 验证
+
+针对性测试统计读取和推导次数，并覆盖文件替换、格式错误的配置、准入身份、事件选择和发布。
+提示词快照和前缀稳定性属性保护发送给模型的字节。构建与打包产物检查覆盖延迟导入。
+`bun run verify:optional-loading` 在新进程中运行构建后的服务端入口，对隔离的功能组合矩阵
+比较已求值模块的字节数、注册项、堆与代码统计，以及资源释放情况。
+操作次数和输出字节数并不是 CPU、RSS 或端到端延迟基准。

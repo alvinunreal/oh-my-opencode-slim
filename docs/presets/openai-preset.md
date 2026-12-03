@@ -1,47 +1,47 @@
-# OpenAI Preset
+# OpenAI 预设
 
-`openai` is the default generated preset. The installer builds both `openai`
-and `opencode-go`; OpenAI is the one that runs unless you pick the other.
+`openai` 是默认生成的预设。安装程序同时生成 `openai`
+和 `opencode-go`；除非选择后者，否则默认运行 OpenAI。
 
-## Install with OpenAI Active
+## 安装并启用 OpenAI
 
 ```bash
 bunx oh-my-opencode-slim@latest install
 ```
 
-Then authenticate and refresh models:
+然后完成身份验证并刷新模型列表：
 
 ```bash
 opencode auth login
 opencode models
 ```
 
-On OpenCode v2, use `opencode models` instead.
+在 OpenCode v2 上，请改用 `opencode models`。
 
-## Switch at Runtime
+## 运行时切换
 
-If both presets are already in your config, type `/preset openai` inside
-OpenCode to apply it directly (reload still required).
+如果配置中已包含这两个预设，在 OpenCode 中输入 `/preset openai`
+即可直接应用该预设（仍需重新加载）。
 
-See [Preset Switching](preset-switching.md) for the full runtime switching
-workflow.
+完整的运行时切换流程请参阅
+[预设切换](preset-switching.md)。
 
-## Bundled Model Mapping
+## 内置模型映射
 
-The generated `openai` preset assigns each specialist an OpenAI model:
+生成的 `openai` 预设为每个专业智能体分配一个 OpenAI 模型：
 
-| Agent | Model |
+| 智能体 | 模型 |
 |-------|-------|
-| Orchestrator | `openai/gpt-6.1-sol` (`medium`) |
-| Oracle | `openai/gpt-6.1-sol` (`high`) |
-| Explorer | `openai/gpt-6-luna` (`low`) |
-| Designer | `openai/gpt-6-luna` (`medium`) |
-| Fixer | `openai/gpt-6.1-sol` (`low`) |
+| 编排器 | `openai/gpt-6.1-sol`（`medium`） |
+| 架构顾问 | `openai/gpt-6.1-sol`（`high`） |
+| 探索者 | `openai/gpt-6-luna`（`low`） |
+| 设计师 | `openai/gpt-6-luna`（`medium`） |
+| 修复者 | `openai/gpt-6.1-sol`（`low`） |
 
-## Generated Config Shape
+## 生成的配置结构
 
-Your generated config includes `openai` under `presets` and activates it by
-setting the top-level `preset` field:
+生成的配置在 `presets` 下包含 `openai`，并通过设置顶层
+`preset` 字段来启用它：
 
 ```jsonc
 {
@@ -78,21 +78,21 @@ setting the top-level `preset` field:
 }
 ```
 
-Per-agent MCP defaults (e.g. `explorer` gets `context7` and `gh_grep`) are
-applied at runtime; generated configs omit them so they never pin stale
-values.
+各智能体的 MCP 默认值（例如为 `explorer` 分配 `context7` 和 `gh_grep`）
+在运行时应用；生成的配置会省略这些值，避免将过时的值
+固定在配置中。
 
-## Skill Reference
+## 技能参考
 
-Each skill is listed with a short description and its source. The config block
-above shows which agent uses it. `author` means the author's own third party
-skill (not part of the plugin); `public` means a public tool, framework, or MCP
-server.
+下表列出了各项技能的简要说明和来源。上方配置块
+展示了各智能体使用的技能。`author` 表示作者自己的第三方
+技能（不属于本插件）；`public` 表示公开的工具、框架或 MCP
+服务器。
 
-| Skill | Description | Source |
+| 技能 | 说明 | 来源 |
 | --- | --- | --- |
-| `*` | All installed skills (wildcard) | `public` |
-| `simplify` | Code simplification | `public` |
+| `*` | 所有已安装技能（通配符） | `public` |
+| `simplify` | 代码简化 | `public` |
 
-For the complete configuration reference, see
-[Configuration](../configuration.md).
+完整配置参考请参阅
+[配置](../configuration.md)。

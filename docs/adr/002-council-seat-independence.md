@@ -1,189 +1,191 @@
-# ADR-002: Council seats stay independent
+# ADR-002：理事会席位保持独立
 
-**Date:** 2026-10-17
-**Status:** Accepted
-**Deciders:** User + Orchestrator
+**日期：** 2026-10-17
+**状态：** Accepted
+**决策者：** 用户 + 编排器
 
-## Context
+## 背景
 
-Council Mode dispatches every councillor seat in parallel, each seat
-receiving only the prompt it was dispatched with, then hands all seat
-responses to a separate council agent to synthesize. No seat ever sees
-another seat's answer.
+理事会模式并行派出所有理事席位，每个席位
+只接收派出时附带的提示词，随后将所有席位的
+回答交给独立的理事会智能体进行综合。任何席位都不会看到
+其他席位的答案。
 
-That is a design decision, and until now it was an undocumented one.
-`docs/council.md` documented configuration and usage; nothing recorded
-*why* the flow is independent-only. That leaves the most likely future
-change to Council Mode — adding a cross-review stage where seat B
-critiques seat A's response — looking like an obvious missing feature
-rather than a regression.
+这是一项设计决策，但此前并未记录。
+`docs/council.md` 说明了配置和用法，却没有记录
+*为什么*整个流程只允许席位独立工作。因此，理事会模式未来最可能提出的
+变更——增加交叉审查阶段，让席位 B
+评议席位 A 的回答——会看起来像一个显而易见的功能缺失，
+而不是行为退化。
 
-This ADR records the decision and the evidence behind it, so the next
-reader does not have to re-derive it.
+本 ADR 记录这项决策及其证据，使后来的
+读者无需重新推导。
 
-The primary evidence is a cross-model review study (below); decision 3
-also draws on a repeated-review study and a pipeline pilot. This is
-directional support, not proof, with limits recorded in [Evidence limits](#evidence-limits).
+主要证据是一项跨模型审查研究（见下文）；决策 3
+还参考了重复审查研究和多阶段流水线试验。这些材料
+提供方向性支持，并非确证，其局限见[证据局限](#evidence-limits)。
 
-## Decisions
+## 决策
 
-### 1. Seats stay independent
+### 1. 席位保持独立
 
-**Decision:** A councillor session receives only the prompt it was
-dispatched with. It never receives a peer seat's response, and there is
-no review or revision stage between the seat round and synthesis.
+**决策：** 理事会话只接收
+派出时附带的提示词。它绝不会接收其他席位的回答，
+席位作答轮次与综合之间也不设置审查或修订阶段。
 
-**Rationale:** The value of a multi-seat council comes from error
-decorrelation between seats, not from seat count. The study measured
-finding-level overlap between reviewers: same-model sessions share
-52–62% of findings, cross-model pairs share 37–46%. Seats on different
-models are therefore seeing materially different things, and a
-three-seat council is already the "union of differently-biased reviewers"
-configuration that the study found to be the thing worth paying for.
+**理由：** 多席位理事会的价值来自席位之间
+错误相关性的降低，而不是席位数量。研究测量了
+审查者之间在发现项层面的重合度：同模型会话的发现项重合度为
+52–62%，跨模型配对的重合度为 37–46%。因此，使用不同
+模型的席位确实能发现明显不同的问题，而一个
+三席位理事会已具备“合并具有不同偏差的审查者发现项”的
+配置，研究认为这样的组合值得投入成本。
 
-### 2. Synthesis stays a separate role, not a vote
+### 2. 综合保持为独立角色，不采用投票
 
-**Decision:** The council agent synthesizes; seats do not vote and do not
-resolve their own disagreement.
+**决策：** 理事会智能体负责综合；席位不投票，也不
+自行解决彼此的分歧。
 
-**Rationale:** Majority voting among seats that share a blind spot
-returns the blind spot with a confidence label attached. A separate
-synthesizer with no stake in any seat's answer is what surfaces
-disagreement instead of averaging it away. The council agent already
-reports `unanimous | majority | split` consensus plus disagreements and
-their resolution, which is the decision this ADR is protecting.
+**理由：** 如果席位存在共同盲点，多数投票
+只会给这个盲点贴上置信度标签。独立的
+综合器不偏向任何席位的答案，才能揭示
+分歧，而不是将分歧平均抹平。理事会智能体已经
+报告 `unanimous | majority | split` 共识，以及分歧和
+解决方式；这正是本 ADR 要维护的决策。
 
-### 3. A cross-review stage is not a missing feature
+### 3. 未设置交叉审查阶段不属于功能缺失
 
-**Decision:** Not adding a stage where seats review each other's
-responses.
+**决策：** 不增加席位相互审查
+回答的阶段。
 
-**Rationale:** This is the change most likely to be proposed as an
-improvement, so it is worth being explicit about what it would be and
-what the evidence says.
+**理由：** 这项变更最有可能作为
+改进被提出，因此有必要明确其含义，
+以及证据所支持的结论。
 
-"Cross-review" means seat B receives seat A's answer as input and
-critiques it, with the critique fed back into the loop. That is a
-different intervention from the one the study measured. The study's
-reviewers looked at an artifact in a fresh session and never saw the
-conversation that produced it. Nobody reviewed anybody's output.
+“交叉审查”指席位 B 接收席位 A 的答案作为输入并
+加以评议，再将评议结果反馈到循环中。这与
+研究所测量的干预不同。研究中的
+审查者在新会话中检查产物，从未看到
+生成产物的对话。没有任何审查者审查其他审查者的输出。
 
-Two adjacent findings caution against it, without directly testing
-cross-member council review:
+以下两项相关发现对此提出警示，但它们并未直接检验
+理事会成员之间的交叉审查：
 
-- In [the repeated-review study](https://arxiv.org/abs/2603.16244),
-  multi-turn review increased recall, but those gains
-  were outweighed by precision and F1 degradation as false positives grew.
-- In [the multi-stage pipeline pilot](https://arxiv.org/abs/2603.21454v2),
-  allowing later stages to see earlier stages' conclusions produced
-  sycophantic confirmation. The authors attribute the observed benefit
-  to *information restriction*, not structural complexity.
+- 在[重复审查研究](https://arxiv.org/abs/2603.16244)中，
+  多轮审查提高了召回率，但随着误报增加，
+  精确率和 F1 的下降抵消并超过了这些收益。
+- 在[多阶段流水线试验](https://arxiv.org/abs/2603.21454v2)中，
+  让后续阶段看到前面阶段的结论会产生
+  迎合式确认。作者将观察到的收益归因于
+  *信息限制*，而非结构复杂性。
 
-Making seats see each other would trade the independence this ADR
-depends on for a review stage with no measured accuracy gain behind it.
+让席位看到彼此的回答，意味着牺牲本 ADR
+所依赖的独立性，换取一个没有实测准确率收益支持的审查阶段。
 
-### 4. Seat quality outranks seat count
+### 4. 席位质量优先于席位数量
 
-**Decision:** Document that the weakest seat can cost more than it
-contributes, without adding config validation.
+**决策：** 在文档中说明，最弱席位的成本可能超过其
+贡献，但不增加配置验证。
 
-**Rationale:** The spread between the best and worst reviewer model in
-the study was 8.3 percentage points, larger than the entire spread
-among all same-model conditions (6.9pp). The lowest-capability
-cross-model reviewer scored *below* the baseline self-review condition,
-and cross-model review introduced a false-positive class of its own —
-model-bias errors, where the reviewer flags something as nonexistent
-based on its own training data, were 9.4% of cross-model false
-positives.
+**理由：** 研究中最好和最差审查模型之间的
+差距为 8.3 个百分点，大于所有
+同模型条件之间的整体差距（6.9pp）。能力最低的
+跨模型审查者得分*低于*自审基线条件，
+而且跨模型审查引入了一类特有的误报——
+模型偏差错误，即审查者依据自身训练数据将某个事物判为不存在，
+这类错误占跨模型误报的
+9.4%。
 
-So a weak seat is not neutral; it dilutes. The plugin's job is to let
-users express lineup choices, not to second-guess them.
+因此，弱席位并非没有影响，而是会稀释整体效果。插件的职责是让
+用户表达席位组合选择，而不是替用户质疑这些选择。
 
-### 5. Council depth stays an orchestrator judgment
+### 5. 理事会深度由编排器判断
 
-**Decision:** No config knob scales council depth. The orchestrator
-decides per invocation how much machinery to spend.
+**决策：** 不提供调节理事会深度的配置项。编排器
+在每次调用时决定投入多少处理步骤。
 
-**Rationale:** The injected Council Mode block
-(`src/hooks/council-inject/index.ts`) is a construction-time constant,
-pinned for prompt-cache safety — its own header forbids gating it on
-session state, because a plugin restart that dropped the block would
-rewrite already-cached prefix bytes. A stakes-driven gate is therefore
-not available at that layer, and it is not needed: the orchestrator can
-simply choose not to dispatch an optional stage. Encoding the full
-procedure in the block and letting the orchestrator select depth costs
-nothing at steady state, since the block is only injected once per
-transcript and only on a council trigger.
+**理由：** 注入的理事会模式区块
+（`src/hooks/council-inject/index.ts`）是在构造时确定的常量，
+为保障提示词缓存安全而固定不变；其文件头明确禁止根据
+会话状态决定是否注入，因为插件重启后若省略该区块，
+就会改写已缓存的前缀字节。因此，不能在该层
+根据任务影响程度设置门禁，而且也无需如此：编排器可以
+直接选择不派出某个可选阶段。将完整
+流程写入区块并让编排器选择深度，在稳态下不会增加
+成本，因为每份会话记录只注入一次该区块，
+且仅在触发理事会时注入。
 
-## Rejected enhancements
+## 已否决的增强提案
 
-Two enhancements considered and rejected during this decision are
-recorded in the repository's triage knowledge base, which is read during
-issue triage so a repeat proposal surfaces the prior decision instead of
-re-litigating it:
+本次决策中考虑后否决的两项增强提案已
+记录在仓库的分诊知识库中。议题分诊时会读取该知识库，
+因此再次出现相同提案时，会呈现既有决策，而不是
+重新争论：
 
 - [`.out-of-scope/council-cross-review.md`](../../.out-of-scope/council-cross-review.md)
-  — a cross-review stage where seats critique each other's responses,
-  and debate rounds between seats. See decision 3.
+  ——席位相互评议回答的交叉审查阶段，
+  以及席位之间的辩论轮次。见决策 3。
 - [`.out-of-scope/council-fallback-validation.md`](../../.out-of-scope/council-fallback-validation.md)
-  — config-time validation of overlapping fallback chains across seats.
-  See decision 4.
+  ——在配置时验证不同席位之间回退链的重叠。
+  见决策 4。
 
-One further point is a design constraint rather than a rejected request:
-majority vote among seats is not a substitute for synthesis. Three votes
-cannot resolve a blind spot the seats share. The council agent's
-mandated disagreement reporting (decision 2) is what surfaces it.
+还有一点属于设计约束，而不是已否决的请求：
+席位多数投票不能替代综合。三张选票
+无法解决席位共有的盲点。理事会智能体
+必须报告分歧（决策 2），才能揭示这个盲点。
 
-## Evidence
+## 证据
 
-From *When Does a Second Model Help? Cross-Model Review in LLM
-Verification* (arXiv:2610.01471, 2026) — 900 review sessions, 30
-artifacts, 150 planted errors, 10 review conditions, three reviewer
-models across two developers.
+来源为 *《第二个模型何时有帮助？LLM
+验证中的跨模型审查》*（arXiv:2610.01471，2026）：900 次审查会话、30 个
+产物、150 个预植入错误、10 种审查条件，以及来自两家模型开发商的
+三种审查模型。
 
-| Finding | Number |
+| 发现 | 数值 |
 |---|---|
-| Top-tier cross-model reviewer vs fresh-session same-model, F1 | 32.3% vs 28.6%, Holm-adjusted p=1.00 — **not significant** |
-| Finding overlap between same-model and cross-model reviewers (Jaccard) | 41.2% |
-| Two reviews, one of each kind, vs two same-model (matched errors) | 56.7% vs 42.7%, p=0.006 |
-| Best vs worst reviewer model, F1 spread | 8.3pp (vs 6.9pp spread across all same-model conditions) |
-| Within-model vs cross-model finding overlap | 52–62% vs 37–46% |
-| Code artifacts, same-model vs cross-model, F1 | 40.7% vs 37.2% |
-| Documents, cross-model vs same-model, F1 | 42.1% vs 17.4–24.5% |
+| 顶级跨模型审查者与新会话同模型审查者的 F1 对比 | 32.3% 对 28.6%，经 Holm 校正的 p=1.00，**不显著** |
+| 同模型与跨模型审查者的发现项重合度（Jaccard） | 41.2% |
+| 两次审查各采用一种方式，与两次同模型审查的对比（匹配到的错误） | 56.7% 对 42.7%，p=0.006 |
+| 最好与最差审查模型的 F1 差距 | 8.3pp（所有同模型条件之间的差距为 6.9pp） |
+| 模型内与跨模型的发现项重合度对比 | 52–62% 对 37–46% |
+| 代码产物中，同模型与跨模型的 F1 对比 | 40.7% 对 37.2% |
+| 文档中，跨模型与同模型的 F1 对比 | 42.1% 对 17.4–24.5% |
 
-The headline result is the union comparison: mixing review kinds beat
-repeating one kind at the same call count, and that comparison reached
-significance. The result that *did not* reach significance is "a
-cross-model reviewer is more accurate than same-context self-review" —
-which is why this ADR frames the benefit as decorrelation, not as
-reviewers being smarter.
+关键结果是合并发现项后的比较：在调用次数相同的情况下，混合审查方式优于
+重复单一方式，而且这一比较达到了
+统计显著性。*未能*达到显著性的结论是“跨模型
+审查者比相同上下文中的自审更准确”，
+因此本 ADR 将收益归结为降低相关性，而不是
+审查者更聪明。
 
-### Evidence limits
+<a id="evidence-limits"></a>
 
-Read the cross-model study's numbers as direction, not precision:
+### 证据局限
 
-- Single-author preprint, not peer reviewed.
-- All artifacts and ground truth in Korean; the finding matcher is
-  keyword-based and may under-credit reviews produced in other
-  languages.
-- One reviewer model per capability tier, so reviewer quality and model
-  identity are confounded.
-- No equivalence test was run, so "not significantly different" does not
-  establish that cross-model and same-model review are equally good.
-- The code/document category reversal is descriptive and untested.
+跨模型研究的数字应理解为方向性参考，而非精确结论：
 
-## Consequences
+- 单一作者的预印本，未经同行评审。
+- 所有产物和真值标注均使用韩语；发现项匹配器
+  基于关键词，可能低估其他
+  语言审查结果的贡献。
+- 每个能力层级只使用一种审查模型，因此审查质量与模型
+  身份的影响相互混杂。
+- 未进行等价性检验，因此“差异不显著”不能
+  证明跨模型和同模型审查同样好。
+- 代码与文档类别中出现的优劣反转只是描述性结果，未经检验。
 
-- The council's seat count and seat independence are now documented, so
-  adding a review stage requires overturning this ADR rather than
-  assuming the feature was forgotten.
-- Users choosing a lineup should weight seat capability over seat
-  count; the guide says so explicitly.
-- Nothing about runtime behavior changes. This ADR is documentation.
+## 影响
 
-## Amendment path
+- 理事会的席位数量和席位独立性现已记录，因此
+  增加审查阶段需要推翻本 ADR，不能
+  假定该功能只是被遗漏。
+- 用户选择席位组合时，应优先考虑席位能力，而不是席位
+  数量；指南已明确说明这一点。
+- 运行时行为没有任何变化。本 ADR 仅记录文档。
 
-Revisit if a peer-reviewed study measures cross-member review (as
-opposed to cross-model review of a fixed artifact) and finds it helps.
-The distinguishing question for any future study is whether the reviewer
-saw the generator's context, not whether it was a different model.
+## 修订条件
+
+如果有经过同行评审的研究测量了成员之间的交叉审查（而非
+对固定产物进行跨模型审查），并发现其有益，则重新审视此决策。
+判断未来研究是否相关的关键问题是审查者是否
+看到了生成者的上下文，而不是它是否使用了不同模型。

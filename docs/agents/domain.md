@@ -1,29 +1,29 @@
-# Domain Docs
+# 领域文档
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+本文说明工程技能在探索代码库时，应如何使用本仓库的领域文档。
 
-## Before exploring, read these
+## 探索前先阅读以下内容
 
-- **`GLOSSARY.md`** at the repo root — the project's domain glossary (term lists only; architecture narrative lives in `codemap.md`).
-- **`docs/adr/`** at the repo root — read ADRs that touch the area you're about to work in.
-- **`codemap.md`** at the repo root — the repo's own architecture map (referenced by `AGENTS.md`); read it for module responsibilities and integration points before deep work in a folder.
+- 仓库根目录的 **`GLOSSARY.md`**：项目的领域术语表（仅列出术语；架构说明位于 `codemap.md`）。
+- 仓库根目录下的 **`docs/adr/`**：阅读涉及即将开展工作领域的 ADR。
+- 仓库根目录的 **`codemap.md`**：仓库自身的架构地图（由 `AGENTS.md` 引用）；在深入某个目录工作前，先阅读其中的模块职责和集成点说明。
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture` — external skills, not bundled in this repo) creates them lazily when terms or decisions actually get resolved.
+如果其中某些文件不存在，**直接继续，不必说明**。不要指出文件缺失，也不要提前建议创建。`/domain-modeling` 技能（通过 `/grill-with-docs` 和 `/improve-codebase-architecture` 调用；这些是外部技能，未随本仓库提供）会在术语或决策真正明确后按需创建这些文件。
 
-## Use the glossary's vocabulary
+## 使用术语表中的词汇
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
+在输出中命名领域概念时（例如议题标题、重构提案、假设或测试名称），使用 `GLOSSARY.md` 定义的术语。不要改用术语表明确要求避免的同义词。
 
-If the concept you need isn't in the glossary yet, that's a signal — either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+如果需要的概念尚未收录在术语表中，这就是一个信号：要么你正在发明项目并未使用的说法（应重新考虑），要么确实存在缺口（记下来供 `/domain-modeling` 处理）。
 
-## Triage and labels
+## 分诊与标签
 
-Operational triage roles and their repo labels are documented in
-`docs/agents/triage-labels.md` (source of truth) and `docs/maintainers.md`.
-The external-PR triage policy lives in `docs/agents/issue-tracker.md`.
+实际分诊角色及其对应的仓库标签记录在
+`docs/agents/triage-labels.md`（唯一事实来源）和 `docs/maintainers.md` 中。
+外部 PR 的分诊政策见 `docs/agents/issue-tracker.md`。
 
-## Flag ADR conflicts
+## 明确指出 ADR 冲突
 
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+如果输出与现有 ADR 冲突，应明确指出，不要悄然覆盖既有决策：
 
-> _Contradicts ADR-001 (session reflection mode) — but worth reopening because…_
+> _与 ADR-001（会话反思模式）冲突，但值得重新讨论，因为……_

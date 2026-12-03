@@ -1,147 +1,80 @@
-# Tools & Capabilities
+# 工具与功能
 
-What Slim adds to OpenCode. Native tools are documented upstream; this page covers the tools Slim registers and the native calls it intercepts.
+本页介绍 Slim 为 OpenCode 注册的工具，以及它会拦截哪些原生工具调用。原生工具本身的用法见 OpenCode 上游文档。
 
-## apply_patch rescue
+## apply_patch 补丁修复
 
-Slim intercepts the native `patch` tool before it runs. It rewrites recoverable stale patches, canonizes safe tolerant matches against the real file when unicode/trim drift is the only mismatch, keeps the authored `new_lines` bytes intact, preserves the existing file EOL/final-newline state for updates, validates malformed patches strictly before helper execution, uses a conservative bounded LCS fallback, accumulates helper state when the same path appears in multiple `Update File` hunks, blocks the call before native execution if any patch path falls outside the allowed root/worktree, and fails on ambiguity instead of guessing. It does not rewrite `edit` or `write` inputs. Disable with `disabled_hooks: ["apply-patch"]` (see [Hooks](configuration.md#hooks)).
+Slim 在原生 `patch` 工具执行前拦截调用。如果补丁因文件内容变化而过时，但仍可修复，Slim 会重写补丁。如果差异仅来自 Unicode 表示或首尾空白，且能安全匹配，Slim 会按文件中的实际内容校正匹配部分，保留作者写入的 `new_lines` 字节。更新文件时，它也会保留原有的行尾格式，以及文件末尾有无换行符的状态。Slim 在运行辅助程序前严格校验补丁格式，必要时使用保守且有界的最长公共子序列（LCS）算法作为后备方案。同一路径出现在多个 `Update File` 块中时，辅助程序会沿用前一个块处理后的状态。只要有一条路径超出允许的根目录或工作树，Slim 就会在原生工具执行前阻止整个调用；遇到有歧义的匹配时会报错，不会猜测。Slim 不会重写 `edit` 或 `write` 的输入。要禁用此功能，设置 `disabled_hooks: ["apply-patch"]`（见[钩子](configuration.md#hooks)）。
 
 ---
 
 ## interview_submit_state
 
-`interview_submit_state` stores the current interview state without printing the
-specification or patch in assistant text. Use it once per interview turn: the
-kickoff carries the full spec, and later turns carry a one-line status, an
-optional unified diff against the current spec body, and questions.
+`interview_submit_state` 保存当前访谈状态，无需在助手回复中打印规格说明或补丁。每轮访谈调用一次：首轮提交完整规格说明；后续轮次提交一行状态说明和待回答的问题，还可附上相对于当前规格正文的统一差异补丁（unified diff）。
 
-## Web Fetch
+## 网页抓取
 
-Enhanced version of OpenCode's built-in `webfetch`. Overrides the default when
-this plugin is active. Fetch remote pages with content extraction tuned for
-docs/static sites.
+插件启用后，会用增强版 `webfetch` 替代 OpenCode 默认的同名工具。它能抓取远程网页，并针对文档和静态站点提取正文。
 
-| Tool | Description |
+| 工具 | 说明 |
 |------|-------------|
-| `webfetch` | Fetch a URL with `llms.txt` probing, main-content extraction from HTML, binary save support, and a minimal conditional status header |
+| `webfetch` | 抓取指定 URL：可探测 `llms.txt`、从 HTML 中提取正文、保存二进制内容，并仅在需要时附上简短的状态头。 |
 
-See the full [Webfetch documentation](webfetch.md) for parameters, output
-format, caching, llms.txt probing, redirect policy, binary detection, and
-implementation details.
+参数、输出格式、缓存、llms.txt 探测、重定向策略、二进制内容识别及实现细节见 [Webfetch 文档](webfetch.md)。
 
-`webfetch` blocks cross-origin redirects unless the requested URL or derived permission patterns explicitly allow them.
+`webfetch` 默认阻止跨源重定向，除非请求的 URL 或据此推导的权限匹配规则明确允许。
 
 ---
 
-## Code Search Tools
+## 代码搜索工具
 
-Fast, structural code search and refactoring - more powerful than plain text grep.
+这些工具按代码结构快速搜索和重构，不局限于 grep 式的纯文本匹配。
 
-| Tool | Description |
+| 工具 | 说明 |
 |------|-------------|
-| `ast_grep_search` | AST-aware code pattern matching across 25 languages |
-| `ast_grep_replace` | AST-aware code refactoring with dry-run support |
+| `ast_grep_search` | 基于抽象语法树（AST）匹配代码模式，支持 25 种语言。 |
+| `ast_grep_replace` | 基于 AST 重构代码，支持预览更改而不写入文件。 |
 
-`ast_grep` understands code structure, so it can find patterns like "all arrow functions that return a JSX element" rather than relying on exact text matching.
+`ast_grep` 能识别代码结构。例如，它可以查找“所有返回 JSX 元素的箭头函数”，无需逐字匹配文本。
 
-If the ast-grep CLI is missing or cannot execute, the tools attempt automatic
-recovery once, then return an error rather than retrying indefinitely.
-Concurrent calls share recovery work. Missing paths are rediscovered locally
-before downloading, so an installed CLI can be used offline. Only an unusable
-plugin-cached binary is removed; package and system binaries are never deleted.
-Downloaded Linux binaries require glibc.
-On Alpine/musl, build a compatible binary locally
-(`cargo install ast-grep --locked`), copy it to the plugin cache path shown in
-the error, and restart OpenCode.
+如果找不到 ast-grep CLI 或无法执行它，工具会尝试自动恢复一次；恢复失败就报错，不会无限重试。并发调用共用一次恢复操作。如果指定路径没有可执行文件，工具会先在本机重新查找，再尝试下载，因此已安装的 CLI 离线也能使用。工具只会删除插件缓存中无法使用的二进制文件，绝不会删除软件包或系统自带的二进制文件。下载的 Linux 二进制文件依赖 glibc。在 Alpine/musl 上，请在本地构建兼容的二进制文件（`cargo install ast-grep --locked`），将它复制到错误信息所示的插件缓存路径，再重启 OpenCode。
 
-`ast_grep_replace` previews changes by default. Set `dryRun: false` to write
-the replacements. Report-size limits do not limit which matching rewrites
-are applied. Write failures and timeouts return errors instead of a successful
-`[APPLIED]` report.
-If the report is truncated, the output distinguishes successful writes from
-dry-run previews and does not claim complete replacement or file totals.
+`ast_grep_replace` 默认只预览更改；设置 `dryRun: false` 才会写入替换结果。报告长度限制不影响实际应用哪些匹配的改写。写入失败或超时会返回错误，不会生成表示成功的 `[APPLIED]` 报告。如果报告被截断，输出仍会区分实际写入和预览，也不会把不完整的统计当作替换总数或文件总数。
 
-Before the built-in `grep`/`glob` tools run, the plugin pre-checks that the
-requested `path` is valid, using the host's resolution rules for both tools.
-Missing paths and paths with a non-directory
-component fail fast with an actionable error instead of an opaque "ripgrep
-execution failed" message or a silent search of the parent directory.
-Resolution uses the host process's native path flavor, preserving Windows
-drive-relative behavior; if no project directory is available, the guard
-conservatively passes the path through. Disable with
-`disabled_hooks: ["search-path-guard"]` (see [Hooks](configuration.md#hooks)).
+在内置 `grep` 或 `glob` 工具运行前，插件会按宿主各自的路径解析规则，先检查请求中的 `path`。如果路径不存在，或某一级本应是目录却不是目录，插件会立即报错并指出如何处理，而不会返回含糊的“ripgrep execution failed”，也不会悄悄改为搜索父目录。插件使用宿主进程所在平台的原生路径规则，因此会保留 Windows 驱动器相对路径的语义。如果无法取得项目目录，插件会将路径原样交给宿主处理。要禁用此检查，设置 `disabled_hooks: ["search-path-guard"]`（见[钩子](configuration.md#hooks)）。
 
 ---
 
-## Background Task Control
+<a id="background-task-control"></a>
 
-| Tool | Description |
+## 后台任务控制
+
+| 工具 | 说明 |
 |------|-------------|
-| `task_status` | Read a child's state and latest result by exact session ID |
-| `task_report` | (V2 native) Steer a bounded progress update or blocker from a running subagent to its owning parent |
-| `task_reply` | Answer a child's pending control request by exact session ID and request ID. On V2 it is a permission-only host bridge; answer questions in the host UI |
-| `task_cancel` | Ask the host to interrupt the child's active execution while retaining its session |
+| `task_status` | 根据确切的会话 ID 读取子会话的状态和最新结果。 |
+| `task_report` | （V2 原生模式）让正在运行的子智能体向所属父会话发送一则简短的进展更新，或报告阻碍任务继续的问题。 |
+| `task_reply` | 根据确切的会话 ID 和请求 ID 回应子会话待处理的控制请求。在 V2 中，它只向宿主转交对权限请求的答复；其他提问须在宿主界面中回答。 |
+| `task_cancel` | 请求宿主中断子会话当前的执行，但保留会话本身。 |
 
-`backgroundJobs.mode: "native"` is the V2 default. It leaves child execution,
-continuation, completion delivery, and restart recovery to the host and
-registers these controls:
-`task_status`, `task_cancel`, and `task_reply` on the parent, plus the
-child-only `task_report`. They take an exact child `sessionID` and verify `parentID` with a bounded host read. `mode: "off"` registers no OMOS task tool at all.
+`backgroundJobs.mode: "native"` 是 V2 的默认设置。在此模式下，宿主负责子会话的执行、续接、完成通知的投递和重启恢复。插件为父会话注册 `task_status`、`task_cancel` 和 `task_reply`，并为子会话单独注册 `task_report`。这些控制操作使用确切的子会话 `sessionID`，并在限定范围内读取宿主数据以核实 `parentID`。设置 `mode: "off"` 后，插件不会注册任何 OMOS 任务工具。
 
-`task_status` reports what the host round and trailing transcript prove. On V2
-that evidence is reconstructed from the child transcript, so an unfinished round
-is `unconfirmed` rather than a live status claim. It also lists pending
-permission requests for that exact child, bounded, when the host exposes
-`permission.list`; a host without the capability reports `unavailable` instead
-of inventing an empty list. This is an on-demand pull after a missing notice,
-not a poll loop. `task_cancel` sends the host's own interrupt without a status
-pre-check: it is a no-op for an idle session, reports whether the host reported
-interruption, and leaves cleanup plus the terminal notification to the host. The
-session is never deleted and stays continuable.
+`task_status` 只报告宿主执行轮次和最近会话记录能够证实的状态。在 V2 中，这些证据来自子会话记录；如果一轮执行尚未结束，工具会返回 `unconfirmed`，不会把推断当作实时状态。如果宿主提供 `permission.list`，工具还会在限定范围内列出该子会话待处理的权限请求；如果宿主不支持，就报告 `unavailable`，而不是返回一个看似确实为空的列表。这是在未收到通知时按需查询一次，不是循环轮询。`task_cancel` 不预查状态，直接向宿主发出中断请求，并报告宿主是否确认中断。此请求对空闲会话不产生影响。清理和终态通知由宿主负责。会话不会被删除，之后仍可继续。
 
-On V2 native, a child can use `task_report` for a material milestone,
-consequential finding, blocker, or decision request. The recipient is always
-read from the child session's host-owned `parentID`; callers cannot choose
-another session. Native child and parent reads verify the relationship and
-check the parent's interruption state; `session.synthetic` admits the update
-without changing its agent/model. Reports enter the host's serialized inbox
-with `delivery: "steer"`. The tool requests a wake (`resume: true`) unless the
-parent's outcome is `interrupted`; a busy parent consumes reports at a step
-boundary. Acceptance does not confirm that the parent read the report. The
-parent can reply by continuing the same child session with the native V2
-`subagent(sessionID, prompt)` tool.
+在 V2 原生模式下，子智能体可以用 `task_report` 向父会话报告重要里程碑、有实质影响的发现、阻塞问题，或请求决策。接收方始终取自宿主管理的子会话 `parentID`，调用方不能指定其他会话。工具通过宿主的原生接口读取父子会话，核实两者的关系并检查父会话是否已中断；随后通过 `session.synthetic` 向父会话提交更新，不改变父会话的智能体或模型。报告以 `delivery: "steer"` 方式进入宿主按序处理的收件箱。工具会请求唤醒父会话（`resume: true`），除非父会话的执行结果为 `interrupted`。忙碌的父会话会在执行步骤之间处理报告。宿主接受报告并不代表父会话已经读到它。父会话可以使用 V2 原生工具 `subagent(sessionID, prompt)` 续接同一个子会话并回复。
 
-Continue a completed, errored, or interrupted child through
-`subagent(sessionID, prompt)`. OpenCode resolves the exact session ID.
-See [Background Orchestration](background-orchestration.md) for the lifecycle.
+对于已完成、出错或已中断的子会话，可使用 `subagent(sessionID, prompt)` 继续执行。OpenCode 按确切的会话 ID 定位会话。完整生命周期见[后台任务编排](background-orchestration.md)。
 
 ---
 
-## Repeated Tool-Call Loop Guard
+## 防止工具调用陷入循环
 
-A safety net for model-side infinite loops where a sub-agent (e.g. a model
-that can degenerate, such as DeepSeek V4 Flash in Explorer) re-issues the
-exact same tool call with identical arguments and gets identical results,
-making no progress. The plugin watches each session's consecutive identical
-tool calls — counting only calls that return results identical to the
-previous call, so a call returning new information (e.g. a file that was
-modified) never counts toward a block — and responds:
+子智能体有时会陷入无限循环。例如，探索者（Explorer）使用的 DeepSeek V4 Flash 等模型可能反复以相同参数调用同一工具，每次得到相同结果，任务却没有进展。插件按会话跟踪连续的相同调用。只有返回结果也与上次相同时才计数；如果出现新信息（例如所读文件刚被修改），就不会计入阻止调用的次数。处理规则如下：
 
-- After the 3rd confirmed-identical result: appends a corrective notice to
-  the tool output telling the model to stop repeating and change approach.
-  Applies to all tools.
-- After the 5th confirmed-identical result: refuses the next identical call
-  for the read-only file tools `read`, `grep`, and `glob`, terminating the
-  loop. Other tools stay warn-only.
+- 第 3 次确认结果相同后：在工具输出末尾提醒模型停止重复调用，改用其他方法。此提醒适用于所有工具。
+- 第 5 次确认结果相同后：对于只读文件工具 `read`、`grep` 和 `glob`，拒绝下一次相同调用，终止循环。其他工具仍只发出警告。
 
-The count is confirmed in `tool.execute.after`, so overlapping parallel
-calls cannot inflate it before their results are known.
+插件在 `tool.execute.after` 中确认计数。因此，并行调用即使执行时间重叠，也不会在结果尚未返回时抬高计数。
 
-`task`, `task_cancel`, `task_message`, and `task_revive` are exempt from the
-guard. `task_status` is warn-only (never hard-blocked), so a repeated status
-read cannot deadlock result retrieval. `wait_for_user` and
-`wait_for_background_tasks` share a per-turn counter: the second completed
-wait warns and subsequent waits are blocked.
+此规则不适用于 `task`、`task_cancel`、`task_message` 和 `task_revive`。`task_status` 只会触发警告，绝不会被强制阻止，因此重复读取状态不会导致无法取回结果。`wait_for_user` 与 `wait_for_background_tasks` 在同一轮中共用计数器：第二次等待完成时发出警告，此后的等待会被阻止。
 
-Disable with `disabled_hooks: ["tool-loop-guard"]` (see
-[Hooks](configuration.md#hooks)).
+要禁用此保护，设置 `disabled_hooks: ["tool-loop-guard"]`（见[钩子](configuration.md#hooks)）。

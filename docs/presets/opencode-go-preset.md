@@ -1,63 +1,63 @@
-# OpenCode Go Preset
+# OpenCode Go 预设
 
-`opencode-go` runs the Pantheon agents on OpenCode Go models instead of the
-default OpenAI setup.
+`opencode-go` 让 Pantheon 智能体使用 OpenCode Go 模型运行，
+以替代默认的 OpenAI 配置。
 
-The installer builds both `openai` and `opencode-go`. OpenAI stays active unless
-you choose OpenCode Go at install time or switch to it later.
+安装程序同时生成 `openai` 和 `opencode-go`。除非在安装时选择 OpenCode Go
+或之后切换到它，否则始终启用 OpenAI。
 
-Because the `opencode-go` Orchestrator model (`minimax-m3`) is not multimodal,
-installing with `--preset=opencode-go` also enables the Observer agent and
-configures it with `opencode-go/mimo-v2.5` (a native omnimodal model) for
-visual analysis.
+由于 `opencode-go` 的编排器模型（`minimax-m3`）不支持多模态，
+使用 `--preset=opencode-go` 安装时还会启用观察者智能体，
+并为其配置 `opencode-go/mimo-v2.5`（原生全模态模型），用于
+视觉分析。
 
-## Install with OpenCode Go Active
+## 安装并启用 OpenCode Go
 
 ```bash
 bunx oh-my-opencode-slim@latest install --preset=opencode-go
 ```
 
-Then authenticate and refresh models:
+然后完成身份验证并刷新模型列表：
 
 ```bash
 opencode auth login
 opencode models
 ```
 
-On OpenCode v2, use `opencode models` instead.
+在 OpenCode v2 上，请改用 `opencode models`。
 
-## Switch at Runtime
+## 运行时切换
 
-If both presets are already in your config, type `/preset opencode-go` inside
-OpenCode to apply it directly (reload still required).
+如果配置中已包含这两个预设，在 OpenCode 中输入 `/preset opencode-go`
+即可直接应用该预设（仍需重新加载）。
 
-See [Preset Switching](preset-switching.md) for the full runtime switching
-workflow. If you originally installed with the default OpenAI preset, also add
-`"disabled_agents": []` to your config and restart OpenCode so Observer is
-available before switching to `opencode-go`.
+完整的运行时切换流程请参阅
+[预设切换](preset-switching.md)。如果最初安装时使用了默认的 OpenAI 预设，还需在配置中添加
+`"disabled_agents": []`，并重启 OpenCode，确保在切换到 `opencode-go` 之前
+观察者已可用。
 
-`disabled_agents` is global, not per-preset. If you later switch back to OpenAI
-and restart while keeping `"disabled_agents": []`, Observer will remain enabled
-and use the default Observer model unless you configure one explicitly.
+`disabled_agents` 是全局配置，并非按预设配置。如果之后切回 OpenAI
+并在保留 `"disabled_agents": []` 的情况下重启，观察者将继续启用，
+并使用默认的观察者模型，除非为它显式配置了其他模型。
 
-## Bundled Model Mapping
+## 内置模型映射
 
-The generated `opencode-go` preset maps each specialist to a model tuned for its
-role:
+生成的 `opencode-go` 预设将每个专业智能体映射到针对其职责
+优化的模型：
 
-| Agent | Model |
+| 智能体 | 模型 |
 |-------|-------|
-| Orchestrator | `opencode-go/minimax-m3` (`thinking`) |
-| Oracle | `opencode-go/qwen3.8-max` (`xhigh`) |
-| Explorer | `opencode-go/deepseek-v4.1-flash` (`high`) + MCPs |
-| Designer | `opencode-go/kimi-k2.7-code` |
-| Fixer | `opencode-go/deepseek-v4.1-flash` (`high`) |
-| Observer | `opencode-go/mimo-v2.5` |
+| 编排器 | `opencode-go/minimax-m3`（`thinking`） |
+| 架构顾问 | `opencode-go/qwen3.8-max`（`xhigh`） |
+| 探索者 | `opencode-go/deepseek-v4.1-flash`（`high`）+ MCP |
+| 设计师 | `opencode-go/kimi-k2.7-code` |
+| 修复者 | `opencode-go/deepseek-v4.1-flash`（`high`） |
+| 观察者 | `opencode-go/mimo-v2.5` |
 
-## Generated Config Shape
+## 生成的配置结构
 
-Your generated config includes `opencode-go` under `presets` and activates it by
-setting the top-level `preset` field:
+生成的配置在 `presets` 下包含 `opencode-go`，并通过设置顶层
+`preset` 字段来启用它：
 
 ```jsonc
 {
@@ -92,13 +92,13 @@ setting the top-level `preset` field:
 }
 ```
 
-## Skill Reference
+## 技能参考
 
-This preset defines per-agent `skills` via `generateLiteConfig` (Orchestrator gets `skills: ["*"]`). Generated configs omit `mcps`; runtime defaults apply, so Explorer still gets `context7` and `gh_grep`.
+此预设通过 `generateLiteConfig` 定义各智能体的 `skills`（编排器获得 `skills: ["*"]`）。生成的配置会省略 `mcps`，改为应用运行时默认值，因此探索者仍会获得 `context7` 和 `gh_grep`。
 
-| Skill | Description | Source |
+| 技能 | 说明 | 来源 |
 | --- | --- | --- |
-| `*` | All installed skills (wildcard) | `public` |
+| `*` | 所有已安装技能（通配符） | `public` |
 
-For the complete configuration reference, see
-[Configuration](../configuration.md).
+完整配置参考请参阅
+[配置](../configuration.md)。

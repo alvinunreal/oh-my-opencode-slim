@@ -1,131 +1,133 @@
-# Interview
+<a id="interview"></a>
 
-`/interview` opens a local browser UI for refining a feature idea inside the same OpenCode session.
+# 访谈
 
-The command can be disabled globally with `"disabled_commands": ["interview"]` in
-the Slim configuration; a disabled `/interview` is not registered.
+`/interview` 会打开本地浏览器 UI，让你在同一个 OpenCode 会话中细化功能构想。
 
-The whole interview subsystem can be cold-gated with
-`"interview": { "enabled": false }`. That switch is stronger than
-`disabled_commands`: the interview manager, browser server, and tools are not
-constructed at all. It also disables `/implement`, because `/implement` feeds
-the same interview flow; use `disabled_commands` when you want to hide only the
-command name while keeping the subsystem available. Every feature remains
-available when the switch is left at its default (`true`).
+在 Slim 配置中设置 `"disabled_commands": ["interview"]` 可以全局禁用该命令；
+禁用的 `/interview` 不会被注册。
 
-Use it when chat feels too loose and you want a cleaner question/answer flow plus a markdown spec saved in your repo.
+使用 `"interview": { "enabled": false }` 可以从冷启动阶段关闭整个访谈子系统。
+该开关比 `disabled_commands` 更彻底：完全不构造访谈管理器、浏览器服务器和工具。
+它还会禁用 `/implement`，因为 `/implement` 使用同一访谈流程；
+如果只想隐藏命令名称，同时保持子系统可用，请使用 `disabled_commands`。
+开关保持默认值（`true`）时，所有功能仍可用。
 
-> Tip: `/interview` usually works well with a fast model. If the flow feels slower than it should, switch models in OpenCode with `Ctrl+X`, then `m`, and pick a faster one.
+当聊天过于松散，而你希望有更清晰的问答流程，并将 Markdown 规格保存到仓库时，可以使用它。
 
-## Quick start
+> 提示：`/interview` 通常适合搭配快速模型。如果流程比预期慢，可在 OpenCode 中先按 `Ctrl+X`，再按 `m` 切换模型，选择更快的模型。
 
-Start a new interview:
+<a id="quick-start"></a>
+
+## 快速开始
+
+开始新的访谈：
 
 ```text
 /interview build a kanban app for design teams
 ```
 
-What happens:
+接下来会发生：
 
-1. OpenCode starts the interview in your current session
-2. a localhost page opens in your browser by default
-3. the UI shows the current questions and suggested answers
-4. answers are submitted back into the same session
-5. a markdown spec is updated in your repo
+1. OpenCode 在当前会话中启动访谈
+2. 默认在浏览器中打开一个本地主机页面
+3. UI 显示当前问题和建议答案
+4. 答案提交回同一会话
+5. 仓库中的 Markdown 规格随之更新
 
-OpenCode posts a localhost URL like this:
+OpenCode 会发布一个本地主机 URL，如下所示：
 
-![Interview URL](../img/interview-url.png)
+![访谈 URL](../img/interview-url.png)
 
-And the browser UI looks like this:
+浏览器 UI 如下所示：
 
-![Interview website](../img/interview-website.png)
+![访谈网页](../img/interview-website.png)
 
-Resume an existing interview:
+恢复已有访谈：
 
 ```text
 /interview interview/kanban-design-tool.md
 ```
 
-You can also resume by basename if it exists in the configured output folder:
+如果文件位于配置的输出文件夹中，也可以按不含扩展名的文件名恢复：
 
 ```text
 /interview kanban-design-tool
 ```
 
-Resumed documents must contain the interview's `## Current spec` and
-`## Q&A history` sections; unrelated Markdown files are not modified.
-When an owning OpenCode session is deleted, its interview documents are released
-for another session to resume.
+要恢复的文档必须包含访谈的 `## Current spec` 和 `## Q&A history` 部分；
+无关的 Markdown 文件不会被修改。所属 OpenCode 会话被删除后，其访谈文档会被释放，
+可由其他会话恢复。
 
-If the shared dashboard stops, a session falls back to a local interview URL and
-asks you to resubmit any pending dashboard input. Inputs held only in the stopped
-dashboard's memory cannot be recovered.
+共享仪表板停止后，会话会回退到本地访谈 URL，并要求重新提交仪表板中待处理的输入。
+仅保存在已停止仪表板内存中的输入无法恢复。
 
-## What the TUI shows
+<a id="what-the-tui-shows"></a>
 
-By default the interview does not print the spec or the patch diff. The
-orchestrator calls the `interview_submit_state` tool instead, and the TUI shows
-just the tool row (`⚙ interview_submit_state`).
+## TUI 显示的内容
 
-After each turn the service posts one status line:
+默认情况下，访谈不会打印规格或补丁差异。编排器会改为调用 `interview_submit_state`
+工具，TUI 仅显示工具行（`⚙ interview_submit_state`）。
+
+每轮结束后，服务会发布一行状态：
 
 ```text
 ⎔ Spec updated · N questions · UI: <url> · Doc: <path>
 ```
 
-If a turn ends without new state, it posts one error line instead:
+如果某轮结束时没有新状态，则改为发布一行错误：
 
 ```text
 ⎔ Interview update failed: <reason> · UI: <url>
 ```
 
-Patch failures, including printed-state failures, return an error and receive at most
-one repair prompt for a service-initiated turn. On a user-typed turn the error
-is shown without starting a repair; the next service turn carries a brief note
-to re-base on the current spec. The failed patch is not partially applied: the
-last accepted spec remains on disk.
+补丁失败（包括打印状态的失败）会返回错误；对于服务发起的轮次，最多会收到一次修复提示。
+对于用户手动输入的轮次，只显示错误，不启动修复；下一次服务轮次会携带简短说明，
+要求以当前规格为基础重新生成补丁。失败补丁不会被部分应用：磁盘上保留最后一次接受的规格。
 
-If the model prints an `<interview_state>` block instead of calling the tool,
-the bridge applies the fallback and the printed block remains visible.
+如果模型打印 `<interview_state>` 区块而未调用工具，桥接层会使用回退路径，
+已打印的区块仍然可见。
 
-Providers that allowlist plugin tools must include `interview_submit_state` in
-that allowlist, then be fully restarted; otherwise the model uses the text-block
-fallback.
+使用插件工具允许列表的提供商必须将 `interview_submit_state` 加入允许列表，
+然后完全重启；否则模型会使用文本区块回退路径。
 
-Set `interview.printState` to `true` to keep the full `<interview_state>` block
-visible (legacy behavior). See [Options](#options).
+将 `interview.printState` 设为 `true`，可保持完整的 `<interview_state>` 区块可见
+（旧版行为）。参阅[选项](#options)。
 
-## What the browser UI gives you
+<a id="what-the-browser-ui-gives-you"></a>
 
-- focused question flow instead of open-ended chat
-- suggested answers, clearly marked as recommended
-- keyboard-driven selection for the active question
-- custom freeform answers when needed; questions without options show a text field directly
-- visible path to the markdown interview file
-- larger, more readable interview UI
+## 浏览器 UI 提供的功能
 
-## Markdown output
+- 聚焦的提问流程，替代开放式聊天
+- 明确标记为推荐项的建议答案
+- 通过键盘选择当前问题的答案
+- 需要时可自由输入自定义答案；没有选项的问题会直接显示文本框
+- 显示 Markdown 访谈文件的路径
+- 更大、更易阅读的访谈 UI
 
-By default, interview files are written to:
+<a id="markdown-output"></a>
+
+## Markdown 输出
+
+默认情况下，访谈文件写入：
 
 ```text
 interview/
 ```
 
-Example:
+示例：
 
 ```text
 interview/kanban-design-tool.md
 ```
 
-The file contains three sections:
+文件包含三个部分：
 
-- `Frontmatter` - session meta data for recovery
-- `Current spec` - 11-section structured specification doc (Introduction, Purpose, Requirements, Data Contracts, Acceptance Criteria, etc.)
-- `Q&A history` - append-only question/answer record
+- `Frontmatter` - 用于恢复的会话元数据
+- `Current spec` - 包含 11 个部分的结构化规格文档（引言、目的、需求、数据契约、验收标准等）
+- `Q&A history` - 仅追加的问答记录
 
-Example:
+示例：
 
 ```md
 # Kanban App For Design Teams
@@ -147,22 +149,25 @@ Q: Is this web only or mobile too?
 A: Web first
 ```
 
-### How filenames are chosen
+<a id="how-filenames-are-chosen"></a>
 
-New interview markdown files use a slugified idea followed by a unique ID.
+### 如何选择文件名
 
-Example:
+新的访谈 Markdown 文件名由构想转换成的短名加唯一 ID 组成。
 
-- user input: `build a kanban app for design teams with lightweight reviews`
-- file: `interview/build-a-kanban-app-for-design-teams-with-lightwe-<uuid>.md`
+示例：
 
-The title in the specification does not choose the filename. The slug is
-lowercased, every run of non-alphanumeric characters becomes `-`, and the
-result is cut to 48 characters.
+- 用户输入：`build a kanban app for design teams with lightweight reviews`
+- 文件：`interview/build-a-kanban-app-for-design-teams-with-lightwe-<uuid>.md`
 
-### Frontmatter
+规格中的标题不决定文件名。短名会转换为小写，每段连续的非字母数字字符都替换为 `-`，
+再将结果截断至 48 个字符。
 
-Interview files include YAML frontmatter for recovery after a crash or restart:
+<a id="frontmatter"></a>
+
+### 前置元数据
+
+访谈文件包含 YAML 前置元数据，用于崩溃或重启后的恢复：
 
 ```yaml
 ---
@@ -178,34 +183,40 @@ status: complete
 ---
 ```
 
-This allows the dashboard to rebuild state from disk without a live session.
+这样即使没有在线会话，仪表板也能从磁盘重建状态。
 
-## Keyboard shortcuts
+<a id="keyboard-shortcuts"></a>
 
-Inside the interview page:
+## 键盘快捷键
 
-- `1`, `2`, `3`, ... select options for the active question
-- the last number selects `Custom`
-- `↑` / `↓` move the active question
-- `Cmd+Enter` or `Ctrl+Enter` submits
-- `Cmd+S` or `Ctrl+S` also submits
+在访谈页面中：
 
-## Modes
+- `1`、`2`、`3` 等数字键选择当前问题的选项
+- 最后一个数字键选择 `Custom`
+- `↑` / `↓` 切换当前问题
+- `Cmd+Enter` 或 `Ctrl+Enter` 提交
+- `Cmd+S` 或 `Ctrl+S` 也可提交
 
-The interview module has two modes: **per-session** (default) and **dashboard**
-(opt-in).
+<a id="modes"></a>
 
-### Per-session mode (default)
+## 模式
 
-With `port: 0` (or unset) and `dashboard: false` (or unset), each OpenCode
-process runs its own interview server on an OS-assigned random port. It starts
-lazily on the first `/interview`, and all state is local to the session. No
-configuration is needed.
+访谈模块有两种模式：**按会话**（默认）和**仪表板**（需主动启用）。
 
-### Dashboard mode
+<a id="per-session-mode-default"></a>
 
-`dashboard: true` or `port > 0` turns on a single dashboard server that
-aggregates interviews from **all** OpenCode sessions on the machine:
+### 按会话模式（默认）
+
+当 `port: 0`（或未设置）且 `dashboard: false`（或未设置）时，每个 OpenCode 进程
+都会在操作系统分配的随机端口上运行自己的访谈服务器。服务器在首次调用 `/interview` 时
+延迟启动，所有状态仅属于该会话。无需配置。
+
+<a id="dashboard-mode"></a>
+
+### 仪表板模式
+
+`dashboard: true` 或 `port > 0` 会启用单个仪表板服务器，汇集本机**所有**
+OpenCode 会话的访谈：
 
 ```jsonc
 "interview": { "dashboard": true }               // default port 43211
@@ -213,19 +224,16 @@ aggregates interviews from **all** OpenCode sessions on the machine:
 "interview": { "port": 43211 }                   // port > 0 implies dashboard
 ```
 
-- One URL lists every active and past interview, and the dashboard relays
-  answers back to the session that owns it.
-- Sessions stay smart (they drive the LLM and write `.md` files); the dashboard
-  is a dumb aggregator with a web UI, so there is no cross-process SDK
-  dependency. Submissions use a claim/ack protocol, so a failed poll never
-  silently drops a queued action.
-- It binds to `127.0.0.1`, is token-authenticated, and rebuilds from the `.md`
-  files (frontmatter) after a restart. The first process to bind the port wins;
-  another process claims it after a failed push or health probe.
-- Each session registers its project directory automatically, and the home
-  output folder is scanned by default. The dashboard settings panel controls
-  scan days (default 30), extra folders, and session discovery.
-## Configuration
+- 一个 URL 列出所有当前和过去的访谈，仪表板会将答案转发回所属会话。
+- 会话仍负责智能处理（驱动 LLM 并写入 `.md` 文件）；仪表板只是带 Web UI 的简单汇集器，
+  因此不依赖跨进程 SDK。提交使用认领与确认协议，因此轮询失败绝不会悄悄丢弃排队中的操作。
+- 它绑定到 `127.0.0.1`，通过令牌认证，重启后从 `.md` 文件的前置元数据重建状态。
+  最先绑定端口的进程取得控制权；推送或健康探测失败后，其他进程会接管。
+- 每个会话自动注册其项目目录，并默认扫描主目录下的输出文件夹。
+  仪表板设置面板控制扫描天数（默认 30）、额外文件夹和会话发现。
+<a id="configuration"></a>
+
+## 配置
 
 ```jsonc
 {
@@ -242,77 +250,79 @@ aggregates interviews from **all** OpenCode sessions on the machine:
 }
 ```
 
-### Options
+<a id="options"></a>
 
-- `maxQuestions` - max questions per round, `1-10`, default `2`
-- `outputFolder` - where markdown files are written, default `interview`
-- `autoOpenBrowser` - open the localhost UI in your default browser during interactive runs, default `true` (suppressed automatically in tests and CI)
-- `port` - port for the interview server, `0-65535`, default `0` (OS-assigned in per-session mode). Set a fixed port to enable dashboard mode. Note: ports 1-1023 require elevated privileges on most systems.
-- `dashboard` - enable dashboard mode on the default port (`43211`), default `false`. Setting `port` to a value greater than `0` also enables dashboard mode. If both are set, `port` takes precedence.
-- `printState` - default `false`. When `true`, the interview model prints the full `<interview_state>` block in the TUI and the block is not stripped. When `false`, the quiet submit-tool path is used.
+### 选项
 
-### Patch-based updates
+- `maxQuestions` - 每轮最多问题数，`1-10`，默认 `2`
+- `outputFolder` - Markdown 文件的写入位置，默认 `interview`
+- `autoOpenBrowser` - 交互式运行时，在默认浏览器中打开本地主机 UI，默认 `true`（在测试和 CI 中自动抑制）
+- `port` - 访谈服务器端口，`0-65535`，默认 `0`（按会话模式下由操作系统分配）。设置固定端口会启用仪表板模式。注意：大多数系统上的 1-1023 端口需要提升权限。
+- `dashboard` - 在默认端口（`43211`）上启用仪表板模式，默认 `false`。将 `port` 设为大于 `0` 的值也会启用仪表板模式。两者均设置时，以 `port` 为准。
+- `printState` - 默认 `false`。为 `true` 时，访谈模型在 TUI 中打印完整的 `<interview_state>` 区块，且不会剔除该区块。为 `false` 时，使用不打印状态的提交工具路径。
 
-The kickoff turn writes the full specification once. Later turns submit a
-one-line `summary` status and a unified diff; the diff is applied to the
-`Current spec` body on disk. Hunk line numbers are relative to that body, not to
-the YAML frontmatter or Q&A history: old-side counts describe removed/context
-lines, new-side counts describe resulting lines, and a zero-count old hunk
-inserts at its one-based line hint. An empty patch preserves the body. The
-frontmatter `consumedState` hash deduplicates a state observed more than once;
-failed hunks always go to repair rather than being treated as already applied.
+<a id="patch-based-updates"></a>
 
-After kickoff, a state without `patch` is rejected as `Interview spec patch
-required`. If a hunk does not apply, the interview enters the `patch did not
-apply` error state. Service-initiated turns send one automatic repair prompt;
-user-typed turns show the error and defer repair until the next service turn.
-A second failed patch in one service turn does not trigger another repair.
+### 基于补丁的更新
 
-Repeating `/interview` with the same idea resumes an existing non-placeholder
-specification, including after the process restarts, and uses the patch-based
-resume prompt instead of restarting the kickoff. For older documents without an
-idea hash, automatic matching requires the original title; otherwise resume by
-path.
+初始轮次写入一次完整规格。后续轮次提交一行 `summary` 状态和统一差异补丁，
+补丁应用于磁盘上的 `Current spec` 正文。差异块行号以该正文为基准，不以 YAML 前置元数据
+或问答历史为基准：旧侧行数表示删除行和上下文行，新侧行数表示结果行；
+旧侧行数为零的差异块会在其从 1 开始计数的行号提示处插入。空补丁保持正文不变。
+前置元数据中的 `consumedState` 哈希用于去除重复观测到的状态；失败的差异块始终进入修复流程，
+不会被当作已应用。
 
- The `interview_submit_state` tool is the quiet submission path. Its object
-argument is omitted from the generic TUI row, which is followed by one
-`Spec updated` or `Interview update failed` status line. It is allowed for
-primary agents and denied for subagents. The text-block fallback remains visible
-in the TUI. See [Tools](tools.md#interview_submit_state).
+初始轮次之后，缺少 `patch` 的状态会被拒绝，并返回 `Interview spec patch
+required`。差异块无法应用时，访谈会进入 `patch did not
+apply` 错误状态。服务发起的轮次会发送一次自动修复提示；用户手动输入的轮次则显示错误，
+将修复推迟到下一次服务轮次。同一个服务轮次中，第二次补丁失败不会再次触发修复。
 
-## Implementing a completed spec
+对同一构想重复执行 `/interview` 会恢复现有的非占位规格，即使进程已经重启也一样，
+并使用基于补丁的恢复提示词，而非重新启动初始轮次。对于缺少构想哈希的旧文档，
+自动匹配要求使用原始标题；否则请按路径恢复。
 
-Answers remain pending until a new accepted state incorporates them. While they
-are pending, `/implement` refuses the active interview and its explicit path.
-It also refuses while the latest spec update is in an error or pending-repair
-state, even when the last accepted spec has no open questions.
-`/implement` tells the agent to read the selected completed interview markdown
-and implement its `Current spec` without reprinting it. With a live interview it
-refuses while questions remain open; after an accepted round with zero questions,
-it can run without pressing **Complete**. With no argument and no active interview it
-falls back to the newest file whose frontmatter has `status: complete`; a path
-or basename can be supplied explicitly, but an explicit path is accepted only
-when its frontmatter has `status: complete`.
+ `interview_submit_state` 工具是不打印状态的提交路径。通用 TUI 行中会省略其对象参数，
+随后显示一行 `Spec updated` 或 `Interview update failed` 状态。
+该工具允许主智能体使用，禁止子智能体使用。文本区块回退内容在 TUI 中仍然可见。
+参阅[工具](tools.md#interview_submit_state)。
 
-Reopening a completed interview clears its `status: complete` marker before the
-new round begins. Complete marks `status: complete` under the document lock and
-is idempotent, so concurrent confirmations produce one completion notice.
+<a id="implementing-a-completed-spec"></a>
 
-### Mode selection
+## 实现已完成的规格
 
-| `port` | `dashboard` | Mode |
+答案在新的已接受状态将其纳入前，始终处于待处理状态。此时，`/implement` 会拒绝使用
+活跃访谈及其显式路径。最新规格更新处于错误或等待修复状态时，也会拒绝执行，
+即使最后接受的规格已无未解决问题。
+`/implement` 指示智能体读取选中的已完成访谈 Markdown，并实现其中的 `Current spec`，
+而不重新打印内容。有在线访谈时，只要仍有未解决问题就会拒绝执行；
+接受一轮零问题状态后，无需按下**完成**即可运行。不带参数且没有活跃访谈时，
+会回退到前置元数据含 `status: complete` 的最新文件；也可显式提供路径或不含扩展名的文件名，
+但显式路径只有在其前置元数据包含 `status: complete` 时才会被接受。
+
+重新打开已完成的访谈，会在新一轮开始前清除 `status: complete` 标记。
+完成操作在文档锁内写入 `status: complete`，且具有幂等性，因此并发确认只会产生一次完成通知。
+
+<a id="mode-selection"></a>
+
+### 模式选择
+
+| `port` | `dashboard` | 模式 |
 |--------|-------------|------|
-| `0` (default) | `false` (default) | Per-session - each process runs its own server |
-| `0` | `true` | Dashboard on default port 43211 |
-| `> 0` | any | Dashboard on the specified port |
+| `0`（默认） | `false`（默认） | 按会话 - 每个进程运行独立服务器 |
+| `0` | `true` | 仪表板使用默认端口 43211 |
+| `> 0` | 任意值 | 仪表板使用指定端口 |
 
-The v2 bridge receives the resolved values for all six interview options, so
-`maxQuestions`, `outputFolder`, `autoOpenBrowser`, `port`, `dashboard`, and
-`printState` is also honored when OpenCode loads the v2 plugin entry point.
+v2 桥接层会收到全部六个访谈选项解析后的值，因此 OpenCode 加载 v2 插件入口时，
+也会遵循 `maxQuestions`、`outputFolder`、`autoOpenBrowser`、`port`、`dashboard` 和
+`printState`。
 
-## Remote access
+<a id="remote-access"></a>
 
-The interview UI binds to `127.0.0.1`. To access it from a remote machine:
+## 远程访问
+
+访谈 UI 绑定到 `127.0.0.1`。从远程机器访问的方法如下：
+
+<a id="tailscale-serve"></a>
 
 ### Tailscale Serve
 
@@ -320,60 +330,63 @@ The interview UI binds to `127.0.0.1`. To access it from a remote machine:
 tailscale serve --bg --https=443 http://127.0.0.1:<port>
 ```
 
+<a id="cloudflare-tunnel"></a>
+
 ### Cloudflare Tunnel
 
 ```text
 cloudflared tunnel --url http://127.0.0.1:<port>
 ```
 
-### SSH tunnel
+<a id="ssh-tunnel"></a>
+
+### SSH 隧道
 
 ```text
 ssh -L <port>:127.0.0.1:<port> your-server
 ```
 
-## Good use cases
+<a id="good-use-cases"></a>
 
-- feature planning
-- requirement clarification before implementation
-- turning a rough idea into a spec the agent can build from
-- keeping a lightweight product brief in the repo while iterating
+## 适用场景
 
-## Current limitations
+- 功能规划
+- 实现前澄清需求
+- 将粗略构想转化为智能体可据以开发的规格
+- 迭代时在仓库中保留轻量的产品简报
 
-- localhost UI only
-- per-session browser updates use polling; dashboard pages also receive SSE
-  state pushes with polling fallback
-- runtime interview state is in-memory; the markdown file is the durable artifact
-- the flow depends on the assistant returning valid state, either through the
-  `interview_submit_state` tool or the text-block fallback
-- dashboard-owned sessions receive queued actions when idle; other sessions
-  poll the dashboard every 10 seconds
+<a id="current-limitations"></a>
 
-## Related
+## 当前限制
+
+- 仅提供本地主机 UI
+- 按会话模式的浏览器更新采用轮询；仪表板页面还会接收 SSE 状态推送，并以轮询回退
+- 运行时访谈状态保存在内存中；Markdown 文件是持久化产物
+- 流程依赖助手通过 `interview_submit_state` 工具或文本区块回退路径返回有效状态
+- 仪表板所属会话在空闲时接收排队操作；其他会话每 10 秒轮询一次仪表板
+
+<a id="related"></a>
+
+## 相关文档
 
 - [README.md](../README.md)
 - [tools.md](tools.md)
 - [configuration.md](configuration.md)
 
+<a id="opencode-v2"></a>
+
 ## OpenCode v2
 
-On OpenCode v2, `/interview` uses an orchestrator-owned marker command and a
-context bridge. Only the trailing marker message is rewritten, preserving the
-provider cache prefix; streamed text events build the interview transcript in
-memory. The bridge uses the v2 session methods for notifications, continuation,
-and renaming without expanding the global client shim.
+在 OpenCode v2 上，`/interview` 使用由编排器负责的标记命令和上下文桥接层。
+只有末尾的标记消息会被改写，从而保留提供商缓存前缀；流式文本事件在内存中构建访谈记录。
+桥接层使用 v2 会话方法处理通知、继续执行和重命名，不扩展全局客户端兼容层。
 
-Every earlier full-spec kickoff in an active interview's history is collapsed to
-a placeholder (`Previous spec omitted. The current spec is on disk.`); this
-applies to both text blocks and tool-call parts. Later status/patch turns
-are retained. This rewrite is gated to sessions with an active interview and
-causes one deliberate cache miss per interview.
+活跃访谈历史中，先前每次包含完整规格的初始内容都会折叠为占位符
+（`Previous spec omitted. The current spec is on disk.`）；文本区块和工具调用部分均适用。
+后续状态或补丁轮次会保留。这种改写仅限有活跃访谈的会话，每次访谈会有意造成一次缓存未命中。
 
-Selecting **Complete** marks the document `status: complete` under the document
-lock. It is refused while answers await incorporation. The operation is
-idempotent, and a repeated click does not post another completion notice.
+选择**完成**会在文档锁内为文档标记 `status: complete`。答案尚待纳入时，会拒绝该操作。
+该操作具有幂等性，重复点击不会再次发布完成通知。
 
-In dashboard mode, session clients register at `/api/register` and unregister
-at `/api/unregister` during cleanup. Browser submissions return HTTP `202` with
-`{ "status": "queued" }`; the owning session processes them when idle.
+在仪表板模式下，会话客户端在 `/api/register` 注册，清理时在 `/api/unregister` 注销。
+浏览器提交返回 HTTP `202` 和 `{ "status": "queued" }`；所属会话会在空闲时处理。

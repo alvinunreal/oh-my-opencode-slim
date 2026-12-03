@@ -1,51 +1,50 @@
-# Issue tracker: GitHub
+# 议题跟踪器：GitHub
 
-Issues and PRs for this repo live as GitHub issues. Use the `gh` CLI for all operations. The project repo is `alvinunreal/oh-my-opencode-slim`.
+本仓库的议题和 PR 均在 GitHub 的议题系统中跟踪。所有操作都使用 `gh` CLI。项目仓库为 `alvinunreal/oh-my-opencode-slim`。
 
-## Conventions
+## 约定
 
-- **Create an issue**: `gh issue create --repo alvinunreal/oh-my-opencode-slim --title "..." --body "..."`. Use a heredoc for multi-line bodies.
-- **Read an issue**: `gh issue view <number> --comments`, filtering comments by `jq` and also fetching labels.
-- **List issues**: `gh issue list --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
-- **Comment on an issue**: `gh issue comment --repo alvinunreal/oh-my-opencode-slim <number> --body "..."`
-- **Apply / remove labels**: `gh issue edit --repo alvinunreal/oh-my-opencode-slim <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: `gh issue close --repo alvinunreal/oh-my-opencode-slim <number> --comment "..."`
+- **创建议题**：`gh issue create --repo alvinunreal/oh-my-opencode-slim --title "..." --body "..."`。多行正文使用 heredoc。
+- **阅读议题**：`gh issue view <number> --comments`，使用 `jq` 筛选评论，并同时获取标签。
+- **列出议题**：`gh issue list --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`，配合适当的 `--label` 和 `--state` 筛选条件。
+- **评论议题**：`gh issue comment --repo alvinunreal/oh-my-opencode-slim <number> --body "..."`
+- **添加 / 移除标签**：`gh issue edit --repo alvinunreal/oh-my-opencode-slim <number> --add-label "..."` / `--remove-label "..."`
+- **关闭议题**：`gh issue close --repo alvinunreal/oh-my-opencode-slim <number> --comment "..."`
 
-Infer the repo from `git remote -v` — `gh` does this automatically when run inside a clone. **Write operations (create / label / comment / close) must target the upstream tracker:** pass `--repo alvinunreal/oh-my-opencode-slim` (or set `GH_REPO=alvinunreal/oh-my-opencode-slim`). In a fork clone, a bare `gh` command would mutate your fork instead of the project tracker.
+通过 `git remote -v` 推断仓库；在克隆副本中运行时，`gh` 会自动完成此操作。**写入操作（创建 / 打标签 / 评论 / 关闭）必须指向上游跟踪器：** 传入 `--repo alvinunreal/oh-my-opencode-slim`（或设置 `GH_REPO=alvinunreal/oh-my-opencode-slim`）。在 fork 的克隆副本中，不指定仓库的 `gh` 命令会修改你的 fork，而不是项目跟踪器。
 
-## Maintainer PR handling
+## 维护者处理 PR 的规则
 
-Review cleanup, bug-fix, and optimization PRs; fix worthwhile changes directly
-and merge after checks. Thank the author when merged. PRs that add features,
-including mixed feature/fix PRs, receive the `feature` label and remain open
-for Alvin's review. Classify by behavior and diff, not the title alone.
+审查清理、缺陷修复和优化类 PR；对值得采纳的变更直接修正，
+并在检查通过后合并。合并时感谢作者。新增功能的 PR，
+包括同时包含功能和修复的 PR，添加 `feature` 标签并保持打开，
+等待 Alvin 审查。根据行为和差异分类，不要只看标题。
 
-## Pull requests as a triage surface
+## 将拉取请求作为分诊入口
 
-**PRs as a request surface: yes.** This is an open-source repo; external PRs are feature requests with attached code. They enter the triage queue for **category labeling only**, not the full state machine. Collaborators' in-flight PRs are excluded by the `authorAssociation` filter below.
+**PR 可以作为请求入口。** 这是一个开源仓库；外部 PR 是附带代码的功能请求。它们进入分诊队列，**仅用于添加分类标签**，不进入完整的状态机。协作者正在进行的 PR 会由下述 `authorAssociation` 筛选规则排除。
 
-**Scope: category labels only.** External PRs get a `bug` or `enhancement` category label based on the PR description or linked issue. They do **not** enter the triage state transitions and are **never** auto-closed during triage.
+**范围：仅添加分类标签。** 根据 PR 描述或关联议题，为外部 PR 添加 `bug` 或 `enhancement` 分类标签。它们**不**参与分诊状态转换，且在分诊过程中**绝不**自动关闭。
 
-Guardrails (per council review):
-- Apply `bug` or `enhancement` during category triage; feature additions also receive `feature` for owner review. Do not apply state labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`).
-- Never apply `good-to-code` to PRs — they are already code; the label is noise.
-- Never auto-close external PRs during triage. Closure stays in the review flow / maintainer decision.
-- Filter on `authorAssociation`, not PR content: keep CONTRIBUTOR / FIRST_TIME_CONTRIBUTOR / FIRST_TIMER / MANNEQUIN / NONE (all non-collaborator associations); drop OWNER / MEMBER / COLLABORATOR.
-- Keep PR triage out of issue metrics — don't mix PR counts into issue triage reporting.
+约束（依据理事会审查）：
+- 在分类分诊时添加 `bug` 或 `enhancement`；新增功能还需添加 `feature`，供仓库所有者审查。不要添加状态标签（`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。
+- 绝不要为 PR 添加 `good-to-code`，因为它们已经有代码，这个标签只会产生干扰。
+- 绝不要在分诊过程中自动关闭外部 PR。是否关闭仍由审查流程或维护者决定。
+- 根据 `authorAssociation` 筛选，不根据 PR 内容：保留 CONTRIBUTOR / FIRST_TIME_CONTRIBUTOR / FIRST_TIMER / MANNEQUIN / NONE（所有非协作者关系）；排除 OWNER / MEMBER / COLLABORATOR。
+- PR 分诊不计入议题指标，不要将 PR 数量混入议题分诊报告。
 
-When enabled, PRs are labeled using the `gh pr` equivalents:
+启用 PR 分诊时，使用对应的 `gh pr` 命令处理标签：
 
-- **Read a PR**: `gh pr view --repo alvinunreal/oh-my-opencode-slim <number> --comments` and `gh pr diff --repo alvinunreal/oh-my-opencode-slim <number>` for the diff.
-- **List external PRs for triage**: `gh pr list --repo alvinunreal/oh-my-opencode-slim --state open --json number,title,body,labels,author,comments` to enumerate open PRs, then for each run `gh api repos/alvinunreal/oh-my-opencode-slim/pulls/<number> --jq '.author_association'` and keep only `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `MANNEQUIN`, or `NONE` (drop `OWNER`/`MEMBER`/`COLLABORATOR`).
-- **Comment / label / close**: `gh pr comment --repo alvinunreal/oh-my-opencode-slim`, `gh pr edit --repo alvinunreal/oh-my-opencode-slim --add-label`/`--remove-label`, `gh pr close --repo alvinunreal/oh-my-opencode-slim`.
+- **阅读 PR**：`gh pr view --repo alvinunreal/oh-my-opencode-slim <number> --comments`，差异使用 `gh pr diff --repo alvinunreal/oh-my-opencode-slim <number>` 查看。
+- **列出待分诊的外部 PR**：使用 `gh pr list --repo alvinunreal/oh-my-opencode-slim --state open --json number,title,body,labels,author,comments` 枚举打开的 PR，再对每个 PR 运行 `gh api repos/alvinunreal/oh-my-opencode-slim/pulls/<number> --jq '.author_association'`，只保留 `CONTRIBUTOR`、`FIRST_TIME_CONTRIBUTOR`、`FIRST_TIMER`、`MANNEQUIN` 或 `NONE`（排除 `OWNER`/`MEMBER`/`COLLABORATOR`）。
+- **评论 / 打标签 / 关闭**：`gh pr comment --repo alvinunreal/oh-my-opencode-slim`、`gh pr edit --repo alvinunreal/oh-my-opencode-slim --add-label`/`--remove-label`、`gh pr close --repo alvinunreal/oh-my-opencode-slim`。
 
-GitHub shares one number space across issues and PRs, so a bare `#42` may be either — resolve with `gh pr view --repo alvinunreal/oh-my-opencode-slim 42` and fall back to `gh issue view 42`.
+GitHub 的议题和 PR 共用同一编号空间，因此单独的 `#42` 可能指代两者中的任何一种；先用 `gh pr view --repo alvinunreal/oh-my-opencode-slim 42` 确认，失败时再用 `gh issue view 42`。
 
-## When a skill says "publish to the issue tracker"
+## 当技能要求“发布到议题跟踪器”时
 
-Create a GitHub issue.
+创建一个 GitHub 议题。
 
-## When a skill says "fetch the relevant ticket"
+## 当技能要求“获取相关工单”时
 
-Run `gh issue view <number> --comments` (or `gh pr view` for a PR).
-
+运行 `gh issue view <number> --comments`（如果是 PR，则运行 `gh pr view`）。

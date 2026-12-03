@@ -1,65 +1,67 @@
-# Skills
+# 技能
 
-Skills are prompt-based workflows, not running MCP servers. OpenCode lists
-eligible skill metadata and loads the full body when invoked. Slim assigns
-permissions and registers bundled skills in-process; it does not maintain a
-second skill catalog or copy new skills into the user directory.
+技能是基于提示词的工作流，而非运行中的 MCP 服务器。OpenCode 会列出
+符合条件的技能元数据，并在调用时加载完整正文。Slim 负责分配
+权限，并在进程内注册内置技能；它不会维护
+另一套技能目录，也不会将新技能复制到用户目录。
 
-Plugin changes apply after restart/reload. `disabled_skills` omits selected
-bundled registrations and grants. `autoinvoke_skills` controls whether
-registered bundled skills appear in OpenCode's `<available_skills>` system
-prompt list (`false`, a `"*"` / `"!name"` filter list such as
-`["*", "!deepwork"]`, or a `{ "<skill>": boolean }` map) while keeping them
-registered for manual invocation. A same-named user skill directory overrides
-the bundled version. Legacy unedited copies are cleaned up; edited copies are
-retained, or moved outside discovery to
-`<user-config>/.oh-my-opencode-slim-skill-backups/` when disabled.
+插件变更在重启/重新加载后生效。`disabled_skills` 会跳过所选
+内置技能的注册和授权。`autoinvoke_skills` 控制
+已注册的内置技能是否出现在 OpenCode 的 `<available_skills>` 系统
+提示词列表中（可设为 `false`、使用 `"*"` / `"!name"` 的过滤列表，例如
+`["*", "!deepwork"]`，或 `{ "<skill>": boolean }` 映射），同时仍保留其
+注册状态，以便手动调用。同名用户技能目录会覆盖
+内置版本。旧版未编辑的副本会被清理；已编辑的副本会
+保留，或在禁用时移至发现范围以外的
+`<user-config>/.oh-my-opencode-slim-skill-backups/`。
 
-## Available Skills
+## 可用技能
 
-| Skill | Purpose | Default owner |
+| 技能 | 用途 | 默认负责者 |
 |---|---|---|
-| `simplify` | Behavior-preserving readability/complexity reduction | Oracle |
-| `codemap` | Hierarchical repository maps and change tracking | Orchestrator |
-| `clonedeps` | Approved, pinned dependency-source mirrors | Orchestrator |
-| `deepwork` | Heavy multi-pass coding workflow | Orchestrator |
-| `verification-planning` | Design project-specific evidence before implementation | Orchestrator |
-| `step-back` | Reassess snowballing patches and cleaner alternatives | Orchestrator |
-| `deanchor` | Derive requirements without copying incidental examples | Orchestrator |
-| `ai-estimates` | Estimate human-plus-AI work and external bottlenecks | Orchestrator |
-| `reflect` | Evidence-based recurring workflow improvements | Orchestrator |
-| `worktrees` | Safe isolated Git writer lanes | Orchestrator |
-| `oh-my-opencode-slim` | Configure and improve this plugin | Orchestrator |
+| `simplify` | 在保留行为的前提下提高可读性、降低复杂度 | 架构顾问 |
+| `codemap` | 分层仓库地图与变更跟踪 | 编排器 |
+| `clonedeps` | 经批准并固定版本的依赖源码镜像 | 编排器 |
+| `deepwork` | 大型任务的多轮编码工作流 | 编排器 |
+| `verification-planning` | 在实现前为项目设计专用验证证据 | 编排器 |
+| `step-back` | 重新评估不断膨胀的补丁和更清晰的替代方案 | 编排器 |
+| `deanchor` | 提炼需求，不照搬示例中的偶然细节 | 编排器 |
+| `ai-estimates` | 估算人类与 AI 协作的工作量及外部瓶颈 | 编排器 |
+| `reflect` | 依据证据改进反复执行的工作流 | 编排器 |
+| `worktrees` | 用于安全、隔离写入的 Git 工作树通道 | 编排器 |
+| `oh-my-opencode-slim` | 配置并改进本插件 | 编排器 |
 
-The Orchestrator's default wildcard permits all registered skills subject to
-global disables and native permissions. Specialist defaults are the named grants
-above; grant other installed skills explicitly. Full workflow instructions have
-one source: the corresponding [`src/skills/*/SKILL.md`](../src/skills/) files.
+编排器的默认通配符允许使用所有已注册技能，但仍受
+全局禁用项和原生权限约束。专业智能体默认仅获得上表中点名的
+授权；其他已安装技能需显式授权。完整工作流说明仅有
+一个来源：对应的 [`src/skills/*/SKILL.md`](../src/skills/) 文件。
 
-## Skills Assignment
+<a id="skills-assignment"></a>
 
-Configure `agents.<agent>.skills`, including agent entries in a preset:
+## 技能分配
 
-| Syntax | Grant |
+配置 `agents.<agent>.skills`，预设中的智能体条目也支持此配置：
+
+| 语法 | 授权范围 |
 |---|---|
-| `["*"]` | Registered skills, subject to global disables/native permissions |
-| `["*", "!codemap"]` | All except the named skill |
-| `["simplify"]` | Only that skill |
-| `[]` or `["!*"]` | None |
+| `["*"]` | 已注册技能，受全局禁用项/原生权限约束 |
+| `["*", "!codemap"]` | 除指定技能外的所有技能 |
+| `["simplify"]` | 仅该技能 |
+| `[]` 或 `["!*"]` | 无 |
 
-Exclusions win. OpenCode filters each agent's skill guidance and tool access
-using its own permissions, not a second catalog in the Orchestrator prompt.
+排除项优先。OpenCode 使用自身的权限机制过滤各智能体的技能指引和工具访问，
+而非依赖编排器提示词中的另一套目录。
 
-### Adding or removing skills on top of an inherited list
+### 在继承的列表基础上添加或移除技能
 
-Ordinary `skills` arrays replace inherited lists. Use these fields to adjust an
-existing list without copying it:
+普通的 `skills` 数组会替换继承的列表。使用以下字段即可调整
+现有列表，无需复制：
 
-| Field | Meaning |
+| 字段 | 含义 |
 |---|---|
-| `skills_add` | Add names after the resolved list |
-| `skills_remove` | Remove names after additions; removal wins |
-| `skills_include_local` | Add valid current/ancestor project skill names before removals |
+| `skills_add` | 在解析后的列表末尾添加名称 |
+| `skills_remove` | 添加后再移除名称；移除优先 |
+| `skills_include_local` | 在执行移除前，添加当前项目/祖先项目中有效的技能名称 |
 
 ```jsonc
 {
@@ -72,34 +74,34 @@ existing list without copying it:
 }
 ```
 
-Directives fold into one plain `skills` list at resolution. Duplicates retain
-the first occurrence. With `*`, a removal becomes `!name`; the wildcard is not
-expanded. Adding a name cannot lift an inherited exclusion: remove the `!name`
-token with `skills_remove: ["!name"]` to lift it. Without an explicit list,
-adjustments start from the agent's default grants.
+这些指令会在解析时合并为一个普通的 `skills` 列表。重复项仅保留
+首次出现的项。存在 `*` 时，移除项会变为 `!name`，通配符不会
+展开。添加名称无法解除继承的排除项：需使用 `skills_remove: ["!name"]`
+移除 `!name` 标记才能解除排除。未显式指定列表时，
+调整以智能体的默认授权为起点。
 
-### Project-local discovery
+### 项目本地技能发现
 
-`skills_include_local` considers `.opencode/skills/**/SKILL.md` and
-`.agents/skills/**/SKILL.md` in the current directory and ancestors through the
-host discovery limit. It honors `OPENCODE_DISABLE_PROJECT_CONFIG`; siblings,
-global directories, URL sources and other external/compatibility roots are not
-included. Duplicate names are granted once and OpenCode selects the actual
-source.
+`skills_include_local` 会查找当前目录及其祖先目录中的 `.opencode/skills/**/SKILL.md` 和
+`.agents/skills/**/SKILL.md`，向上查找到
+宿主的发现边界为止。它遵循 `OPENCODE_DISABLE_PROJECT_CONFIG`；不包含同级目录、
+全局目录、URL 来源以及其他外部/兼容性根目录。
+同名技能仅授权一次，由 OpenCode 选择实际
+来源。
 
-Identity is read from frontmatter. On V2, keep the name equal to the directory's
-path-derived native ID. Symlinked roots escaping their ancestor and symlinked
-entries are skipped. Newly added files are discovered on reload. Permission and
-registration remain native host responsibilities.
+标识信息从文档头部元数据读取。在 V2 上，名称应与从目录
+路径派生的原生 ID 保持一致。指向祖先目录之外的符号链接根目录，以及符号链接
+条目都会被跳过。新增文件会在重新加载时发现。权限和
+注册仍由原生宿主负责。
 
 ## codemap
 
-Use for an unfamiliar repository or changed module layout. It creates
-hierarchical `codemap.md` descriptions and `.slim/codemap.json` hashes; agents
-read the maps rather than repeatedly scanning unchanged source.
+适用于不熟悉的仓库或模块布局发生变化的情况。它会创建
+分层的 `codemap.md` 说明和 `.slim/codemap.json` 哈希值；智能体
+通过阅读地图了解代码，无需反复扫描未变更的源码。
 
-Ask the Orchestrator to run codemap. Manual commands from the bundled skill
-directory, or with an explicit root:
+请编排器运行 codemap。也可从内置技能
+目录手动运行以下命令，或显式指定根目录：
 
 ```bash
 node scripts/codemap.mjs init --root /repo --include "src/**/*.ts" --exclude "node_modules/**"
@@ -107,106 +109,106 @@ node scripts/codemap.mjs changes --root /repo
 node scripts/codemap.mjs update --root /repo
 ```
 
-The state tracks selected files and folder changes. Folder templates contain
-responsibility, design, flow and integration sections for the writer to fill.
-The existing script can migrate old cartography state; it is not a runtime
-plugin lifecycle. Source: [Codemap skill](../src/skills/codemap/SKILL.md).
+状态会跟踪所选文件和文件夹变更。文件夹模板包含
+职责、设计、流程和集成章节，供编写者填写。
+现有脚本可以迁移旧版 cartography 状态；
+该脚本不参与插件运行时的生命周期流程。来源：[Codemap 技能](../src/skills/codemap/SKILL.md)。
 
 ## clonedeps
 
-Use when pinned dependency source answers a version-specific question better
-than ordinary documentation. Read `.slim/clonedeps.json` first, propose a small
-clone plan for approval, then use direct Git operations. There is no helper
-script or per-request dependency scanner.
+当固定版本的依赖源码比普通文档更适合回答
+特定版本的问题时使用。先读取 `.slim/clonedeps.json`，提出精简的
+克隆计划并获得批准，然后直接使用 Git 操作。此工作流没有辅助
+脚本，也不会在每次请求时扫描依赖。
 
-- Clones live at `.slim/clonedeps/repos/<owner>__<repo>/`, read-only and ignored.
-  One repository path is shared by entries with different `packagePath` values;
-  package/version suffixes do not create extra clone copies.
-- The committable `.slim/clonedeps.json` records dependency name/version,
-  repository URL, pinned ref/commit, path, package path and reason.
-- Root `AGENTS.md` gets a concise **Cloned Dependency Source** section with
-  paths and purposes.
-- Prefer 0–3 recommendations and at most 3–5 core dependencies, HTTPS and pinned
-  tags/commits. Never run install/build/test/lifecycle scripts from a clone.
-- Ignore-file edits touch only owned marker blocks and ignore the repositories,
-  not the manifest. Skip trivial utilities, transitive inventories and ordinary
-  docs lookups.
+- 克隆仓库存放在 `.slim/clonedeps/repos/<owner>__<repo>/`，只读且被忽略。
+  `packagePath` 值不同的条目共用同一个仓库路径；
+  包名/版本后缀不会产生额外的克隆副本。
+- 可提交的 `.slim/clonedeps.json` 记录依赖名称/版本、
+  仓库 URL、固定的引用/提交、路径、包路径和原因。
+- 根目录 `AGENTS.md` 会添加简短的**克隆的依赖源码**章节，列明
+  路径和用途。
+- 优先给出 0–3 项建议，核心依赖最多 3–5 个，使用 HTTPS 并固定
+  标签/提交。不得运行克隆仓库中的安装/构建/测试/生命周期脚本。
+- 忽略文件的编辑仅限本工作流管理的标记区块，并且只忽略仓库，
+  不忽略清单。跳过简单工具、传递依赖清单和常规
+  文档查询。
 
-Source: [Clonedeps skill](../src/skills/clonedeps/SKILL.md).
+来源：[Clonedeps 技能](../src/skills/clonedeps/SKILL.md)。
 
 ## worktrees
 
-Use isolated writer lanes for parallel/risky work or when another branch is
-unfinished. The Orchestrator proposes slug, path, branch/base, purpose and owner,
-checks workspace state, and coordinates validation/integration.
+并行工作、高风险工作或另一分支尚未完成时，使用隔离的写入工作树通道。
+编排器提出短名称、路径、分支/基线、用途和负责者，
+检查工作区状态，并协调验证/集成。
 
-Worktrees live under `.slim/worktrees/<slug>/`; the ignored
-`.slim/worktrees.json` records slug, branch, path, base, purpose, owner, status,
-areas and creation time. Branches default to `omos/<slug>` unless the user
-chooses another pattern. Specialists write and test only within their lane.
+工作树存放在 `.slim/worktrees/<slug>/` 下；被忽略的
+`.slim/worktrees.json` 记录短名称、分支、路径、基线、用途、负责者、状态、
+负责范围和创建时间。除非用户选择其他模式，分支默认使用
+`omos/<slug>`。专业智能体仅在自己的工作树通道内编写和测试。
 
-Mutating Git operations require confirmation. Cleanup refuses dirty worktrees
-or unmerged branches without explicit approval. `reset --hard`, `clean`,
-force-push and branch deletion are never automatic. Ignore updates touch owned
-`.gitignore` markers only; there is no `.ignore` allowlist. Avoid this workflow
-for tiny edits, non-Git projects or constrained disk space.
+会修改状态的 Git 操作需要确认。未经明确批准，清理操作不会处理存在未提交更改的工作树
+或未合并的分支。`reset --hard`、`clean`、
+强制推送和删除分支绝不会自动执行。忽略规则更新仅涉及本工作流管理的
+`.gitignore` 标记区块，不设 `.ignore` 允许列表。微小编辑、
+非 Git 项目或磁盘空间受限时，应避免使用此工作流。
 
-Source: [Worktrees skill](../src/skills/worktrees/SKILL.md). Native OpenCode
-worktree tools can perform host operations; the skill adds writer ownership and
-safe integration policy, not a second child execution system.
+来源：[Worktrees 技能](../src/skills/worktrees/SKILL.md)。原生 OpenCode
+工作树工具可执行宿主操作；该技能增加的是写入者归属管理和
+安全集成策略，而非另一套子会话执行系统。
 
 ## deepwork
 
-For a whole product, subsystem or heavy refactor, work in passes: thin end-to-end
-outline, structure, then detail. Security and data correctness are not deferred.
-Each pass uses disjoint lanes, focused evidence, proportionate final checks and
-risk-triggered Oracle review. Small or routine changes do not need this workflow.
+对于完整产品、子系统或大规模重构，分多轮推进：先建立最小的端到端
+框架，再完善结构，最后补充细节。安全和数据正确性不能推迟处理。
+每轮使用互不重叠的工作通道、有针对性的证据、与规模相称的最终检查，以及
+由风险触发的架构顾问审查。小型或常规变更无需此工作流。
 
-The resident skill is independently optional. `/deepwork <task>` is
-self-contained and injects the bundled body even when `deepwork` is in
-`disabled_skills`; use `disabled_commands` to remove the command too.
+常驻技能可独立选择是否启用。`/deepwork <task>` 是
+自包含命令，即使 `deepwork` 已列入
+`disabled_skills`，它仍会注入内置正文；若也要移除命令，请使用 `disabled_commands`。
 
-Resume state stays small:
+恢复状态保持精简：
 
-- `.slim/deepwork/<session-id>.md`: status/slug router head.
-- `.slim/deepwork/<task-slug>/progress.md`: current pass, next step, decisions,
-  lanes, ranked issues and project references; no activity log.
-- Durable research/verdicts belong in existing tracked project documentation;
-  generated or pinned assets stay at their producing paths.
-- `.slim/deepwork/` is ignored. Obsolete receipt artifacts can be removed after
-  review; do not bulk-migrate transient process notes into new archives.
+- `.slim/deepwork/<session-id>.md`：记录状态/短名称的路由入口。
+- `.slim/deepwork/<task-slug>/progress.md`：记录当前轮次、下一步、决策、
+  工作通道、按优先级排序的问题和项目引用，不记录活动日志。
+- 需要长期保留的研究/裁决应写入现有受版本控制的项目文档；
+  生成或固定的产物保留在其生成路径。
+- `.slim/deepwork/` 被忽略。过时的回执产物可在
+  审查后删除；不要将临时过程笔记批量迁入新的归档。
 
-Source: [Deepwork skill](../src/skills/deepwork/SKILL.md).
+来源：[Deepwork 技能](../src/skills/deepwork/SKILL.md)。
 
 ## reflect
 
-`/reflect [focus]` reviews repeated work and suggests the smallest useful
-workflow change: prompt/config rule, skill, command, agent, project playbook, or
-nothing. `/reflect --sessions --last N` selects recent-session reflection.
-Evidence beats one-off failures or speculative self-improvement. Ask before
-changing user-owned configuration unless the exact edit was requested.
+`/reflect [focus]` 审视反复执行的工作，并建议最小且有用的
+工作流变更：提示词/配置规则、技能、命令、智能体、项目操作手册，或
+不做变更。`/reflect --sessions --last N` 用于选择近期会话反思。
+证据优先于孤立失败或臆测性的自我改进。修改
+用户拥有的配置前应先询问，除非用户已明确要求该项具体修改。
 
-Disabling the `reflect` skill also removes its command. See
-[Session reflection ADR](adr/001-session-reflection-mode.md) for the design
-reasoning and [Reflect skill](../src/skills/reflect/SKILL.md) for the workflow.
+禁用 `reflect` 技能也会移除其命令。设计依据请参阅
+[会话反思 ADR](adr/001-session-reflection-mode.md)，
+工作流请参阅 [Reflect 技能](../src/skills/reflect/SKILL.md)。
 
-## Other workflows
+## 其他工作流
 
-- **simplify:** behavior-preserving clarity work, normally routed to Oracle;
-  not feature implementation or a visual redesign.
-- **verification-planning:** start from the claim and uncertainty, select the
-  narrowest credible/repeatable evidence. Temporary verification scaffolding is
-  removed; new dependencies or permanent debug surfaces need approval.
-- **step-back:** pause snowballing patches, state the concern and cleaner
-  alternative, then let the user decide. Not a ritual for small clear edits.
-- **deanchor:** separate an example's requirements from its incidental wording;
-  preserve exact reproduction when that is what the user asked for.
-- **ai-estimates:** price AI-capable work at human-plus-AI speed while separately
-  accounting for external waits/approvals. Do not use it for non-estimate tasks.
-- **oh-my-opencode-slim:** inspect existing configuration first, change only
-  recurring useful behavior, preserve user settings and explain activation/cost
-  effects. See [Configuration](configuration.md).
+- **simplify：** 在保留行为的前提下提高代码清晰度，通常委派给架构顾问；
+  不用于实现功能或重新设计视觉效果。
+- **verification-planning：** 从待证实的主张和不确定性出发，选择
+  范围最小且可信/可重复的证据。临时验证脚手架用后移除；
+  新增依赖或永久调试入口需获得批准。
+- **step-back：** 暂停不断膨胀的补丁，说明担忧和更清晰的
+  替代方案，再由用户决定。对于明确的小修改，无需例行执行。
+- **deanchor：** 区分示例中的需求和偶然措辞；
+  如果用户要求精确复现，则保持精确复现。
+- **ai-estimates：** 按人类与 AI 协作的速度估算可由 AI 参与的工作，同时单独
+  计算外部等待/审批时间。不用于估算以外的任务。
+- **oh-my-opencode-slim：** 先检查现有配置，仅更改
+  经常使用且确有帮助的行为，保留用户设置，并说明
+  变更对启用状态和成本的影响。请参阅[配置](configuration.md)。
 
-Checks should establish the final state, not duplicate a default checklist in
-every skill. Run repository/release-required commands and add independent review
-only when the risk or uncertainty justifies it.
+检查应确认最终状态，而非在每个技能中
+重复默认检查清单。运行仓库/发布要求的命令，仅在风险
+或不确定性确有需要时增加独立审查。

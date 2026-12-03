@@ -1,42 +1,42 @@
-# ADR-004: The survivor ledger is verified by the mutation gate, never hand-synced
+# ADR-004：幸存变异体台账由变异测试门禁验证，绝不手动同步
 
-**Date:** 2026-11-14
-**Status:** Accepted
-**Deciders:** User + Agent
+**日期：** 2026-11-14
+**状态：** Accepted
+**决策者：** 用户 + 智能体
 
-## Context
+## 背景
 
-The survivor ledger in `docs/mutation-testing.md` records the disposition of
-each mutation survivor (killed by which test, or equivalent with a proof).
-Its line ranges are the one part that must be restated by hand, because a
-markdown table cannot derive them.
+`docs/mutation-testing.md` 中的幸存变异体台账记录
+每个幸存变异体的处置结论（由哪个测试杀灭，或判定为等价并附上等价性证明）。
+其中的行范围是唯一必须手动录入的部分，因为
+Markdown 表格无法自行推导这些范围。
 
-That hand-sync failed three times the same way (#1852 recorded ranges,
-#1902's merge bumped them to lines that hold no mutant, #1906's correction
-died unmerged). Each failure surfaced only in review, days after the merge
-that caused it. The gate that produces the authoritative data — the Stryker
-report, with per-mutant ranges, statuses, and `killedBy` attribution — runs
-as a required CI check on every PR, and its target-check script already
-verifies the config's own targets against that report.
+这种手动同步以同样的方式失败了三次（#1852 记录了范围，
+#1902 合并后，范围偏移到了没有变异体的行，#1906 的修正
+最终未能合并）。每次失败都直到审查时才被发现，距离
+引发问题的合并已过去数日。生成权威数据——Stryker
+报告，其中包含逐变异体的范围、状态和 `killedBy` 归属——的门禁
+已作为每个 PR 的必需 CI 检查运行，而且其目标检查脚本已经
+会根据该报告验证配置自身的目标。
 
-## Decision
+## 决策
 
-`scripts/check-mutation-targets.mjs` verifies every ledger row against the
-run's own report, inside the required mutation gate:
+`scripts/check-mutation-targets.mjs` 在必需的变异测试门禁内，
+根据当次运行自身的报告验证台账中的每一行：
 
-1. each row's range must hold at least one mutant in the current run;
-2. a `Killed` row must be killed by the `contract:` test the row names;
-3. an `Equivalent (not killed)` row must still report `Survived` — a kill or
-   a coverage change invalidates the documented proof and fails the gate.
+1. 每一行的范围在当前运行中必须包含至少一个变异体；
+2. `Killed` 行中的变异体必须由该行指定的 `contract:` 测试杀灭；
+3. `Equivalent (not killed)` 行仍必须报告为 `Survived`；如果被杀灭或
+   覆盖情况发生变化，就会使文档中的等价性证明失效，并导致门禁失败。
 
-Ledger ranges are treated as sweep-time snapshots. When a refactor shifts
-the guarded lines, the follow-up PR re-derives the new ranges from the
-report (which red-flagged the drift) rather than retyping them.
+台账范围视为扫描时的快照。如果重构使
+受保护的代码行发生位移，后续 PR 应根据
+已报告漂移错误的报告重新推导新范围，而不是手工重填。
 
-## Consequences
+## 影响
 
-A merge that shifts the guarded code turns the gate red until the ledger is
-re-derived — the cost of the drift surfaces in CI at merge time, not in
-review days later. In exchange, the ledger can no longer silently claim
-kills the tests no longer perform, and nobody hand-edits ranges as a
-routine step.
+如果合并使受保护的代码发生位移，门禁就会失败，直到
+重新推导台账；漂移的代价在合并时就会通过 CI 显现，而不是
+几天后才在审查中发现。作为回报，台账不能再悄然声称
+某些变异体已被杀灭，而对应测试实际上已无法将其杀灭；手动编辑范围也不再
+成为例行步骤。

@@ -1,106 +1,106 @@
-# ADR-003: Consolidate Eval CLI into a Single Entry Point
+# ADR-003：将评估 CLI 合并为单一入口
 
-**Date:** 2026-08-29
-**Status:** Accepted; implementation details amended 2026-10-21
-**Deciders:** User + Agent
+**日期：** 2026-08-29
+**状态：** Accepted；实现细节于 2026-10-21 修订
+**决策者：** 用户 + 智能体
 
-## Context
+## 背景
 
-The eval CLI had four separate entry points, each with overlapping responsibilities:
+评估 CLI 曾有四个独立入口，职责相互重叠：
 
-- `eval.ts` (single-suite runner)
-- `eval-all.ts` (multi-suite orchestrator with judge/oracle/synthesis)
-- `eval-diff.ts` (result comparison)
-- `precheck.ts` (suite validation)
+- `eval.ts`（单套件运行器）
+- `eval-all.ts`（多套件编排器，含评判、架构顾问和综合）
+- `eval-diff.ts`（结果比较）
+- `precheck.ts`（套件验证）
 
-Plus a library module `run-eval-suite.ts` that was extracted to share the "run a single suite" logic between `eval.ts` and `eval-all.ts`.
+此外还提取了库模块 `run-eval-suite.ts`，让 `eval.ts` 和 `eval-all.ts` 共享“运行单个套件”的逻辑。
 
-Over three architecture-review sessions, the eval subsystem was deepened: per-case execution, polling engine, judge, session manager, git lifecycle, and shared client types were all extracted into dedicated modules. The CLI layer, meanwhile, accumulated more layers than it needed.
+经过三次架构审查会话，评估子系统的模块得到了深化：逐用例执行、轮询引擎、评判、会话管理器、Git 生命周期和共享客户端类型均被提取到专用模块中。与此同时，CLI 层累积了过多层次。
 
-## Decision Drivers
+## 决策动因
 
-- **One adapter → hypothetical seam.** `run-eval-suite.ts` had one caller after `eval.ts` was deleted. A module with one caller is a pass-through, not a seam worth preserving.
-- **Server lifecycle had one caller.** `server-lifecycle.ts` was 55 lines, imported only by `eval.ts`. The deletion test: deleting it moves its logic into `eval.ts` — nothing lost.
-- **Four entry points, same runtime.** `eval.ts`, `eval-diff.ts`, `precheck.ts`, and `collect.ts` all import the same evals core, parse args, and exit. They differ only in which mode they invoke.
-- **Flag-based dispatch is simpler.** A single `--diff`, `--precheck`, or `--collect` flag on `eval.ts` replaces three separate files with zero duplication.
+- **一个适配器 → 假想的扩展接点。** 删除 `eval.ts` 后，`run-eval-suite.ts` 只有一个调用方。只有一个调用方的模块只是在透传调用，并非值得保留的接点。
+- **服务器生命周期只有一个调用方。** `server-lifecycle.ts` 共 55 行，仅由 `eval.ts` 导入。删除检验：删除它只需将逻辑移入 `eval.ts`，不会损失任何能力。
+- **四个入口使用同一个运行时。** `eval.ts`、`eval-diff.ts`、`precheck.ts` 和 `collect.ts` 都导入同一套评估核心、解析参数，然后退出。它们的区别仅在于调用的模式。
+- **基于标志分派更简单。** 在 `eval.ts` 中使用 `--diff`、`--precheck` 或 `--collect` 标志，即可替代三个独立文件，且不产生重复。
 
-## Considered Options
+## 考虑过的方案
 
-### Option 1: One File, Flag-Based Dispatch
+### 方案 1：单个文件，基于标志分派
 
-Merge all four entry points into `eval.ts`. Add `--diff`, `--precheck`, `--collect` flags. The file is larger (541 lines) but contains no duplication — each mode is an early-exit branch.
+将四个入口全部合并到 `eval.ts` 中，添加 `--diff`、`--precheck`、`--collect` 标志。文件会更大（541 行），但没有重复内容，每个模式都是一个提前退出的分支。
 
-- **Pros**: Single entry point, no duplication, no shallow modules, delete 4 files
-- **Cons**: Larger file, branches must be kept independent
+- **优点**：单一入口，无重复，无浅层模块，可删除 4 个文件
+- **缺点**：文件更大，必须保持分支相互独立
 
-### Option 2: Keep Separate Entry Points
+### 方案 2：保留独立入口
 
-Leave `eval.ts` as the runner, `eval-diff.ts` for diffs, `precheck.ts` for validation, `collect.ts` for manual collection. Keep `run-eval-suite.ts` as the shared library.
+保留 `eval.ts` 作为运行器，`eval-diff.ts` 用于差异比较，`precheck.ts` 用于验证，`collect.ts` 用于手动采集。保留 `run-eval-suite.ts` 作为共享库。
 
-- **Pros**: Each file is small, single responsibility
-- **Cons**: 4 files × 2-3 imports each, `run-eval-suite.ts` has one caller, `server-lifecycle.ts` has one caller, each file duplicates import lists and parseArgs
+- **优点**：每个文件都很小，职责单一
+- **缺点**：4 个文件各有 2-3 项导入，`run-eval-suite.ts` 只有一个调用方，`server-lifecycle.ts` 也只有一个调用方，各文件重复导入列表和 parseArgs
 
-### Option 3: Library + Thin CLI Wrappers
+### 方案 3：库 + 薄 CLI 包装层
 
-Keep `run-eval-suite.ts` as a library, make each CLI entry point a 10-line import + call.
+保留 `run-eval-suite.ts` 作为库，将每个 CLI 入口缩减为 10 行的导入与调用。
 
-- **Pros**: Clean separation of CLI from library
-- **Cons**: `run-eval-suite.ts` still has one caller (the CLI), library is a pass-through. The `import.meta.main` guard makes the library a CLI itself.
+- **优点**：CLI 与库清晰分离
+- **缺点**：`run-eval-suite.ts` 仍只有一个调用方（CLI），库只是在透传调用。`import.meta.main` 守卫已经让这个库本身具备 CLI 入口的能力。
 
-## Decision
+## 决策
 
-Consolidate to **one file, flag-based dispatch** (Option 1).
+合并为**单个文件，基于标志分派**（方案 1）。
 
-## Rationale
+## 理由
 
-1. **Deletion test.** `run-eval-suite.ts` passes the deletion test into `eval.ts` — its logic concentrates in the only caller. `server-lifecycle.ts` passes the same test. Both were deleted.
-2. **No test penalty.** The runner logic is tested through `src/evals/`. The CLI layer is a thin shell around library calls — no value in testing it in isolation.
-3. **Flag-based dispatch is proven.** `--suite`, `--smoke`, `--judge`, `--outputs-file` already worked. Adding `--diff`, `--precheck`, `--collect` is the same pattern.
-4. **Future modes are free.** Adding `--watch` or `--ci` or `--json` is one more option in parseArgs and one more early-exit branch.
+1. **删除检验。** `run-eval-suite.ts` 通过了并入 `eval.ts` 的删除检验，其逻辑集中到唯一的调用方中。`server-lifecycle.ts` 也通过了同样的检验。这两个文件均已删除。
+2. **不会牺牲测试。** 运行器逻辑通过 `src/evals/` 测试。CLI 层只是包在库调用外面的薄层，单独测试没有价值。
+3. **基于标志分派已有验证。** `--suite`、`--smoke`、`--judge`、`--outputs-file` 已可正常工作。添加 `--diff`、`--precheck`、`--collect` 沿用同一模式。
+4. **未来添加模式不增加架构成本。** 添加 `--watch`、`--ci` 或 `--json`，只需在 parseArgs 中增加一个选项，再增加一个提前退出的分支。
 
-## Consequences
+## 影响
 
-### Positive
+### 正面影响
 
-- Single `eval.ts` entry point. `bun run eval` works for all modes.
-- 4 files deleted: `eval-diff.ts`, `precheck.ts`, `run-eval-suite.ts`, `server-lifecycle.ts`
-- No duplicate import lists, no duplicate parseArgs blocks
-- Server lifecycle is private to eval.ts, not exported
+- 单一 `eval.ts` 入口。所有模式都可以通过 `bun run eval` 运行。
+- 删除 4 个文件：`eval-diff.ts`、`precheck.ts`、`run-eval-suite.ts`、`server-lifecycle.ts`
+- 不再重复导入列表和 parseArgs 代码块
+- 服务器生命周期逻辑仅在 eval.ts 内部使用，不再导出
 
-### Negative
+### 负面影响
 
-- `eval.ts` is 541 lines. A single file this large can tempt future authors to add unrelated logic.
-- Mitigation: the file is structurally a switchboard — each mode is a standalone early-exit block. No shared mutable state between modes.
+- `eval.ts` 共 541 行。如此大的单文件可能诱使后续作者加入无关逻辑。
+- 缓解方式：文件在结构上是一个分派器，每个模式都是独立的提前退出代码块。模式之间不共享可变状态。
 
-### Risk
+### 风险
 
-- The `--collect` mode inlines interactive stdin reading. If this mode grows significantly, it should be extracted. For now (64 lines), the deletion test still says "leave it."
-- Mitigation: trivial — extract when the interactive collection logic exceeds ~100 lines.
+- `--collect` 模式内联了交互式 stdin 读取逻辑。如果该模式明显扩大，就应将其提取。目前为 64 行，删除检验仍表明“保持现状”。
+- 缓解方式很简单：交互式采集逻辑超过约 100 行时再提取。
 
-## Implementation Notes
+## 实现说明
 
-The current implementation keeps one flag-based CLI entry point, but extracts
-`eval-server.ts` for independently testable URL/ownership behavior. Explicit
-`OPENCODE_URL` targets are connect-only; no unowned listener is terminated.
-Live commands require a compatible v1 endpoint or `OPENCODE_V1_EXECUTABLE`;
-the unqualified system `opencode` is never auto-selected because it may be v2.
-`suite-runner.ts` owns validation, collection/scoring, and worktree restoration;
-`results.ts` owns result lookup. The historical file counts and private
-`startServe`/`stopServe` descriptions below describe the original consolidation,
-not the current module map. See `src/evals/README.md` and `docs/evals.md`.
+当前实现保留了一个基于标志的 CLI 入口，但提取了
+`eval-server.ts`，以便独立测试 URL 和所有权行为。明确指定的
+`OPENCODE_URL` 目标只允许连接；不会终止任何不属于本工具的监听进程。
+在线命令需要兼容的 v1 端点或 `OPENCODE_V1_EXECUTABLE`；
+绝不自动选择未明确指定版本的系统 `opencode`，因为它可能是 v2。
+`suite-runner.ts` 负责验证、采集与评分以及工作树恢复；
+`results.ts` 负责结果查找。下述历史文件数量及私有
+`startServe`/`stopServe` 的描述针对最初的合并，
+并非当前模块结构。参见 `src/evals/README.md` 和 `docs/evals.md`。
 
-- `startServe`/`stopServe` live in `src/cli/eval-server.ts`; they are not exported from `eval.ts`.
-- `--diff` reads result files with `loadLatestResultPath` + `loadAllResults` from the runner.
-- `--precheck` validates all suites against `EvalSuiteSchema` then exits.
-- `--collect` reads stdin interactively and writes an outputs JSON, then exits.
-- `--suite` is required for `--diff` and `--collect`; optional for `--precheck` and the default run mode.
+- `startServe`/`stopServe` 位于 `src/cli/eval-server.ts` 中，不从 `eval.ts` 导出。
+- `--diff` 使用运行器中的 `loadLatestResultPath` + `loadAllResults` 读取结果文件。
+- `--precheck` 根据 `EvalSuiteSchema` 验证所有套件，然后退出。
+- `--collect` 交互式读取 stdin 并写入输出 JSON，然后退出。
+- `--diff` 和 `--collect` 必须指定 `--suite`；`--precheck` 和默认运行模式则可选。
 
-## Related Decisions
+## 相关决策
 
-- ADR-001: Session Reflection Mode — unrelated, same docs/adr directory
-- Eval architecture deepenings (no ADR): polling engine, per-case extraction, judge module, session-manager, eval-client, withTimeout utility
+- ADR-001：会话反思模式，与本决策无关，位于同一 docs/adr 目录
+- 评估架构深化（无 ADR）：轮询引擎、逐用例逻辑提取、评判模块、session-manager、eval-client、withTimeout 工具函数
 
-## References
+## 参考资料
 
-- `src/cli/eval.ts` — the consolidated entry point
-- `src/evals/` — all runner and assertion modules
+- `src/cli/eval.ts`：合并后的入口
+- `src/evals/`：所有运行器与断言模块

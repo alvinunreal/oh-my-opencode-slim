@@ -1,12 +1,12 @@
-# $30 Preset
+# $30 预设
 
-This preset pairs **Codex Plus ($20/month)** with **GitHub Copilot Pro ($10/month)**.
+此预设搭配使用 **Codex Plus（$20/月）** 和 **GitHub Copilot Pro（$10/月）**。
 
-Codex Plus covers the OpenAI models and Copilot covers the design models, so you get a mixed-provider setup for about **$30/month total**.
+Codex Plus 提供 OpenAI 模型，Copilot 提供设计模型，因此**每月总计约 $30** 即可获得一套混合提供商配置。
 
 ---
 
-## The Config
+## 配置
 
 ```jsonc
 {
@@ -22,10 +22,10 @@ Codex Plus covers the OpenAI models and Copilot covers the design models, so you
   }
 ```
 
-## Skill Reference
+## 技能参考
 
-| Skill | Description | Source |
+| 技能 | 说明 | 来源 |
 | --- | --- | --- |
-| `*` | All installed skills (wildcard) | `public` |
+| `*` | 所有已安装技能（通配符） | `public` |
 
-For the complete configuration reference, see [Configuration](../configuration.md).
+完整配置参考请参阅[配置](../configuration.md)。

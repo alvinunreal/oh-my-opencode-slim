@@ -1,122 +1,117 @@
-# Background Orchestration
+<a id="background-orchestration"></a>
 
-Slim is a specialist operating model over **native OpenCode 2.3+ subagents**.
-OpenCode owns child execution, continuation, steering, durable Jobs, completion
-admission and restart recovery. Slim supplies routing/coordination policy and
-optional on-demand controls, not another job ledger.
+# 后台编排
 
-## Lifecycle modes
+Slim 是基于 **OpenCode 2.3+ 原生子智能体**的专业智能体运作模式。
+OpenCode 负责子智能体执行、继续执行、引导、持久化作业、完成结果接收和重启恢复。
+Slim 提供路由与协调策略，以及可选的按需控制工具，不另设作业台账。
 
-`backgroundJobs.mode` selects Slim's tool surface. Both values leave native
-subagents available:
+<a id="lifecycle-modes"></a>
 
-| Mode | Slim controls | Session-preset routing default |
+## 生命周期模式
+
+`backgroundJobs.mode` 决定 Slim 提供哪些工具。无论使用哪种值，原生
+子智能体都可用：
+
+| 模式 | Slim 控制工具 | 会话预设路由的默认状态 |
 |---|---|---|
-| `native` (default) | `task_status`, `task_cancel`, `task_reply`, child `task_report` | Enabled |
-| `off` | None | Disabled |
+| `native`（默认） | `task_status`、`task_cancel`、`task_reply`、子智能体的 `task_report` | 启用 |
+| `off` | 无 | 禁用 |
 
-`sessionPresetRouting` independently selects session-only inference snapshots.
-With routing off, the native executor is unwrapped and uses registered agent
-configuration; the startup `preset` still selects that configuration. Council
-seat assembly and Observer do not depend on task controls or session routing.
-See [Configuration](configuration.md#minimal-setup) for a minimal setup.
+`sessionPresetRouting` 独立决定是否使用仅限当前会话的推理快照。
+关闭路由时，原生执行器不加包装，使用已注册的智能体配置；启动时的 `preset`
+仍用于选择该配置。理事会席位汇集和观察者不依赖任务控制工具或会话路由。
+最小配置见[配置](configuration.md#minimal-setup)。
 
-There is no Slim reusable-session pool, short alias authority, board injection,
-wall-clock watchdog, concurrency queue or periodic idle TODO wake. Removed
-settings do not configure native equivalents. See
-[Upgrading](installation.md#upgrading) before loading this source on an older
-host/configuration.
+Slim 不提供可复用会话池、短别名权威映射、看板注入、挂钟时间看门狗、并发队列，
+也不会定期唤醒空闲会话处理 TODO。已移除的设置不能用于配置原生对应功能。
+在旧版宿主或旧配置上加载此源码前，请参阅
+[升级](installation.md#upgrading)。
 
-## Coordination policy
+<a id="coordination-policy"></a>
 
-The Orchestrator plans, delegates, reconciles and verifies. It can do small,
-clear work directly when it already has the context. Context-heavy documentation
-and summaries stay with the owner holding that context instead of forcing a new
-specialist to rediscover it.
+## 协调策略
 
-For delegated work:
+编排器负责规划、委派、归并和验证。在已掌握上下文时，它可以直接处理小而明确的工作。
+高度依赖上下文的文档和总结由持有该上下文的负责人完成，避免让新的专业智能体重新梳理。
 
-1. Identify dependencies and the final evidence needed. Use only enough planning
-   to avoid wasted work and conflicting edits.
-2. Dispatch independent lanes in parallel. Each writer owns a disjoint scope;
-   review the state a reviewer is actually being asked to assess.
-3. Make each brief self-contained: goal, constraints, paths/lines, allowed edits,
-   validation owner and expected evidence. Preserve a user-directed specialist
-   request verbatim, separate from the caller's interpretation.
-4. Keep each returned session ID and continue only independent work. Submission
-   is not completion; use native completion delivery rather than polling.
-5. Inspect results/artifacts against the request. Missing scope and out-of-scope
-   changes are defects. Continue the same child for repairs rather than create a
-   fresh lane to reload its context.
-6. Reconcile every writer before final checks. Lanes run focused checks; final
-   verification runs once at the settled state, proportionate to risk. Require
-   commands, exit statuses, evidence and explicit skips; revalidate after edits.
+对于委派的工作：
 
-Oracle and Council reviews are for material risk, unresolved uncertainty or
-high-cost judgment, not an automatic extra lane on every task. Role-specific
-routing lives in the agent prompts; [Council](council.md) describes independent
-seat synthesis.
+1. 确定依赖关系和最终所需证据。规划以避免无效工作和编辑冲突为限。
+2. 并行派发独立的工作通道。每个编写者负责互不重叠的范围；审查应针对实际提交给
+   审查者评估的状态。
+3. 每份任务说明都应自包含：目标、约束、路径与行号、允许的修改、验证负责人和
+   预期证据。逐字保留用户面向专业智能体的请求，与调用方的解读分开。
+4. 保留每个返回的会话 ID，并只继续开展独立工作。提交不等于完成；使用原生完成
+   结果投递，不要轮询。
+5. 对照请求检查结果与产物。遗漏任务范围和超出范围的改动都属于缺陷。
+   继续使用同一子会话修正，避免新建工作通道后重新加载上下文。
+6. 最终检查前，归并每个编写者的工作。各工作通道运行针对性检查；状态稳定后，
+   按风险程度执行一次最终验证。要求提供命令、退出状态、证据和明确跳过的检查；
+   编辑后重新验证。
 
-## Native completion and continuation
+架构顾问和理事会审查用于处理重大风险、尚未消除的不确定性或代价高昂的判断，
+不必为每项任务自动增加审查通道。各角色的路由规则位于智能体提示词中；
+[理事会](council.md)介绍了如何综合独立席位的意见。
 
-The native `subagent` tool returns immediately and reports each settled child
-period. Its `sessionID` continues the same child, whether running or settled.
-The host also reports later direct child prompts, not only calls through the
-subagent tool. A busy parent receives a steer at its next step boundary; an idle
-parent can receive a successor turn.
+<a id="native-completion-and-continuation"></a>
 
-A returned ID or accepted report is not proof that work finished or that the
-parent consumed the output. Treat specialist summaries as claims and verify the
-produced artifacts. Slim adds no duplicate completion message.
+## 原生完成与继续执行
 
-[Tools](tools.md#background-task-control) owns the argument and result contracts
-for optional controls. Their ownership is narrower than native APIs:
+原生 `subagent` 工具立即返回，并在子智能体每个执行阶段结束后报告。
+无论子智能体仍在运行还是已结束，都可以用其 `sessionID` 继续同一子会话。
+宿主也会报告后来直接向子会话发送提示词所产生的结果，不限于通过子智能体工具发起的调用。
+忙碌的父会话会在下一步的边界收到引导消息；空闲的父会话则可以收到后续轮次。
 
-- Status is an exact owned-child read after a missing result, not a poll loop;
-  missing or ambiguous evidence stays `unknown`.
-- Cancellation asks native interruption while retaining the session. Acceptance
-  is not confirmed cleanup, rollback or deletion; an idle interrupt is a no-op.
-- Parent replies answer **permissions**, not V2 question forms. Questions use
-  the host UI; child question tools are denied by default unless configured.
-- A child report is a bounded material milestone/blocker admitted to its owning
-  parent's native inbox. It requests a wake unless that parent was interrupted;
-  acceptance does not confirm processing.
+返回 ID 或报告被接收，并不能证明工作已完成，也不能证明父会话已处理输出。
+应将专业智能体的总结视为待核实的陈述，并验证实际产物。Slim 不会额外添加重复的完成消息。
 
-## Task-fit rejections
+可选控制工具的参数和结果约定见[工具](tools.md#background-task-control)。
+它们的职责范围比原生 API 更窄：
 
-A specialist receiving work outside its role returns a brief reason instead of
-attempting partial implementation. The Orchestrator reroutes or clarifies the
-request; it does not resend the same unchanged work to that specialist.
+- 状态查询用于在缺少结果时精确读取所属子会话，而非循环轮询；
+  证据缺失或含糊时保持为 `unknown`。
+- 取消操作请求原生中断并保留会话。请求被接受并不表示已完成清理、回滚或删除；
+  中断空闲会话不会产生操作。
+- 父会话回复用于回答**权限请求**，不用于 V2 问题表单。问题通过宿主 UI 处理；
+  除非另行配置，子智能体的问题工具默认被禁用。
+- 子智能体报告将内容有界的重要里程碑或阻碍发送至所属父会话的原生收件箱。
+  除非父会话已被中断，否则会请求唤醒它；报告被接收并不表示已被处理。
 
-Coordination needs only the facts supporting the request: child ID, specialist,
-objective, write scope, dependencies and result. These belong to the task brief
-and conversation, not a second plugin-side state machine.
+<a id="task-fit-rejections"></a>
 
-## Cancellation, restart and uncertainty
+## 任务不匹配时的拒绝
 
-OpenCode owns cleanup and terminal publication. Cancellation does not undo
-partial edits. If a transport read or interruption request times out, it may
-still land; retain that uncertainty instead of manufacturing a terminal state.
+专业智能体收到超出其角色范围的工作时，应简要说明原因，不尝试部分实现。
+编排器应重新路由或澄清请求，不应将原封不动的同一工作再次发送给该专业智能体。
 
-The native recovery sweep can resume running Jobs and deliver pending outbox
-reports. It is **at-least-once**, not exactly-once for external effects. A saved
-Job is not proof that recovery ran, and an embedding that does not run the sweep
-gets no substitute from Slim. Do not blindly repeat an uncertain continuation.
+协调只需要支撑请求的事实：子会话 ID、专业智能体、目标、写入范围、依赖关系和结果。
+这些信息应放在任务说明和对话中，不应另建插件侧状态机。
 
-Slim does not import old board records into Jobs or write a V2 tombstone/delivery
-ledger. Native reload cancels pending permissions/forms; continued work may need
-to ask again. When a result cannot be established, report the missing evidence.
+<a id="cancellation-restart-and-uncertainty"></a>
 
-## Verification
+## 取消、重启与不确定性
 
-The end-to-end result is accepted only after relevant lanes are settled,
-reconciled and supported by final-state evidence. Tool submission, a status read
-and a host completion event each prove different things; none proves output
-quality by itself.
+OpenCode 负责清理和终态发布。取消不会撤销已完成的部分编辑。
+如果传输读取或中断请求超时，它仍可能生效；应保留这种不确定性，不要凭空判定终态。
 
-`scripts/verify-v2-native-lifecycle.ts` exercises the packed plugin against its
-specified real host with a mock provider, including off-mode Council/Observer.
-That validates routing and request construction, not external model quality or
-all restart race windows. Cache properties and optional-loading checks cover the
-separate invariants described in [Runtime Efficiency](runtime-efficiency.md)
-and [Cache Verification](cache-verification.md).
+原生恢复扫描可以恢复运行中的作业，并投递发件箱中待发送的报告。
+对于外部副作用，它保证**至少一次**，而非恰好一次。作业已保存不能证明恢复已执行；
+如果嵌入式宿主未运行恢复扫描，Slim 不会提供替代机制。
+不要盲目重复结果不确定的继续执行操作。
+
+Slim 不会将旧看板记录导入作业，也不会写入 V2 墓碑记录或投递台账。
+原生重载会取消待处理的权限请求和表单；继续工作时可能需要再次询问。
+无法确定结果时，应报告缺少的证据。
+
+<a id="verification"></a>
+
+## 验证
+
+只有在相关工作通道均已结束、已归并，并有最终状态的证据支撑时，才接受端到端结果。
+工具提交、状态读取和宿主完成事件各自证明不同的事情；任何一项都不能单独证明输出质量。
+
+`scripts/verify-v2-native-lifecycle.ts` 使用模拟提供商，在指定的真实宿主上运行打包后的插件，
+涵盖关闭模式下的理事会和观察者。这验证的是路由和请求构造，不能验证外部模型质量，
+也不能覆盖重启时的所有竞态窗口。缓存属性和可选加载检查分别覆盖
+[运行时效率](runtime-efficiency.md)和[缓存验证](cache-verification.md)中介绍的独立不变量。

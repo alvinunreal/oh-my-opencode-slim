@@ -1,208 +1,208 @@
-# Preset Switching
+# 预设切换
 
-Use `/preset` to choose a session's subagent inference configuration or change
-the default for future sessions.
+使用 `/preset` 选择会话的子智能体推理配置，或更改
+后续会话的默认配置。
 
-## Controls
+## 操作方式
 
-`/preset` opens a **three-level preset manager** in the TUI — pure TUI, like
-the built-in `/models`, so it triggers no LLM turn.
+`/preset` 会在 TUI 中打开一个**三级预设管理器**，与内置的
+`/models` 一样完全通过 TUI 操作，不会触发 LLM 轮次。
 
-| Level | What you do |
+| 层级 | 可执行的操作 |
 |-------|-------------|
-| 1. Preset list | Apply / Edit / Delete an existing preset, or create a preset |
-| 2. Agent arrangement | Choose a Base preset, add / remove / edit local agents, then Save (or Save & Apply) |
-| 3. Edit agent | Pick model → variant (thinking strength) → temperature → options (JSON) |
+| 1. 预设列表 | 应用/编辑/删除现有预设，或创建预设 |
+| 2. 智能体编排 | 选择基础预设，添加/移除/编辑本地智能体，然后保存（或保存并应用） |
+| 3. 编辑智能体 | 选择模型 → 模型变体（思考强度）→ 温度 → 选项（JSON） |
 
-> Typing `/preset` + Enter opens the three-level manager,
-> and the sidebar's preset row opens it on click. Applying a preset from the
-> manager asks you to choose **Current session** or **Global default**.
-> `/preset <name>` is the fast path for the first choice: it binds the preset
-> to the session on screen, so it is equivalent to Manager → Current session
-> without the dialogs. It never writes the global default.
+> 输入 `/preset` 并按 Enter 可打开三级管理器，
+> 点击侧边栏的预设行也可打开。从管理器应用预设时，
+> 会要求选择**当前会话**或**全局默认值**。
+> `/preset <name>` 是第一种选择的快捷方式：它将预设绑定到
+> 当前显示的会话，等同于“管理器 → 当前会话”，
+> 无需经过对话框。它不会写入全局默认值。
 >
-> Non-TUI clients (OpenChamber, SDK consumers, ACP hosts) get a server-side
-> `/preset <name>` command with the same meaning. No argument lists the
-> available presets, the current session binding, and the global and effective
-> defaults. A name binds the invoking session; an unknown name reports the
-> valid options. It is apply-only — create, edit and delete stay in the TUI
-> manager — and the client reports the result without a model turn, so no turn
-> or context is spent and the binding applies to that session's next
-> delegation. Listing `preset` in `disabled_commands` removes both the TUI
-> entry and the server command.
+> 非 TUI 客户端（OpenChamber、SDK 调用方、ACP 宿主）可使用含义相同的服务端
+> `/preset <name>` 命令。不带参数时会列出
+> 可用预设、当前会话绑定，以及全局默认值和实际生效的
+> 默认值。指定名称会绑定发起调用的会话；名称未知时会列出
+> 有效选项。此命令仅支持应用预设，创建、编辑和删除仍需在 TUI
+> 管理器中完成。客户端会直接报告结果，无需模型轮次，因此不消耗轮次
+> 或上下文，绑定会在该会话下一次
+> 委派时生效。在 `disabled_commands` 中列出 `preset` 会同时移除 TUI
+> 入口和服务端命令。
 
-To choose a preset for new work, open a new session and run
-`/preset <name>` in it.
+要为新工作选择预设，请打开新会话并在其中运行
+`/preset <name>`。
 
-> **`backgroundJobs.mode: "off"` disables session bindings by default.** Session
-> bindings remain available in the V2 `native` default; set
-> `sessionPresetRouting: true` to keep them with task controls off. Otherwise
-> `off` leaves native delegation untouched: no session `/preset` command, RPC,
-> or child snapshot. Children use the registered agent configuration, and the
-> `preset` global default still selects those settings at startup.
+> **`backgroundJobs.mode: "off"` 默认禁用会话绑定。** 在 V2 默认的
+> `native` 模式下，会话绑定仍然可用；设置
+> `sessionPresetRouting: true` 可在关闭任务控制时保留绑定。否则，
+> `off` 不会更改原生委派：不提供会话 `/preset` 命令、RPC
+> 或子会话快照。子会话使用已注册的智能体配置，而
+> `preset` 全局默认值仍会在启动时选择这些设置。
 
-## Reading the current team
+## 查看当前团队
 
-On v2, the sidebar's team models and variants come from the displayed
-session's saved preset. Switching sessions shows each session's own team.
-Inherited models retain their saved variant, and each agent appears once
-under its display name. In root sessions, the main-agent model row follows
-the native model picker.
+在 v2 上，侧边栏中的团队模型和模型变体来自当前显示会话
+保存的预设。切换会话时，会显示各会话自己的团队。
+继承的模型会保留已保存的模型变体，每个智能体以其显示名称
+显示一次。在根会话中，主智能体模型行跟随
+原生模型选择器。
 
-The sidebar's single `Preset` row shows the preset the displayed session
-uses. When the session is bound to a different preset than the global
-default, the default follows in muted text: `Preset cheap · default
-balanced`. Unbound sessions, and sessions whose binding is still loading,
-show the default alone.
+侧边栏中唯一的 `Preset` 行显示当前会话
+使用的预设。当会话绑定的预设与全局
+默认值不同时，默认值会以淡色文字显示在后面：`Preset cheap · default
+balanced`。未绑定的会话，以及仍在加载绑定的会话，
+只显示默认值。
 
-The `/preset` list marks the current session's bound preset separately from
-the global default. A preset can carry both markers. The bound name remains
-visible even if its preset definition has since been removed.
+`/preset` 列表分别标记当前会话绑定的预设和
+全局默认预设。同一个预设可以同时带有两个标记。即使对应的预设定义
+已被删除，绑定的名称仍然可见。
 
-When `disabled_commands` includes `preset`, the sidebar row stays visible as
-information only: it cannot open the picker and does not poll the session
-binding, so it shows the configured default rather than a session binding.
-Existing sessions keep the team they were already bound to. The gate follows
-the project the TUI is showing, so switching to a project that enables the
-command restores the picker and the binding read.
+当 `disabled_commands` 包含 `preset` 时，侧边栏行仍然显示，
+但仅供查看：无法打开选择器，也不会轮询会话
+绑定，因此它显示的是配置中的默认值，而非会话绑定。
+现有会话会保留已绑定的团队。该门禁依据
+TUI 当前显示的项目生效，因此切换到启用该命令的项目时，
+会恢复选择器和绑定读取。
 
-## Scope and when changes take effect
+## 作用范围与生效时机
 
-On v2, a root work session captures its subagent inference configuration before
-its first prompt is admitted. New Slim subagents inherit their direct parent's
-snapshot, including model variants, inference options and fallback chains.
-Default-bound roots refresh their snapshot on their next admission;
-named-preset bindings stay pinned until explicitly reapplied.
+在 v2 上，根工作会话会在首个提示词获准处理之前
+捕获其子智能体推理配置。新建的 Slim 子智能体继承直接父会话的
+快照，包括模型变体、推理选项和回退链。
+绑定默认预设的根会话会在下次准入时刷新快照；
+具名预设绑定则保持固定，直到显式重新应用。
 
-Routing applies to Slim's registered agents and their registered display names.
-With `replaceBuiltinSubagents: false`, retained native `general` and `explore`
-keep host inference settings on launch and continuation. Legacy `agents.explore`
-configuration still configures Slim `explorer`; it does not configure the native
-`explore` agent.
+路由适用于 Slim 注册的智能体及其注册的显示名称。
+当设置 `replaceBuiltinSubagents: false` 时，保留的原生 `general` 和 `explore`
+在启动和继续执行时仍使用宿主推理设置。旧版 `agents.explore`
+配置仍然配置 Slim 的 `explorer`，不会配置原生
+`explore` 智能体。
 
-| Action | What is saved | Who uses the change |
+| 操作 | 保存的内容 | 使用变更的会话 |
 |--------|---------------|---------------------|
-| Manager → Current session | The session's inference snapshot in OpenCode's plugin storage | New children and explicit same-agent continuations of bound children |
-| `/preset <name>` (TUI fast path or server-side) | The same session snapshot, for the session the command runs in | New children and explicit same-agent continuations of bound children |
-| Manager → Global default | The selected preset in the user configuration | Unbound sessions and default-bound roots on their next admission, subject to project and environment overrides |
-| Edit the user configuration's `preset` | The global default | Future bindings and default-bound roots on their next admission |
-| Edit a project configuration's `preset` | That project's default | Future bindings in that project and default-bound roots on their next admission |
-| Edit a preset definition or its `extends` base; manager → Save | The shared preset definition | Future bindings and default-bound roots on their next admission, or a named-preset session that explicitly reapplies it |
+| 管理器 → 当前会话 | 保存在 OpenCode 插件存储中的会话推理快照 | 新建子会话，以及已绑定的子会话（显式使用同一智能体继续执行时） |
+| `/preset <name>`（TUI 快捷方式或服务端命令） | 命令所在会话的同一份会话快照 | 新建子会话，以及已绑定的子会话（显式使用同一智能体继续执行时） |
+| 管理器 → 全局默认值 | 用户配置中选定的预设 | 未绑定会话，以及绑定默认预设的根会话（下次准入时）；受项目和环境覆盖项约束 |
+| 编辑用户配置的 `preset` | 全局默认值 | 后续绑定，以及绑定默认预设的根会话（下次准入时） |
+| 编辑项目配置的 `preset` | 该项目的默认值 | 该项目中的后续绑定，以及绑定默认预设的根会话（下次准入时） |
+| 编辑预设定义或其 `extends` 基础预设；管理器 → 保存 | 共享的预设定义 | 后续绑定、绑定默认预设的根会话（下次准入时），或显式重新应用该预设的具名预设会话 |
 
-**Manual configuration edits refresh default-bound roots on their next
-admission; invalid configuration preserves their previous snapshots.**
-Named-preset bindings do not change, including edits to the same preset name.
-To use its updated definition in an existing work session, open `/preset`,
-select that preset, and apply it to **Current session** — or run
-`/preset <name>` in that session. Reloading OpenCode does not reset a saved
-binding.
+**手动编辑配置后，绑定默认预设的根会话会在下次
+准入时刷新；配置无效时则保留原有快照。**
+具名预设绑定不会改变，即使编辑的是同名预设。
+要在现有工作会话中使用更新后的定义，请打开 `/preset`，
+选择该预设并应用到**当前会话**，或在该会话中运行
+`/preset <name>`。重新加载 OpenCode 不会重置已保存的
+绑定。
 
-**Save & Apply** asks for the application scope before saving the definition
-and applying it. A session-only application does not change the selected
-configuration default. A project override still takes precedence over the
-global default; the existing writer reports conflicting overrides rather than
-pretending a global selection changed that project's effective default.
+**保存并应用**会先询问应用范围，再保存定义
+并应用。仅应用到会话不会更改配置中选定的
+默认值。项目覆盖项仍然优先于
+全局默认值；现有写入器会报告冲突的覆盖项，而不会
+将全局选择误报为该项目实际生效的默认值已改变。
 
-### Two concurrent work sessions
+### 两个并行工作会话
 
-1. Session A starts with `cheap` and explicitly applies it to **Current
-   session**.
-2. You change the global default to `powerful`, then start default-bound
-   session B.
-3. A and its new subagents still use `cheap`; B uses `powerful`.
-4. Changing the global default back to `cheap` refreshes B on its next
-   admission; A stays bound to `cheap`.
-5. Applying `powerful` to A's **Current session** changes A's future
-   delegations. An existing child keeps its current settings until A explicitly
-   continues that bound child with the same agent.
+1. 会话 A 以 `cheap` 启动，并将其显式应用到
+   **当前会话**。
+2. 将全局默认值改为 `powerful`，然后启动绑定默认预设的
+   会话 B。
+3. A 及其新建子智能体仍使用 `cheap`；B 使用 `powerful`。
+4. 将全局默认值改回 `cheap` 后，B 会在下次
+   准入时刷新；A 仍然绑定 `cheap`。
+5. 将 `powerful` 应用到 A 的**当前会话**，会更改 A 后续的
+   委派。现有子会话保留当前设置，直到 A 显式使用
+   同一智能体继续执行该已绑定子会话。
 
-### Continuing an existing child
+### 继续执行现有子会话
 
-The next same-agent continuation adopts the direct parent's changed team:
-model, variant, temperature, provider options and fallback chains. The child
-keeps its session ID and history. Apply alone sends no prompt and does not
-broadcast changes to children. Prompts, tools, permissions, skills and MCPs
-keep their existing configuration.
+下次由同一智能体继续执行时，将采用直接父会话变更后的团队配置：
+模型、模型变体、温度、提供商选项和回退链。子会话
+保留其会话 ID 和历史记录。单独应用预设不会发送提示词，也不会
+向子会话广播变更。提示词、工具、权限、技能和 MCP
+保留现有配置。
 
-An explicit model or variant supplied to the continuation takes precedence
-over the preset default; an explicit model selection disables that child's
-preset fallback chain. After a team is successfully adopted, further
-continuations of that team keep the child's current manual or fallback model
-selection.
+继续执行时显式提供的模型或模型变体优先于
+预设默认值；显式选择模型会禁用该子会话的
+预设回退链。成功采用团队配置后，后续
+使用该团队继续执行时，会保留子会话当前手动选择或回退选择的
+模型。
 
-New subagents launched by the child during that continuation also use the
-adopted team. A preset separately applied inside that child takes precedence
-for its future delegations; the parent's continuation changes only the child's
-execution settings.
+子会话在本次继续执行期间启动的新子智能体也使用
+所采用的团队配置。在该子会话内单独应用的预设，优先决定
+其后续委派配置；父会话发起的继续执行仅更改该子会话的
+执行设置。
 
-Continuation is **best-effort**. OpenCode authorizes and selects the model,
-then Slim installs options and fallback at the awaited native progress step,
-before the prompt. The team snapshot is saved after native execute succeeds;
-a background `running` return counts as successful submission, not completed
-work. A failure reports an error without rolling back native model or history
-changes. After interruption or restart, repeat the operation if needed; the
-plugin does not retain a pending target, and repeating a failed call may send
-the prompt again.
+继续执行采用**尽力而为**的方式。OpenCode 先授权并选择模型，
+随后 Slim 在原生进度步骤中设置选项和回退，
+并等待该步骤完成后再发送提示词。团队快照在原生执行成功后保存；
+后台返回 `running` 仅表示提交成功，并不代表工作
+完成。失败时会报告错误，但不会回滚原生模型或历史记录的
+变更。中断或重启后，可按需重试操作；
+插件不会保留待应用的目标，
+重试先前失败的调用可能再次发送提示词。
 
-### Persistence and failures
+### 持久化与故障
 
-Snapshots contain resolved inference settings, not a live reference to a
-preset name. They survive plugin and host restarts through OpenCode's
-`ctx.storage`; no separate snapshot directory or database is created. The
-plugin binds a new native child from a bound parent before its first prompt.
-A failed binding prevents that invocation from submitting the prompt.
+快照包含解析后的推理设置，而非对
+预设名称的实时引用。快照通过 OpenCode 的
+`ctx.storage` 在插件和宿主重启后保留，不会创建独立的快照目录或数据库。
+插件会在新建原生子会话的首个提示词之前，根据已绑定的父会话为其建立绑定。
+绑定失败会阻止该次调用提交提示词。
 
-Sessions created before this feature have no historical snapshot to recover.
-A root's first binding uses the then-current effective default. A child with
-no saved binding, including an older child or one created by a host command,
-keeps the previous behavior rather than being assigned its parent's current
-preset. These unbound children and their delegations are outside session-preset
-isolation; the manager reports no binding. Current-session application requires
-a root or an already-bound child.
+此功能推出前创建的会话没有可恢复的历史快照。
+根会话首次绑定时使用当时实际生效的默认值。没有
+已保存绑定的子会话，包括旧子会话或由宿主命令创建的子会话，
+会保留原有行为，不会被分配父会话当前的
+预设。这些未绑定的子会话及其委派不受会话预设
+隔离保护；管理器会报告无绑定。应用到当前会话要求目标是
+根会话或已绑定的子会话。
 
-If the host stops after creating a child but before its binding is saved, the
-plugin cannot reconstruct that child's original team after restart. It treats
-that child as unbound; it does not claim to recover its prior configuration.
-Unreadable or corrupt stored records are errors, not unbound-session fallbacks.
+如果宿主在创建子会话后、保存其绑定之前停止，
+插件无法在重启后重建该子会话的原始团队。此时会将
+该子会话视为未绑定，不会声称已恢复其先前配置。
+存储记录不可读或已损坏时会报错，而不会回退为未绑定会话。
 
-Session isolation uses the host's plugin storage and session identity APIs
-(`ctx.storage`, `ctx.session.get`). Both are required members of the v2 plugin
-contract, so every v2 host can apply a session-only preset; the runtime probe
-remains as a guard, and a host that genuinely omitted them fails the apply with
-explicit errors instead of silently writing the default.
+会话隔离使用宿主的插件存储和会话身份 API
+（`ctx.storage`、`ctx.session.get`）。两者都是 v2 插件
+契约的必需成员，因此每个 v2 宿主都能应用仅限会话的预设；运行时探测
+仍保留为保护措施，如果宿主确实缺少这些 API，应用会失败并
+明确报错，而非静默写入默认值。
 
-User and project configuration files are still watched, including `.json`
-and `.jsonc` candidates created after startup. A successful configuration
-write requests refresh; it does not acknowledge the separate server-side
-watcher's completion. Invalid configuration preserves the last-known-good
-defaults. Fix the configuration before retrying the refresh or applying it
-to a session.
+用户和项目配置文件仍受监视，包括启动后创建的 `.json`
+和 `.jsonc` 候选文件。配置成功写入后
+会请求刷新，但这不表示独立的服务端
+监视器已完成处理。配置无效时保留上一次有效的
+默认值。请先修复配置，再重试刷新或将其应用到
+会话。
 
-## Editing inherited presets
+## 编辑继承的预设
 
-At Level 2, select **Base preset** to choose one parent preset or **(none)**.
-The manager prevents self-references and inheritance cycles. Inherited agents
-are shown for context but are read-only. To change one, use **+ Add agent** to
-create a local override, then edit it at Level 3.
+在第二级中，选择**基础预设**，可选取一个父预设或 **（无）**。
+管理器会阻止自引用和继承循环。继承的智能体
+会显示以供参考，但为只读。要修改继承的智能体，请使用 **+ 添加智能体**
+创建本地覆盖项，然后在第三级中编辑。
 
-Saving an inherited preset preserves its `extends` value and writes only its
-local agent overrides; it does not flatten or copy inherited agents into the
-child. Editing the base preset updates derived definitions for future v2
-session bindings and refreshes default-bound roots on their next admission;
-named-preset bindings retain their saved snapshots until explicitly reapplied.
-A base preset with dependents cannot be deleted until those presets choose
-another base or clear inheritance.
+保存继承的预设时，会保留其 `extends` 值，并且仅写入
+本地智能体覆盖项，不会将继承的智能体展开或复制到
+子预设中。编辑基础预设会更新派生定义，供后续 v2
+会话绑定使用，并在绑定默认预设的根会话下次准入时刷新；
+具名预设绑定会保留已保存的快照，直到显式重新应用。
+存在依赖预设的基础预设无法删除，除非这些预设先选择
+其他基础预设或清除继承。
 
-### Level 3 — model and variant selection
+### 第三级——模型与模型变体选择
 
-The model picker lists every model from all connected providers (fetched from
-the server's provider registry). If the chosen model exposes variants (e.g.
-`thinking`, `high`, `low`), a variant picker follows — this is the "thinking
-strength" selector. Temperature is a numeric prompt (0–2 or blank). Options is
-a raw JSON prompt for provider-specific settings (e.g.
-`{"thinking":{"type":"enabled","budgetTokens":10000}}`).
+模型选择器列出所有已连接提供商的全部模型（从
+服务端的提供商注册表获取）。如果所选模型提供模型变体（例如
+`thinking`、`high`、`low`），随后会出现模型变体选择器，
+即“思考强度”选择器。温度使用数字输入框（0–2 或留空）。选项使用
+原始 JSON 输入框，填写提供商专用设置（例如
+`{"thinking":{"type":"enabled","budgetTokens":10000}}`）。
 
-## Example Configuration
+## 配置示例
 
 ```jsonc
 {
@@ -225,35 +225,35 @@ a raw JSON prompt for provider-specific settings (e.g.
 }
 ```
 
-## Supported Fields
+## 支持的字段
 
-V2 session selection applies **only subagent inference settings**. It does
-not change the main session's model selection or hot-reload its agent
-registry. The default configuration and the current session's binding are
-different states; a default label is not evidence that a running child has
-changed models.
+V2 会话选择**仅应用子智能体推理设置**。它
+不会更改主会话选择的模型，也不会热重载其智能体
+注册表。默认配置和当前会话绑定是
+不同的状态；默认值标签不能证明正在运行的子会话已经
+更换模型。
 
-| Field | Description |
+| 字段 | 说明 |
 |-------|-------------|
-| `model` | Model ID in `provider/model` format, or an ordered fallback chain. The selected model and its fallback chain come from the same inherited snapshot |
-| `temperature` | Inference temperature (0-2) |
-| `variant` | Model variant (e.g. `"thinking"`) |
-| `options` | Provider-specific options (e.g. thinking budget) |
+| `model` | `provider/model` 格式的模型 ID，或有序回退链。所选模型及其回退链来自同一份继承的快照 |
+| `temperature` | 推理温度（0-2） |
+| `variant` | 模型变体（例如 `"thinking"`） |
+| `options` | 提供商专用选项（例如思考预算） |
 
-The `extends` field is resolved when the preset is applied. Presets support
-one parent only; multi-parent inheritance is not supported.
+`extends` 字段会在应用预设时解析。预设仅支持
+一个父预设，不支持多父预设继承。
 
-Session selection does not apply `prompt`, `tools`, `permission`, `skills`,
-`mcps`, `description`, `displayName`, or marketplace activation. Those remain
-subject to the normal host configuration and agent-registry lifecycle.
-Choose the main session's model with OpenCode's native model controls.
+会话选择不会应用 `prompt`、`tools`、`permission`、`skills`、
+`mcps`、`description`、`displayName` 或市场激活状态。这些设置仍然
+遵循正常的宿主配置和智能体注册表生命周期。
+请使用 OpenCode 原生模型控件选择主会话模型。
 
-## Startup Preset vs Runtime Switching
+## 启动预设与运行时切换
 
-The configuration selects the default for new work. A session binding selects
-that work's subagent inference settings. Both persist across restarts, but
-changing one does not overwrite the other. Use **Global default** to change
-future work and **Current session** to change future delegations in work that
-is already bound.
+配置决定新工作的默认值。会话绑定决定
+该工作的子智能体推理设置。两者都会在重启后保留，但
+更改其中一项不会覆盖另一项。使用**全局默认值**更改
+后续工作的设置，使用**当前会话**更改已绑定工作中
+后续委派的设置。
 
-> See [Configuration](../configuration.md) for the full preset option reference.
+> 完整的预设选项参考请参阅[配置](../configuration.md)。

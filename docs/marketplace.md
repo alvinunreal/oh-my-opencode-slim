@@ -1,15 +1,15 @@
-# Marketplace packages
+# 市场包
 
-Marketplace packages add third-party specialist agents. Package data is stored
-locally and selected in the active preset; installing a package does not add it
-to the running agent registry. Registry membership and permissions are frozen
-for each plugin generation.
-On v2, a native config agent with the same ID modifies a package agent instead of being rejected.
+市场包用于添加第三方专业智能体。包数据存储在
+本地，并在当前启用的预设中选择；安装包不会将其添加到
+正在运行的智能体注册表中。每个插件实例的注册表成员和权限
+在其生命周期内保持固定。
+在 v2 上，原生配置中与包智能体具有相同 ID 的智能体会修改该包智能体，而不会被拒绝。
 
 ## CLI
 
-Run commands from the project directory. Bundle paths are resolved relative to
-the current working directory.
+请在项目目录中运行命令。包文件路径相对于
+当前工作目录解析。
 
 ```sh
 oh-my-opencode-slim marketplace install author/package
@@ -26,88 +26,88 @@ oh-my-opencode-slim marketplace status
 oh-my-opencode-slim marketplace request-reload
 ```
 
-Commands reject unknown options, missing targets, and extra arguments. `install`
-and `update` use the configured marketplace registry; `import` and
-`update-file` read local JSON bundles. `enable`/`disable` persist activation
-directives into the active preset. Activation defaults to project scope: it
-creates a project config override when needed and never falls back to editing
-the shared user config. Pass `--user` to explicitly update the user config and
-its active preset. The user config is shared by projects. `disable` only changes
-activation and never deletes the shared package. `uninstall <id> --global` is
-the only package deletion command; the exact `--global` flag is required. It
-removes references from the current project and known user configuration, then
-removes the package from the shared store. Other project trees are not scanned,
-so they may retain dangling references. The command reports this limitation.
-Validation, service, and config failures return a nonzero exit status. A failed
-verification also returns nonzero.
+命令会拒绝未知选项、缺失的目标和多余参数。`install`
+和 `update` 使用已配置的市场注册表；`import` 和
+`update-file` 读取本地 JSON 包文件。`enable`/`disable` 将启用或禁用
+指令持久化到当前启用的预设中。启用状态默认作用于项目范围：
+必要时会创建项目配置覆盖项，绝不会回退到编辑
+共享用户配置。传入 `--user` 可明确更新用户配置及其
+当前启用的预设。用户配置由多个项目共享。`disable` 只改变
+启用状态，绝不会删除共享包。`uninstall <id> --global` 是
+唯一的包删除命令；必须原样提供 `--global` 标志。该命令会
+先移除当前项目及已知用户配置中的引用，再
+从共享存储中移除该包。它不会扫描其他项目目录树，
+因此这些项目可能保留悬空引用。命令会报告这一限制。
+校验、服务和配置失败时会返回非零退出状态。验证
+失败也会返回非零退出状态。
 
-When a package exists but requires a newer plugin version, install/update report
-the package ID, required plugin version range, and current plugin version rather
-than presenting it as missing. The client still falls back from the V3 registry
-to V2 when V3 has no compatible release; if V2 also has no installable package,
-the V3 incompatibility diagnostic is preserved, including when V2 has entries
-but none are compatible. Incompatible installs and updates do not modify the
-local package store.
+当包存在但要求更新的插件版本时，安装或更新会报告
+包 ID、要求的插件版本范围和当前插件版本，
+不会将其报告为包不存在。当 V3 没有兼容版本时，客户端仍会从 V3 注册表
+回退到 V2；如果 V2 也没有可安装的包，
+则保留 V3 的不兼容诊断，包括 V2 有条目
+但均不兼容的情况。不兼容的安装和更新不会修改
+本地包存储。
 
-`status` compares installed desired packages with the live registry only when
-called inside a running plugin generation. Standalone CLI status reports
-`liveAvailable: false`, `livePackages: null`, and `reloadRequired: null`, since
-it cannot inspect the host's in-memory agent registry.
+`status` 只有在运行中的插件实例内调用时，才会将已安装且期望启用的包
+与实时注册表进行比较。独立 CLI 的状态会报告
+`liveAvailable: false`、`livePackages: null` 和 `reloadRequired: null`，因为
+它无法检查宿主内存中的智能体注册表。
 
-Status and reload checks share their inspection inputs. Package verification
-still runs on every inspection; a desired registry projection is rebuilt from
-the current config, host and package digest facts when status is requested.
-Failed or incomplete inspections never become a cached success.
+状态检查和重新加载检查共享检查输入。每次检查仍会
+执行包验证；请求状态时，会根据
+当前配置、宿主信息和包摘要信息重新构建期望的注册表投影。
+失败或未完成的检查绝不会被缓存为成功结果。
 
-## Delegate check execution to Validator
+## 将检查执行委派给 Validator
 
-`alvin/validator` is an optional test-execution specialist. Install and enable it
-from your project directory, then restart OpenCode:
+`alvin/validator` 是一个可选的测试执行专业智能体。在项目目录中安装并启用它，
+然后重启 OpenCode：
 
 ```sh
 bunx oh-my-opencode-slim@latest marketplace install alvin/validator@1.0.0
 bunx oh-my-opencode-slim@latest marketplace enable alvin/validator
 ```
 
-Validator runs established test, lint, typecheck, and build commands, keeps full
-logs on disk, and returns exact commands, exit statuses, bounded failure evidence,
-and log paths. It reports blocked setup and results made stale by concurrent
-edits. It does not repair code, write tests, or assess coverage sufficiency.
-Proctor covers test-sufficiency review; designer and oracle retain visual and
-technical review responsibilities.
+Validator 运行既定的测试、代码检查、类型检查和构建命令，将完整
+日志保存在磁盘上，并返回准确的命令、退出状态、篇幅受限的失败证据
+和日志路径。它会报告受阻的环境准备步骤，以及因并发
+编辑而失效的结果。它不修复代码、编写测试或评估覆盖是否充分。
+Proctor 负责审查测试是否充分；设计师和架构顾问仍分别负责视觉
+审查和技术审查。
 
-Assign focused checks to implementation lanes. After reconciling writers, the
-orchestrator can delegate final checks to Validator, inspect failure evidence,
-and route repairs to the appropriate writer. Short checks can run directly when
-delegation adds no value. Later edits require revalidating affected results.
+将有明确范围的检查分配给实施工作通道。在整合各编辑者的改动后，
+编排器可以将最终检查委派给 Validator，检查失败证据，
+再将修复任务交给相应的编辑者。如果委派没有额外价值，
+可直接运行简短检查。后续编辑需要重新验证受影响的结果。
 
-The package inherits the session model by default. To use a cheaper hosted or
-local model, set `agents.validator.model` to a model configured in your OpenCode
-installation. Savings depend on log volume, model pricing, and delegation overhead;
-no extra provider is required by the package.
+该包默认继承会话模型。要使用成本更低的托管模型或
+本地模型，请将 `agents.validator.model` 设置为你的 OpenCode
+安装中已配置的模型。节省的成本取决于日志量、模型定价和委派开销；
+该包不要求额外的提供商。
 
-## Orchestrator tools
+## 编排器工具
 
-The orchestrator can use `marketplace_inspect` (`list`, `show`, `verify`,
-`status`, `request_reload`) and `marketplace_manage` (`install`, `import`,
-`update`, `update_file`, `uninstall`, `enable`, `disable`). `uninstall` requires
-`acknowledge_other_projects: true` and means global shared-store deletion; its
-result warns that other projects are not inspected. Both tools are restricted by
-agent permissions and an execution-time orchestrator identity guard that
-accounts for a configured orchestrator display alias.
-`enable` and `disable` accept optional `scope: project|user`, defaulting to
-`project`; other actions reject `scope`.
+编排器可以使用 `marketplace_inspect`（`list`、`show`、`verify`、
+`status`、`request_reload`）和 `marketplace_manage`（`install`、`import`、
+`update`、`update_file`、`uninstall`、`enable`、`disable`）。`uninstall` 要求
+`acknowledge_other_projects: true`，表示从全局共享存储中删除包；其
+结果会警告其他项目未经检查。两个工具都受智能体权限以及
+执行时的编排器身份检查约束，身份检查会
+考虑已配置的编排器显示别名。
+`enable` 和 `disable` 接受可选的 `scope: project|user`，默认为
+`project`；其他操作会拒绝 `scope`。
 
-Management tools mutate desired disk state only. `request_reload` only reports
-whether restarting/reloading OpenCode is required; it never reloads the host or
-claims that newly configured agents are already available. Restart OpenCode to
-create a new plugin generation and agent registry.
+管理工具只修改磁盘上的期望状态。`request_reload` 只报告
+是否需要重启或重新加载 OpenCode；它绝不会重新加载宿主，
+也不会声称新配置的智能体已经可用。重启 OpenCode 可
+创建新的插件实例和智能体注册表。
 
-## Preset selection
+## 预设选择
 
-Marketplace activation lives under a preset's `marketplace` block. A root-level
-`marketplace` block is the subsystem switch only (`{"enabled": false}`); an
-activation list placed at the root is inert. For example:
+市场包的启用状态位于预设的 `marketplace` 区块中。根级
+`marketplace` 区块仅用作子系统开关（`{"enabled": false}`）；放在根级的
+启用列表不会生效。例如：
 
 ```jsonc
 {
@@ -122,18 +122,20 @@ activation list placed at the root is inert. For example:
 }
 ```
 
-Use the CLI `enable`/`disable` commands to update this state safely, including
-layered presets. Their default project scope creates a project override; pass
-`--user` only to change shared user activation. See
-[Marketplace package contract](marketplace-contract.md) for bundle and registry
-schemas and [Configuration](configuration.md) for config locations.
+使用 CLI 的 `enable`/`disable` 命令可以安全更新此状态，
+包括分层预设中的状态。默认的项目范围会创建项目覆盖项；仅在需要修改
+共享用户配置中的启用状态时传入 `--user`。包文件和注册表模式请参阅
+[市场包契约](marketplace-contract.md)，
+配置文件位置请参阅[配置](configuration.md)。
 
-## Customize an installed agent
+<a id="customize-an-installed-agent"></a>
 
-Marketplace packages provide the starting configuration. Once a package is
-selected in a preset, customize its agent using the same `agents.<name>`
-configuration as a built-in or custom OMOS agent. Use the manifest's runtime
-`agentName` (for example, `chronicler`), not the package ID.
+## 自定义已安装的智能体
+
+市场包提供初始配置。在预设中选中包后，
+可以使用与内置或自定义 OMOS 智能体相同的 `agents.<name>`
+配置来自定义其智能体。请使用清单中的运行时
+`agentName`（例如 `chronicler`），不要使用包 ID。
 
 ```jsonc
 {
@@ -146,63 +148,63 @@ configuration as a built-in or custom OMOS agent. Use the manifest's runtime
 }
 ```
 
-Without an override, marketplace skills and MCPs retain the package's defaults.
-An explicit `skills` or `mcps` list replaces that dimension's defaults;
-`[]` denies all. `skills_add`, `skills_remove`, and
-`skills_include_local` adjust the package's skill defaults without copying
-them into user configuration. Skill grants use native OpenCode skill IDs;
-`["*", "!name"]` grants all skills except `name`. MCP selections similarly
-accept `*` and `!name`, but only enabled, available MCP servers are selected.
-Unknown skills cannot be loaded until the host registers them. A missing
-optional user-selected capability does not make package activation fail.
-Manifest-declared dependencies still undergo the existing activation checks.
+没有覆盖项时，市场包的技能和 MCP 保留包内默认值。
+显式的 `skills` 或 `mcps` 列表会替换相应类别的默认值；
+`[]` 表示全部拒绝。`skills_add`、`skills_remove` 和
+`skills_include_local` 可以调整包的默认技能，
+无需将其复制到用户配置中。技能授权使用原生 OpenCode 技能 ID；
+`["*", "!name"]` 授予除 `name` 以外的所有技能。MCP 选择同样
+接受 `*` 和 `!name`，但只会选中已启用且可用的 MCP 服务器。
+未知技能只有在宿主注册后才能加载。用户选择的
+可选能力缺失时，不会导致包启用失败。
+清单中声明的依赖项仍需通过现有的启用检查。
 
-Local skill and MCP selections do **not** expand the marketplace package's
-core-tool permissions. Effective native rules can further restrict grants,
-and ambiguous MCP namespaces are rejected.
+本地技能和 MCP 选择**不会**扩大市场包的
+核心工具权限。生效的原生规则可以进一步限制授权，
+存在歧义的 MCP 命名空间会被拒绝。
 
-For OpenCode v2 Code Mode, a standalone package or an extension of Designer
-or Fixer can explicitly include `"execute"` in its manifest `tools`. Extensions
-of the read-only Explorer, Oracle and Observer roles still reject this
-capability during construction, even though the manifest schema accepts it.
-This admits the dispatcher for supported packages through the existing tool
-ceiling; it does not grant shell, file-edit, delegation, or unselected MCP
-capabilities. Agent permissions and native host rules can further restrict
-`execute`. Packages that omit it remain denied, even if a local permission
-sets `execute: allow`. Selecting an MCP alone does not grant the dispatcher.
+对于 OpenCode v2 Code Mode，独立包，以及扩展设计师
+或修复者的包，可以在清单的 `tools` 中显式包含 `"execute"`。对
+探索者、架构顾问和观察者这些只读角色的扩展，仍会在创建智能体时拒绝该
+能力，即使清单模式接受它。
+这会通过现有工具权限上限，允许受支持的包使用分发器；
+但不会授予 shell、文件编辑、委派或未选中 MCP 的
+能力。智能体权限和宿主的原生规则可以进一步限制
+`execute`。省略该工具的包仍会被拒绝，即使本地权限
+设置了 `execute: allow`。仅选择 MCP 不会授予分发器权限。
 
-This grants the host's Code Mode runtime, not an MCP-only wrapper. In
-OpenCode 2.1.4, that runtime also exposes a global `fetch` for HTTP requests
-which does not check the `webfetch` tool permission or MCP selection. Denying
-`webfetch` therefore does not disable those requests. The host controls this
-behavior; see [OpenCode PR #59354](https://github.com/anomalyco/opencode/pull/59354)
-for the proposed permission check. Evaluate the target host version before
-granting `execute`; plugin permission tests do not certify runtime confinement.
+这项授权开放的是宿主的 Code Mode 运行时，而非仅封装 MCP 的接口。在
+OpenCode 2.1.4 中，该运行时还提供用于 HTTP 请求的全局 `fetch`，
+它不会检查 `webfetch` 工具权限或 MCP 选择。因此，拒绝
+`webfetch` 不会禁用这些请求。这一行为由宿主控制；
+拟议的权限检查请参阅 [OpenCode PR #59354](https://github.com/anomalyco/opencode/pull/59354)。
+授予 `execute` 前应评估目标宿主版本；
+插件权限测试不能证明运行时的隔离性。
 
-Older plugin versions reject this tool name; packages using it must require
-a plugin release that includes this support. OpenCode v1 does not provide
-the v2 dispatcher.
+旧版插件会拒绝此工具名；使用它的包必须要求
+包含此支持的插件版本。OpenCode v1 不提供
+v2 分发器。
 
-`external_directory` is an OpenCode safety guard, not a manifest tool
-capability: a package's `tools` list never grants it, and a manifest tool
-grant (for example `read`) never implies it. Owner configuration can declare
-it via `agents.<name>.permission.external_directory` — a
-whole-tool `allow`/`ask`/`deny` or a path-pattern map. The native guard checks
-an external directory boundary, normally ending in `/*`, separately from the
-file's `read` or `edit` permission. For example,
-`{ "/approved/*": "allow", "/approved/private/*": "deny" }`. Finalized host
-permission rules also participate in ordered matching: an applicable host
-allow, including a wildcard-action allow, can open the guard, while a later
-host deny or ask restricts an owner allow. This order also applies when the
-owner explicitly denies the guard: a later host allow or ask overrides that
-deny for matching directory boundaries, both at registration and in compiled
-child sessions. Directory guard denies are not replayed as package capability
-ceilings; tool, Skill, and MCP ceilings remain unchanged. Without an owner
-declaration or an applicable host override, the guard stays denied for the
-agent and its compiled child sessions.
+`external_directory` 是 OpenCode 的安全防护机制，不是清单中的工具
+能力：包的 `tools` 列表绝不会授予它，清单中的工具
+授权（例如 `read`）也不会隐含此权限。所有者配置可以通过
+`agents.<name>.permission.external_directory` 声明它，使用
+作用于整个工具的 `allow`/`ask`/`deny`，或路径模式映射。原生防护机制会
+单独检查外部目录边界，通常以 `/*` 结尾，与
+文件的 `read` 或 `edit` 权限分开检查。例如，
+`{ "/approved/*": "allow", "/approved/private/*": "deny" }`。最终确定的宿主
+权限规则也会参与按顺序匹配：适用的宿主
+允许规则（包括操作通配符的允许规则）可以放行该防护检查，而后续的
+宿主拒绝或询问规则会限制所有者的允许规则。当
+所有者显式拒绝该权限时，也适用此顺序：在注册时以及编译生成的
+子会话中，后续宿主允许或询问规则都会对匹配的目录边界
+覆盖该拒绝规则。目录防护的拒绝规则不会作为包能力
+上限重新应用；工具、技能和 MCP 的权限上限保持不变。如果没有所有者
+声明或适用的宿主覆盖规则，该智能体及其编译生成的子会话
+仍会被拒绝通过该防护检查。
 
-To customize the agent prompt, use the same global or project-local Markdown
-files as other OMOS agents:
+要自定义智能体提示词，请使用与其他 OMOS 智能体相同的全局或项目本地 Markdown
+文件：
 
 ```text
 .opencode/oh-my-opencode-slim/
@@ -210,10 +212,10 @@ files as other OMOS agents:
 └── chronicler_append.md   # appends after the selected base prompt
 ```
 
-The prompt precedence is inline `agents.chronicler.prompt`, then
-`chronicler.md`, then the assembled marketplace package prompt.
-`chronicler_append.md` appends to whichever base wins. Preset-specific files,
-ancestor lookup and global fallback follow
-[configuration precedence](configuration.md#prompt-lookup-precedence).
-Prompts and capability policies are captured per plugin generation; restart
-OpenCode to apply changes to new sessions.
+提示词的优先级依次为内联的 `agents.chronicler.prompt`、
+`chronicler.md`，最后是组装后的市场包提示词。
+`chronicler_append.md` 会追加到最终选中的基础提示词后。预设专用文件、
+祖先目录查找和全局回退遵循
+[配置优先级](configuration.md#prompt-lookup-precedence)。
+提示词和能力策略在每个插件实例创建时捕获；重启
+OpenCode 后，更改才会应用于新会话。
