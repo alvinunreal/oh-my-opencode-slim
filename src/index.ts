@@ -826,6 +826,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         },
         retryDelayMs: runtime.fallback.retryDelayMs,
         v2RetryEnabled: fallbackUserEnabled,
+        reprobeAfterHours: runtime.fallback.reprobe?.afterHours,
       });
     }
 
@@ -2272,15 +2273,31 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         partsInternal ||
         (typeof messageID === 'string' &&
           isInternalAdmission(input.sessionID, messageID));
+      if (internalAdmission) {
+        await foregroundFallback?.prepareV2InternalContinuation(
+          input.sessionID,
+        );
+      }
       if (!internalAdmission) {
         if (inputParts.length || outputParts.length) {
           foregroundFallback?.noteV2Prompt(input.sessionID);
+          const model = input.model ?? output?.message?.model;
+          foregroundFallback?.noteExternalTurn(
+            input.sessionID,
+            model ? `${model.providerID}/${model.modelID}` : undefined,
+            input.variant ?? input.model?.variant ?? model?.variant,
+          );
+        } else if (runtime.fallback.reprobe?.afterHours === undefined) {
+          // Before timed probes, v2 model-only discovery updates also cleared
+          // stale fallback attribution. Keep that cleanup for the legacy path;
+          // configured probes treat no-parts context replays as snapshots.
+          const model = input.model ?? output?.message?.model;
+          foregroundFallback?.noteExternalTurn(
+            input.sessionID,
+            model ? `${model.providerID}/${model.modelID}` : undefined,
+            input.variant ?? input.model?.variant ?? model?.variant,
+          );
         }
-        const model = input.model ?? output?.message?.model;
-        foregroundFallback?.noteExternalTurn(
-          input.sessionID,
-          model ? `${model.providerID}/${model.modelID}` : undefined,
-        );
       }
 
       const rawAgent = input.agent ?? output?.message?.agent;
