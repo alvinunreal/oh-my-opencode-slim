@@ -140,15 +140,15 @@ Structured report: Council Response / Per-Councillor Details / Council Summary
 一次词元成本，而非每次触发都支付。匹配前会剔除代码块和行内代码，斜杠命令始终不会触发：
 
 - **英语**：`council` / `@council`、`councillor`、`consensus`、
-  `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
-  `several models`, `multi-model`, `multi-agent`, `panel`, `deliberate`,
-  `deliberation`, `diverse perspectives`, `sounding board`
+  `second opinion`、`roundtable`、`multiple opinions`、`multiple models`、
+  `several models`、`multi-model`、`multi-agent`、`panel`、`deliberate`、
+  `deliberation`、`diverse perspectives`、`sounding board`
 - **简体中文**：`议会`、`顾问团`、`圆桌`、`共识`、`第二意见`、`多方意见`、
-  `多模型`, `多个模型`, `几个模型`, `别的模型`, `其他模型`, `多代理`, `多智能体`
+  `多模型`、`多个模型`、`几个模型`、`别的模型`、`其他模型`、`多代理`、`多智能体`
 - **日语**：`評議会`、`協議会`、`円卓`、`合意`、`セカンドオピニオン`、
-  `複数のモデル`, `マルチエージェント`
+  `複数のモデル`、`マルチエージェント`
 - **韩语**：`평의회`、`위원회`、`원탁`、`합의`、`세컨드 오피니언`、
-  `여러 모델`, `멀티에이전트`
+  `여러 모델`、`멀티에이전트`
 - **波斯语**：`شورا`、`انجمن`、`میزگرد`、`اجماع`、`نظر دوم`、`چند مدل`、`چندعامله`
 
 ```text
@@ -432,7 +432,7 @@ user asks for consensus.`），因为流程区块将永远不会出现。
 ### 预设内的保留键
 
 - 名为 `master` 的预设键已移除：该条目会被忽略并产生警告。
-- 嵌套的旧版 `councillors` 对象已移除：包装层及其中的理事会被忽略并产生警告。
+- 嵌套的旧版 `councillors` 对象已移除：包装层及其中的所有理事都会被忽略并产生警告。
   请将理事直接放在预设下。
 
 ---

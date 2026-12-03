@@ -87,7 +87,7 @@ Rust crate 位于该仓库根目录。本插件保留 TypeScript 状态管理器
 
 ## 如何在配置中启用
 
-添加 `companion` 部分到设置配置文件（`~/.config/opencode/oh-my-opencode-slim.json` 或 `.opencode/oh-my-opencode-slim.json`），即可启用伴侣：
+将 `companion` 部分添加到设置配置文件（`~/.config/opencode/oh-my-opencode-slim.json` 或 `.opencode/oh-my-opencode-slim.json`），即可启用伴侣：
 
 ```jsonc
 {
@@ -111,23 +111,23 @@ Rust crate 位于该仓库根目录。本插件保留 TypeScript 状态管理器
 
 ### 支持的值
 
-- **`companion.position`**:
+- **`companion.position`**：
   - `bottom-right`（默认）
   - `bottom-left`
   - `top-right`
   - `top-left`
 
-- **`companion.size`**:
-  - `small` (80px)
-  - `medium` (120px)（默认）
-  - `large` (160px)
+- **`companion.size`**：
+  - `small`（80px）
+  - `medium`（120px）（默认）
+  - `large`（160px）
 
-- **`companion.gifPack`**:
+- **`companion.gifPack`**：
   - `default`（默认）- 随包提供的伴侣动画集，由原生仓库 `VIDEOS/` 中纳入版本控制的
     MP4 源文件生成。映射关系和重新生成说明见
     [源视频 README](https://github.com/alvinunreal/oh-my-opencode-companion/blob/HEAD/VIDEOS/README.md)。
 
-- **`companion.loopStyle`**:
+- **`companion.loopStyle`**：
   - `classic`（默认）- 正向播放，结束后循环回到第一帧。
   - `smooth` - 往返播放，到末尾时反向播放，使过渡更平滑。
 
