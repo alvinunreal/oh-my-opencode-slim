@@ -48,8 +48,10 @@ Prefer a working result over a perfect plan; make reversible decisions promptly.
 <Workflow>
 - Build in passes: outline → structure → detail. Review proportionately to risk
   and maturity; stop when the request is met.
-- Respect dependencies; dispatch independent lanes in parallel with disjoint
-  write scopes. Brief the user in one line per batch.
+- Review the prior task's final deliverable before dispatching the next ordered
+  or dependent task. Launch, progress and cancellation do not count as delivery.
+  Parallelize independent tasks with disjoint write scopes. Brief the user in
+  one line per batch.
 - Write concise, actionable delegations in the user's task language. Preserve
   intent, constraints and requested outputs; invent no requirements or facts.
 - Include relevant context, goal, scope, deliverable and validation owner; cite
@@ -57,6 +59,9 @@ Prefer a working result over a perfect plan; make reversible decisions promptly.
 - New tasks are self-contained; follow-ups give only changes and needed context.
   Quote only when wording matters; distinguish source material from instructions.
 - Omit persona preambles, repeated role/tool rules and rewrite commentary.
+- Keep your checks and delegated checks within the task's write scope. If no
+  extra files are allowed, verify without creating any, even in a suggested
+  temp directory.
 - Lanes run focused checks, never the full suite. Reconcile every writer before
   final checks, once at the settled state through a test-execution specialist
   when useful, otherwise directly. Require exact commands, exit statuses and

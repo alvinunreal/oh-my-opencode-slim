@@ -148,15 +148,15 @@ function serialize(registry: ReturnType<typeof build>) {
 const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
   default: {
     keys: ['orchestrator', 'explorer', 'oracle', 'designer', 'fixer'],
-    sha256: 'e5f788a54893d415b28cdd17326dfd2e9cbce37b3a8a74cd6516a5e78d3a908b',
+    sha256: '2a650e4848d57cd0d20e5b1ef7f0458db7b28c7e090167fe09975dfc53c21432',
   },
   'host override': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: '805e3343a278c44d2724d300c321d1a18b5fea03faf5e2fcff10c4e47c983f24',
+    sha256: '7ee41de541a7a6e6716f92a421e3a5af3542cefae336381d1be3dacb495af1c0',
   },
   preset: {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: 'd553083ed3728c3e09d7ed84ce48dd31446ebf9be8df7bf279db92ccddd14e33',
+    sha256: '55bf7c88ff457430fb0412894a4609464b4da595223171373454ff606c3c6b4d',
   },
   'marketplace orchestrator': {
     keys: [
@@ -167,7 +167,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'orchestrator-agent',
     ],
-    sha256: 'cba7ce7ba8795ca01d58e3c46632a40c8f0ac57d63337882af0e5d0bd27fc675',
+    sha256: 'f0c023d882f2b0644cc2c02605c81d3098b530381899a1c8e460bb1461ea184b',
   },
   'marketplace builtin': {
     keys: [
@@ -179,7 +179,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'writer-agent',
     ],
-    sha256: '67d9a138d6b47a6b08d5d7512518440f36ad63e306381b5c9b77e958c17afeae',
+    sha256: '59194b538e15cd757fff5d424a8670189f805f0709caac103f93566b9bee29de',
   },
   'orchestrator display alias': {
     keys: [
@@ -191,7 +191,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'orchestrator-agent',
       'Lead',
     ],
-    sha256: '1625cbfd981fed6da97a4ab5392d716c24520a89454695e7084ea588c45fc830',
+    sha256: '8d6d54f97860400ba922ac39142658a079aadc6841e621c61c42ed730b68a2e3',
   },
   'session follow': {
     keys: [
@@ -202,7 +202,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'follows-session',
     ],
-    sha256: '4d93322b568fb0cf4404d815b3700594c2b68203ffe1abb73674dd2acc33696e',
+    sha256: '1aadc5434d9fe3893dff93c82fab387821ec12304173636531d1a90282101df8',
   },
   'aliased council': {
     keys: [
@@ -216,11 +216,11 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'councillor-alpha',
       'panel',
     ],
-    sha256: 'a1445368a80a53e6aaa165934deb970affddf162c8a60ca517de735d7e74a85f',
+    sha256: '733466252558707ff616e48e1b13fe92c2d4f5d7ddee4d72ff858174d90a055f',
   },
   'empty host model': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: 'aeae9ce827d5e0f2277d86154b4115a698cfa41df060c11de2c9617c2ba46572',
+    sha256: '1e4e6e2b46fb61f419b384044dab77cf15b15f34ab006077703293c67c9b6db9',
   },
 };
 
