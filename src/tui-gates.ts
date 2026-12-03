@@ -12,7 +12,11 @@ import {
   resolveFeatureGates,
   UnsupportedHostConfigError,
 } from './config/feature-gates';
-import { MultiplexerConfigSchema, type MultiplexerType } from './config/schema';
+import {
+  MultiplexerConfigSchema,
+  type MultiplexerType,
+  type SidebarColor,
+} from './config/schema';
 import {
   type PluginConfigSnapshot,
   readPluginConfigSnapshot,
@@ -28,6 +32,10 @@ export interface SidebarConfigState {
    * `councillor-<seat>` agents) as sidebar rows (#1672). Off by default.
    */
   showHiddenAgents: boolean;
+  /** Optional sidebar-local color override for agent names (`sidebar.agentNameColor`). */
+  agentNameColor?: SidebarColor;
+  /** Optional sidebar-local color override for model labels (`sidebar.modelColor`). */
+  modelColor?: SidebarColor;
   multiplexerType: MultiplexerType;
   /** Active preset name (`config.preset`), undefined when unset. */
   presetName?: string;
@@ -120,6 +128,10 @@ export function warningsMakeConfigInvalid(
 function deriveTuiGates(snapshot: PluginConfigSnapshot): TuiGatesSnapshot {
   const config = snapshot.config;
   const featureGates = resolveFeatureGates(config);
+  const sidebarConfig =
+    typeof config.sidebar === 'object' && config.sidebar !== null
+      ? config.sidebar
+      : undefined;
   return {
     tuiEnabled: featureGates.tui,
     sidebarEnabled: featureGates.sidebar,
@@ -129,6 +141,12 @@ function deriveTuiGates(snapshot: PluginConfigSnapshot): TuiGatesSnapshot {
     configInvalid: warningsMakeConfigInvalid(snapshot.warnings),
     compactSidebar: config.compactSidebar ?? true,
     showHiddenAgents: config.sidebarShowHiddenAgents ?? false,
+    ...(sidebarConfig?.agentNameColor !== undefined
+      ? { agentNameColor: sidebarConfig.agentNameColor }
+      : {}),
+    ...(sidebarConfig?.modelColor !== undefined
+      ? { modelColor: sidebarConfig.modelColor }
+      : {}),
     multiplexerType: resolveMultiplexerType(config.multiplexer),
     ...(typeof config.preset === 'string' && config.preset.length > 0
       ? { presetName: config.preset }
@@ -227,6 +245,10 @@ export function configStateOfGates(
     configInvalid: gates.configInvalid,
     compactSidebar: gates.compactSidebar,
     showHiddenAgents: gates.showHiddenAgents,
+    ...(gates.agentNameColor !== undefined
+      ? { agentNameColor: gates.agentNameColor }
+      : {}),
+    ...(gates.modelColor !== undefined ? { modelColor: gates.modelColor } : {}),
     multiplexerType: gates.multiplexerType,
     presetName: gates.presetName,
   };

@@ -21,7 +21,11 @@ export interface FeatureGateConfig {
   readonly sessionPresetRouting?: boolean;
   readonly replaceBuiltinSubagents?: boolean;
   readonly tui?: boolean;
-  readonly sidebar?: boolean;
+  readonly sidebar?:
+    | boolean
+    | {
+        readonly enabled?: boolean;
+      };
   readonly interview?: {
     readonly enabled?: boolean;
   };
@@ -183,6 +187,10 @@ export function resolveFeatureGates(
   validateExplicitHostConfig(config, 'v2');
   const backgroundJobsMode = config.backgroundJobs?.mode ?? 'native';
   const tui = config.tui !== false;
+  const sidebarEnabled =
+    typeof config.sidebar === 'boolean'
+      ? config.sidebar
+      : config.sidebar?.enabled !== false;
   // User-edited config can be malformed despite the declared type; treat a
   // non-array disabled list as empty instead of failing plugin init.
   const disabledTools = Array.isArray(config.disabled_tools)
@@ -194,7 +202,7 @@ export function resolveFeatureGates(
       config.sessionPresetRouting ?? backgroundJobsMode === 'native',
     replaceBuiltinSubagents: config.replaceBuiltinSubagents !== false,
     tui,
-    sidebar: tui && config.sidebar !== false,
+    sidebar: tui && sidebarEnabled,
     interview: config.interview?.enabled !== false,
     marketplace: config.marketplace?.enabled !== false,
     webfetch: !disabledTools.includes('webfetch'),

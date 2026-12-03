@@ -251,6 +251,27 @@ describe('TUI feature gates', () => {
     expect(readTuiGates(env.projectDir).gates.showHiddenAgents).toBe(false);
   });
 
+  test('sidebar object config exposes agentNameColor, modelColor, and enabled gate', () => {
+    writeUserConfig({});
+    expect(readTuiGates(env.projectDir).gates.agentNameColor).toBeUndefined();
+    expect(readTuiGates(env.projectDir).gates.modelColor).toBeUndefined();
+
+    writeUserConfig({
+      sidebar: { agentNameColor: '#f5a742', modelColor: 'muted' },
+    });
+    const styled = readTuiGates(env.projectDir).gates;
+    expect(styled.sidebarEnabled).toBe(true);
+    expect(styled.agentNameColor).toBe('#f5a742');
+    expect(styled.modelColor).toBe('muted');
+
+    writeUserConfig({
+      sidebar: { enabled: false, agentNameColor: '#f5a742' },
+    });
+    const disabled = readTuiGates(env.projectDir).gates;
+    expect(disabled.sidebarEnabled).toBe(false);
+    expect(disabled.agentNameColor).toBe('#f5a742');
+  });
+
   test('render-path gate read includes pane-wiring admission from the same snapshot', () => {
     writeUserConfig({ multiplexer: { type: 'tmux' } });
     const full = readTuiGates(env.projectDir);
