@@ -794,7 +794,12 @@ export const AcpAgentConfigSchema = z
     cwd: z.string().min(1).optional(),
     description: z.string().min(1).optional(),
     prompt: z.string().min(1).optional(),
-    orchestratorPrompt: z.string().min(1).optional(),
+    orchestratorPrompt: z
+      .union([z.string().min(1), z.literal(false)])
+      .optional()
+      .describe(
+        'Orchestrator routing guidance for this ACP wrapper. Omitted appends the generated lane block; a string replaces it; false appends nothing. The wrapper agent and its tools are unchanged.',
+      ),
     wrapperModel: ProviderModelIdSchema.optional(),
     timeoutMs: z
       .number()

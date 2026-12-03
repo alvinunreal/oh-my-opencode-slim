@@ -18,7 +18,10 @@ import { lookupWithAliases, mergeWithAliases } from '../config/utils';
 import { escapeRegExp, normalizeAgentName } from '../utils/agent-variant';
 import { parseModelRef } from '../v2/adapters';
 
-import { createCouncilAgent, ensureCouncilPrompt } from './council';
+import {
+  createCouncilAgent,
+  ensureCouncilCompactionException,
+} from './council';
 import { buildCouncillorAgents } from './council-agents';
 import { createCouncillorAgent } from './councillor';
 import { createDesignerAgent } from './designer';
@@ -852,7 +855,7 @@ function createAgentViews(
   const nestedDispatchEnabled = !disabled.has('observer');
   // Explicitly disabling the council agent disables the whole chain: the
   // injected procedure dispatches seats and then delegates synthesis to
-  // the council agent, so seats/pointer/hook without it would dangle.
+  // the council agent, so seats/hook without it would dangle.
   if (disabled.has('council')) {
     disabled.add('councillor');
   }
@@ -964,7 +967,9 @@ function createAgentViews(
         customPrompts.appendPrompt,
       );
       if (name === 'council') {
-        agent.config.prompt = ensureCouncilPrompt(agent.config.prompt);
+        agent.config.prompt = ensureCouncilCompactionException(
+          agent.config.prompt,
+        );
       }
 
       return agent;
@@ -1246,21 +1251,27 @@ function createAgentViews(
     })
     .filter((prompt): prompt is string => Boolean(prompt));
 
-  const acpOrchestratorPrompts = (inferenceOnly ? [] : acpSubAgents).map(
+  const acpOrchestratorPrompts = (inferenceOnly ? [] : acpSubAgents).flatMap(
     (agent) => {
       const acp = runtime.acpAgents[agent.name];
-      if (acp?.orchestratorPrompt) return acp.orchestratorPrompt;
+      // `false` is the explicit "no routing block" setting; the wrapper
+      // agent, its prompt and tools are untouched.
+      if (acp?.orchestratorPrompt === false) return [];
+      if (typeof acp?.orchestratorPrompt === 'string')
+        return [acp.orchestratorPrompt];
       return [
-        `@${agent.name}`,
-        `- Lane: External ACP-connected agent (${
-          acp?.command ?? 'unknown command'
-        })`,
-        `- Role: ${agent.description ?? `External ACP agent ${agent.name}`}`,
-        '- **Delegate when:** The user explicitly asks for this ACP-backed agent, or the task matches its role and benefits from software/subscription-specific capabilities outside OpenCode.',
-        '- **Do not delegate when:** The built-in specialists can handle the task more directly or local file ownership would conflict with another writer lane.',
-        '- **Delegation prompt:** Include an explicitly requested inner ACP selector in the delegation brief (for example, "Inner ACP selector: <value>").',
-        '- **Result handling:** Treat returned output as external-agent work. Reconcile any reported file changes before continuing.',
-      ].join('\n');
+        [
+          `@${agent.name}`,
+          `- Lane: External ACP-connected agent (${
+            acp?.command ?? 'unknown command'
+          })`,
+          `- Role: ${agent.description ?? `External ACP agent ${agent.name}`}`,
+          '- **Delegate when:** The user explicitly asks for this ACP-backed agent, or the task matches its role and benefits from software/subscription-specific capabilities outside OpenCode.',
+          '- **Do not delegate when:** The built-in specialists can handle the task more directly or local file ownership would conflict with another writer lane.',
+          '- **Delegation prompt:** Include an explicitly requested inner ACP selector in the delegation brief (for example, "Inner ACP selector: <value>").',
+          '- **Result handling:** Treat returned output as external-agent work. Reconcile any reported file changes before continuing.',
+        ].join('\n'),
+      ];
     },
   );
 
@@ -1321,26 +1332,6 @@ function createAgentViews(
 
   if (rewrittenAcps.length > 0) {
     updatedPrompt = `${updatedPrompt}\n\n${rewrittenAcps.join('\n\n')}`;
-  }
-
-  // Static pointer = roster only. The seat list lives here because v2's
-  // native subagent roster filters hidden agents out, so this line is the
-  // orchestrator's only always-present source of seat IDs. The host adds
-  // agent-param guidance ('name not in available
-  // subagents → pass through model parameter', subagent.ts:31-33) that
-  // actively steers away from exact-name dispatch; a roster-visible-but-@-hidden
-  // agent flag upstream would let the Council Mode block's dispatch clause be
-  // retired by observation.
-  // The dispatch procedure is NOT mirrored here (it reads every turn): the
-  // council-inject hook carries it, injected on the FIRST council keyword
-  // and then standing in history. The disabled variant keeps a one-line
-  // manual hint because with the hook off no block will ever appear.
-  const councillorSeats = councillorAgents.map((agent) => agent.name);
-  if (councillorSeats.length > 0) {
-    const seatList = councillorSeats.join(', ');
-    updatedPrompt = runtime.disabledHooks.has('council-inject')
-      ? `${updatedPrompt}\n\n## Council\nSeats: ${seatList} — dispatch when the user asks for consensus.`
-      : `${updatedPrompt}\n\n## Council\nSeats: ${seatList}`;
   }
 
   orchestrator.config.prompt = updatedPrompt;

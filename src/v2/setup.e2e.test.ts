@@ -2163,10 +2163,10 @@ describe('createV2Setup e2e', () => {
 
     for (const version of [
       '1.0.0',
-      'v2.2.7',
-      '2.2.9',
-      '2.3.0-dev',
-      '2.3.0-rc.1+build',
+      'v2.3.2',
+      '2.4.2',
+      '2.4.3-dev',
+      '2.4.3-rc.1+build',
     ]) {
       test(`rejects ${version} before any registration`, async () => {
         const { ctx, calls } = makeMockV2Context(projectDir);
@@ -2179,7 +2179,7 @@ describe('createV2Setup e2e', () => {
       }, 20_000);
     }
 
-    for (const version of ['2.3.0', '2.3.0+build', 'v2.3.0', '3.0.0']) {
+    for (const version of ['2.4.3', '2.4.3+build', 'v2.4.3', '3.0.0']) {
       test(`accepts ${version} and completes registration`, async () => {
         const { ctx, calls } = makeMockV2Context(projectDir);
         setVersion(ctx, version);
@@ -2208,7 +2208,7 @@ describe('createV2Setup e2e', () => {
       setVersion(ctx, '1.0.0');
       const reduced = { app: ctx.app } as unknown as V2Context;
       await expect(createV2Setup()(reduced)).rejects.toThrow(
-        /requires OpenCode 2.3.0/,
+        /requires OpenCode 2.4.3/,
       );
     }, 20_000);
 
@@ -2221,7 +2221,7 @@ describe('createV2Setup e2e', () => {
         location: ctx.location,
       } as unknown as V2Context;
       await expect(createV2Setup()(embedded)).rejects.toThrow(
-        /requires OpenCode 2.3.0/,
+        /requires OpenCode 2.4.3/,
       );
     }, 20_000);
   });

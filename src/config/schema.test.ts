@@ -143,6 +143,18 @@ describe('PluginConfigSchema ACP wrapper models', () => {
       expect(result.data.acpAgents?.helper?.wrapperModel).toBe(wrapperModel);
     }
   });
+
+  it('accepts an ACP orchestratorPrompt string or literal false only', () => {
+    const parse = (orchestratorPrompt: unknown) =>
+      PluginConfigSchema.safeParse({
+        acpAgents: { helper: { command: 'acp-helper', orchestratorPrompt } },
+      }).success;
+
+    expect(parse('Custom routing.')).toBe(true);
+    expect(parse(false)).toBe(true);
+    expect(parse(true)).toBe(false);
+    expect(parse('')).toBe(false);
+  });
 });
 
 describe('PluginConfigSchema fallback settings', () => {

@@ -129,20 +129,26 @@ describe('native agent catalog ownership', () => {
     ).not.toContain('Skills:');
   });
 
-  test('the hidden Council roster and its procedure pointer remain', () => {
-    const { runtime, agents } = agentsFor({
-      backgroundJobs: { mode: 'off' },
-      disabled_agents: ['explorer', 'oracle', 'designer', 'fixer'],
-      council: CouncilConfigSchema.parse({
-        presets: { default: { alpha: { model: 'test/seat' } } },
-      }),
-    });
-    const config = getAgentConfigsFromDefinitions(runtime, agents);
-    expect(config.orchestrator.prompt).toContain(
-      '## Council\nSeats: councillor-alpha',
-    );
-    expect(config.orchestrator.prompt).not.toContain('<Agents>');
-    expect(config['councillor-alpha'].hidden).toBe(true);
-    expect(config.observer.description).toBe(SPECIALIST_DESCRIPTIONS.observer);
-  });
+  test.each([false, true])(
+    'hidden Council seats add no static prompt bytes (injection disabled: %s)',
+    (injectionDisabled) => {
+      const { runtime, agents } = agentsFor({
+        backgroundJobs: { mode: 'off' },
+        disabled_agents: ['explorer', 'oracle', 'designer', 'fixer'],
+        disabled_hooks: injectionDisabled ? ['council-inject'] : [],
+        council: CouncilConfigSchema.parse({
+          presets: { default: { alpha: { model: 'test/seat' } } },
+        }),
+      });
+      const config = getAgentConfigsFromDefinitions(runtime, agents);
+      expect(config.orchestrator.prompt).toBe(buildOrchestratorPrompt());
+      expect(config['councillor-alpha']).toMatchObject({
+        mode: 'subagent',
+        hidden: true,
+      });
+      expect(config.observer.description).toBe(
+        SPECIALIST_DESCRIPTIONS.observer,
+      );
+    },
+  );
 });

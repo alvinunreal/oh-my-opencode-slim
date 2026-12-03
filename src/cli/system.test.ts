@@ -28,17 +28,17 @@ test('uses the opencode command when a legacy shim also exists on PATH', () => {
   const dir = mkdtempSync(join(tmpdir(), 'opencode-system-test-'));
   try {
     const opencode = join(dir, 'opencode');
-    writeFileSync(opencode, '#!/bin/sh\necho opencode v2.3.1\n', {
+    writeFileSync(opencode, '#!/bin/sh\necho opencode v2.4.3\n', {
       mode: 0o755,
     });
-    writeFileSync(join(dir, 'opencode2'), '#!/bin/sh\necho opencode v2.3.0\n', {
+    writeFileSync(join(dir, 'opencode2'), '#!/bin/sh\necho opencode v2.4.2\n', {
       mode: 0o755,
     });
     expect(
       findOpenCode({ ...process.env, HOME: dir, PATH: `${dir}:/usr/bin:/bin` }),
     ).toEqual({
       path: opencode,
-      version: 'opencode v2.3.1',
+      version: 'opencode v2.4.3',
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -57,7 +57,7 @@ test('prefers an unknown preview on PATH over another supported host', () => {
     });
     writeFileSync(
       join(fallback, 'opencode'),
-      '#!/bin/sh\necho opencode v2.3.0\n',
+      '#!/bin/sh\necho opencode v2.4.3\n',
       { mode: 0o755 },
     );
     expect(

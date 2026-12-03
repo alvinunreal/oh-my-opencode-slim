@@ -69,7 +69,7 @@ Each scenario is designed to fire specific plugin payload machinery:
 
 | Scenario | Triggers | Default |
 |---|---|---|
-| `plain` | phase reminder, skills filter, system transform | ✅ |
+| `plain` | phase reminder and the host's agent system and skill catalog | ✅ |
 | `tools` | tool-result growth across steps | ✅ |
 | `nudge` | direct file read, phase reminder across subsequent turns | extensive |
 | `todos` | todowrite churn (create/update/complete across turns) | extensive |

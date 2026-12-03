@@ -850,15 +850,12 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
     });
   });
 
-  test('(c) system/messages transforms + chat.message run on the same event', async () => {
+  test('(c) messages transform + chat.message preserve the native system', async () => {
     const chatCalls: Array<{ sessionID: string; agent?: string }> = [];
     const handler = createSessionContextHandler({
       interviewHandleContext: async () => {},
       chatMessage: async (input) => {
         chatCalls.push(input);
-      },
-      systemTransform: async (_input, output) => {
-        output.system.push('INJECTED');
       },
       messagesTransform: async (_input, output) => {
         output.messages[0]?.parts.push({ type: 'text', text: 'APPENDED' });
@@ -870,19 +867,32 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
       role: 'user',
       content: [{ type: 'text', text: 'hi' }],
     };
-    const event = makeEvent([message], {
-      system: [{ type: 'text', text: 'base' }],
-    });
+    const system = [
+      { type: 'text' as const, text: 'base', cache: { type: 'ephemeral' } },
+      {
+        type: 'text' as const,
+        text: 'project instructions',
+        metadata: {
+          experimental: {
+            instructions: [{ key: 'AGENTS.md', text: 'project instructions' }],
+          },
+        },
+      },
+    ];
+    const parts = [...system];
+    const systemBefore = structuredClone(system);
+    const event = makeEvent([message], { system });
 
     await handler(event);
 
     expect(chatCalls).toEqual([
       { sessionID: 'ses_cmd', agent: 'orchestrator', messageID: 'u' },
     ]);
-    expect(event.system).toEqual([
-      { type: 'text', text: 'base' },
-      { type: 'text', text: 'INJECTED' },
-    ]);
+    expect(event.system).toBe(system);
+    expect(event.system).toEqual(systemBefore);
+    for (const [index, part] of parts.entries()) {
+      expect(event.system[index]).toBe(part);
+    }
     expect(message.content).toEqual([
       { type: 'text', text: 'hi' },
       { type: 'text', text: 'APPENDED' },

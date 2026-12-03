@@ -134,14 +134,13 @@ Add a council model and at least one council preset to your plugin config:
 }
 ```
 
-Then ask for it in your message. Council Mode is **keyword-triggered**: the
-orchestrator's static prompt carries only the seat roster (a `## Council`
-line listing the seats), and the `council-inject` hook watches orchestrator
-user messages and injects the full Council Mode procedure **once** — on the
-first message that carries a trigger. The block then stays in history as a
-standing procedure: later triggers don't re-inject it, so the token cost is
-paid once per session, not per trigger. Code blocks and inline code are
-stripped before matching, and slash commands never trigger:
+Ask for a council in your message. Council Mode is **keyword-triggered**:
+`council-inject` attaches the procedure and exact seat names to the first
+matching Orchestrator user message in retained history. There is no standing
+seat list in the Orchestrator prompt. Later matches reuse the same block.
+The matcher skips fenced and inline code and does not trigger on slash
+commands. An incidental or negated mention can also attach the procedure;
+the hook does not dispatch agents.
 
 - **English**: `council` / `@council`, `councillor`, `consensus`,
   `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
@@ -156,7 +155,7 @@ stripped before matching, and slash commands never trigger:
 - **فارسی**: `شورا`, `انجمن`, `میزگرد`, `اجماع`, `نظر دوم`, `چند مدل`, `چندعامله`
 
 ```text
-Run a council: what is the safest migration strategy for this schema change?
+What is the safest migration strategy for this schema change? Get a second opinion.
 ```
 
 ---
@@ -334,31 +333,19 @@ prompt** (not the user prompt):
 
 ### Invocation
 
-Ask for consensus in your message — see the [trigger list](#quick-setup)
-above; the first trigger keyword in a session injects the Council Mode
-procedure (once — later triggers don't re-inject), and the orchestrator
-dispatches every councillor seat in parallel:
+Use a [trigger keyword](#quick-setup) in an Orchestrator message:
 
 ```text
 Should we use a job queue or an outbox pattern here? Get a council's opinion.
 ```
 
-The orchestrator may also run a council on its own for high-stakes or
-ambiguous decisions. The injection is keyword-triggered and paid once per
-session, so sessions that never ask pay zero tokens for the procedure.
-
-**Disabling injection.** Turn the keyword injection off entirely with
-`disabled_hooks: ["council-inject"]` (see
-[Hooks](configuration.md#hooks)). The council agent and councillor seats
-stay available — you can still dispatch them by name — but the automatic
-procedure injection no longer happens. The seat roster in the orchestrator
-prompt remains as the only static cost; with the hook disabled it grows a
-one-line manual dispatch hint (`Seats: ... — dispatch via <tool>() when the
-user asks for consensus.`) because no procedure block will ever appear.
+Set `disabled_hooks: ["council-inject"]` to skip the keyword-triggered seat list
+and procedure. Seats remain callable by their exact IDs when permitted.
+Slim still attaches their replies automatically when the synthesizer is called
+with a `Seats:` line of child session IDs.
 
 **Disabling the council.** Listing `council` in `disabled_agents` disables
-the whole chain (council agent, councillor seats, seat pointer, keyword
-injection). Without council config at all, the chain is never built.
+the whole chain. Without council config, the chain is never built.
 
 ### What you see
 
@@ -382,7 +369,7 @@ placeholder instead of historical text.
 
 ### Output
 
-Council responses include:
+The default synthesis prompt asks for:
 
 1. **Council Response** — the synthesized final answer.
 2. **Per-Councillor Details** — each seat's key insight or failure status,
@@ -390,6 +377,9 @@ Council responses include:
 3. **Council Summary** — agreements, disagreements and their resolution,
    remaining uncertainty, next action, and the consensus level among responding
    seats (`unanimous`, `majority`, or `split`).
+
+Set `agents.council.prompt` to choose a different format. Slim does not add the
+default report headings to a replacement prompt.
 
 ### Failure behavior
 

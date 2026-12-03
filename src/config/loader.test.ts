@@ -2410,6 +2410,53 @@ describe('deepMerge behavior', () => {
     }
   });
 
+  test('an ACP orchestratorPrompt false survives merging and sanitization', () => {
+    const userOpencodeDir = path.join(userConfigDir, 'opencode');
+    fs.mkdirSync(userOpencodeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(userOpencodeDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        acpAgents: {
+          reviewer: {
+            command: 'old-acp',
+            args: ['--acp'],
+            orchestratorPrompt: 'User routing.',
+          },
+          helper: { command: 'helper-acp', orchestratorPrompt: false },
+        },
+      }),
+    );
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        acpAgents: {
+          reviewer: { command: 'new-acp', orchestratorPrompt: false },
+          helper: { command: 'helper-acp', description: 'Project helper' },
+        },
+      }),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(config.acpAgents?.reviewer).toMatchObject({
+      command: 'new-acp',
+      args: ['--acp'],
+      orchestratorPrompt: false,
+    });
+    expect(config.acpAgents?.helper).toMatchObject({
+      command: 'helper-acp',
+      description: 'Project helper',
+      orchestratorPrompt: false,
+    });
+    expect(warnings).toHaveLength(0);
+  });
+
   test('the active fallback retry delay produces no deprecation warning', () => {
     const userOpencodeDir = path.join(userConfigDir, 'opencode');
     fs.mkdirSync(userOpencodeDir, { recursive: true });

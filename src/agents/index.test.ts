@@ -12,6 +12,10 @@ import {
 import { getAgentMcpList } from '../config/agent-mcps';
 import { RuntimeConfig } from '../config/runtime';
 import {
+  createCouncilAgent,
+  ensureCouncilCompactionException,
+} from './council';
+import {
   type AgentModelProjection,
   applyModelInheritanceToConfig,
   createAgentInferenceViews,
@@ -1651,69 +1655,6 @@ describe('generated default permission availability', () => {
   });
 });
 
-test('orchestrator prompt carries the council seat pointer when councillors exist', () => {
-  const agents = createAgents(runtimeFor({ council: councilConfig() }));
-  const orchestrator = agents.find((a) => a.name === 'orchestrator');
-  const prompt = orchestrator?.config.prompt as string;
-  expect(prompt).toContain('## Council');
-  expect(prompt).toContain('Seats: councillor-alpha');
-  // Pointer is roster-only: the gate, the dispatch vocabulary, and the whole
-  // procedure live in the block the council-inject hook injects on the first
-  // council keyword — the static pointer must not duplicate either.
-  expect(prompt).not.toContain('dispatch via task()');
-  expect(prompt).not.toContain('## Council Mode');
-  expect(prompt).not.toContain('proceed without it');
-});
-
-test('council pointer wording tracks the council-inject hook state', () => {
-  const enabled = createAgents(runtimeFor({ council: councilConfig() }));
-  const enabledPrompt = enabled.find((a) => a.name === 'orchestrator')?.config
-    .prompt as string;
-  // Enabled: roster only — no dispatch hint, no injection-mechanics
-  // narrative (the block carries the procedure when it lands).
-  expect(enabledPrompt).toContain('Seats: councillor-alpha');
-  expect(enabledPrompt).not.toContain('dispatch via task()');
-  expect(enabledPrompt).not.toContain('council-inject hook');
-
-  const disabled = createAgents(
-    runtimeFor({
-      council: councilConfig(),
-      disabled_hooks: ['council-inject'],
-    }),
-  );
-  const disabledPrompt = disabled.find((a) => a.name === 'orchestrator')?.config
-    .prompt as string;
-  // Disabled: the roster keeps a one-line manual hint — with the hook off no
-  // block will ever appear, so the seats would otherwise be undispatchable.
-  expect(disabledPrompt).toContain('Seats: councillor-alpha');
-  expect(disabledPrompt).toContain(
-    'Seats: councillor-alpha — dispatch when the user asks for consensus.',
-  );
-  expect(disabledPrompt).not.toContain('dispatch via task()');
-  expect(disabledPrompt).not.toContain('council-inject hook');
-});
-
-test('pointer stays roster-only — the block dispatch clause never leaks into the static prompt', () => {
-  const agents = createAgents(runtimeFor({ council: councilConfig() }));
-  const prompt = agents.find((a) => a.name === 'orchestrator')?.config
-    .prompt as string;
-  // The dispatch clause is injected with the block (first-hit) and must never
-  // be mirrored into the static pointer, which is read every turn.
-  expect(prompt).not.toContain('exact roster name');
-  expect(prompt).not.toContain('preset models');
-});
-
-test('orchestrator prompt excludes the council pointer when no councillors', () => {
-  const agents = createAgents(runtimeFor());
-  const orchestrator = agents.find((a) => a.name === 'orchestrator');
-  const prompt = orchestrator?.config.prompt as string;
-  // Contamination-proof: assert on the pointer's distinctive plugin-owned
-  // section shape (header + roster line), not the generic '## Council'
-  // header (user-level prompt files may legitimately contain their own
-  // Council sections).
-  expect(prompt).not.toContain('\n## Council\nSeats: ');
-});
-
 test('council registers as a subagent, not a switchable primary', () => {
   const runtime = runtimeFor({ council: councilConfig() });
   const agents = createAgents(runtime);
@@ -1893,6 +1834,33 @@ describe('createAgents', () => {
       expect(getAgentConfigs(runtime).bridge).toBeDefined();
     });
 
+    test('ACP orchestratorPrompt false omits only routing guidance', () => {
+      const makeRuntime = (orchestratorPrompt?: false) =>
+        runtimeFor({
+          acpAgents: {
+            bridge: { command: 'bridge-acp', orchestratorPrompt },
+          },
+        });
+      const defaultRuntime = makeRuntime();
+      const defaultAgents = createAgents(defaultRuntime);
+      const defaultWrapper = getAgentConfigs(defaultRuntime).bridge;
+      const runtime = makeRuntime(false);
+      const agents = createAgents(runtime);
+
+      expect(promptOf(agents, 'orchestrator')).not.toContain('@bridge');
+      expect(promptOf(agents, 'orchestrator')).not.toContain(
+        'External ACP-connected agent',
+      );
+      expect(promptOf(defaultAgents, 'orchestrator')).toContain('@bridge');
+      expect(getAgentConfigs(runtime).bridge).toEqual(defaultWrapper);
+      expect(permissionsOf(agents, 'orchestrator')).toEqual(
+        permissionsOf(defaultAgents, 'orchestrator'),
+      );
+      expect(permissionsOf(agents, 'bridge')).toEqual(
+        permissionsOf(defaultAgents, 'bridge'),
+      );
+    });
+
     test('custom ACP prompts replace generated guidance byte-for-byte', () => {
       const agents = createAgents(
         runtimeFor({
@@ -1951,11 +1919,9 @@ describe('createAgents', () => {
     expect(names).toContain('council');
     expect(names).toContain('councillor');
     expect(names).toContain('councillor-alpha');
-    // The static council anchor is the seat pointer line; the full procedure
-    // (including the @council synthesis step) is injected per-turn by the
-    // council-inject hook only on council-triggered messages.
-    expect(orchestrator?.config.prompt).toContain('## Council');
-    expect(orchestrator?.config.prompt).toContain('Seats: councillor-alpha');
+    // Seat names and the procedure are published only on keyword matches.
+    expect(orchestrator?.config.prompt).not.toContain('## Council');
+    expect(orchestrator?.config.prompt).not.toContain('councillor-alpha');
     expect(configs.council).toBeDefined();
     expect(configs.councillor).toMatchObject({
       mode: 'subagent',
@@ -2193,6 +2159,35 @@ describe('AgentOverrideConfigSchema color validation', () => {
 });
 
 describe('council compaction exception', () => {
+  test('leaves the default report and exception unchanged', () => {
+    const prompt = createCouncilAgent('test/model').config.prompt ?? '';
+    expect(ensureCouncilCompactionException(prompt)).toBe(prompt);
+    for (const text of [
+      '## Council Response',
+      '## Per-Councillor Details',
+      '## Council Summary',
+      'Exception: if the host asks you to produce a session checkpoint',
+    ]) {
+      expect(prompt.split(text)).toHaveLength(2);
+    }
+  });
+
+  test('a one-line custom report gains only the exact existing exception', () => {
+    const custom = 'Reply in one line: verdict, disagreement, next action.';
+    const exception =
+      'Exception: if the host asks you to produce a session checkpoint or compaction summary in a specific template, follow that template exactly and do not use the council report format.';
+    const agents = createAgents(
+      runtimeFor({
+        council: councilConfig(),
+        agents: { council: { prompt: custom } },
+      }),
+    );
+    const prompt = agents.find((agent) => agent.name === 'council')?.config
+      .prompt;
+    expect(prompt).toBe(`${custom}\n\n${exception}`);
+    expect(ensureCouncilCompactionException(prompt ?? '')).toBe(prompt);
+  });
+
   test('survives agents.council.prompt override in createAgents', () => {
     const agents = createAgents(
       runtimeFor({
@@ -2216,7 +2211,7 @@ describe('council compaction exception', () => {
     expect(prompt).not.toContain('## Per-Councillor Details');
   });
 
-  test('council prompt override without a format marker gets the fallback in createAgents', () => {
+  test('a formatless override keeps its own format in createAgents', () => {
     const agents = createAgents(
       runtimeFor({
         council: councilConfig(),
@@ -2229,11 +2224,12 @@ describe('council compaction exception', () => {
     );
     const prompt = agents.find((a) => a.name === 'council')?.config.prompt;
     expect(prompt).toContain('Custom council prompt with no format rules.');
-    // The fallback reinforcement restores the required report structure the
-    // override dropped — applied to the FINAL effective prompt.
-    expect(prompt).toContain('## Council Response');
-    expect(prompt).toContain('## Per-Councillor Details');
-    expect(prompt).toContain('## Council Summary');
+    // Only the compaction exception is enforced on a custom prompt: Slim
+    // leaves the user's report format alone instead of restoring the stock
+    // output sections.
+    expect(prompt).not.toContain('## Council Response');
+    expect(prompt).not.toContain('## Per-Councillor Details');
+    expect(prompt).not.toContain('## Council Summary');
     expect(prompt).toContain(
       'if the host asks you to produce a session checkpoint or compaction summary in a specific template',
     );

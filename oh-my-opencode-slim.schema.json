@@ -1741,8 +1741,17 @@
             "minLength": 1
           },
           "orchestratorPrompt": {
-            "type": "string",
-            "minLength": 1
+            "description": "Orchestrator routing guidance for this ACP wrapper. Omitted appends the generated lane block; a string replaces it; false appends nothing. The wrapper agent and its tools are unchanged.",
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "boolean",
+                "const": false
+              }
+            ]
           },
           "wrapperModel": {
             "type": "string",

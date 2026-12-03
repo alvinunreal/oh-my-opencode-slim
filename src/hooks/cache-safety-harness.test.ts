@@ -8,10 +8,8 @@
  */
 
 import { resolveImageRouting } from '../config/constants';
-import { RuntimeConfig } from '../config/runtime';
 import { collapseInterviewHistory } from '../interview/history';
 import { createInternalAgentTextPart } from '../utils';
-import { createDisplayNameMentionRewriter } from '../utils/agent-variant';
 import { isTaggedPart } from './cache-safe-injection';
 import { createCouncilInjectHook } from './council-inject';
 import { createDeepworkGoalHook } from './deepwork-goal';
@@ -50,17 +48,15 @@ export interface Pipeline {
 export function createPipeline(options: PipelineOptions = {}): Pipeline {
   const noopLog = () => {};
 
-  const rewriteDisplayNameMentions = createDisplayNameMentionRewriter(
-    RuntimeConfig.get('/tmp/cache-safety-fixture'),
-  );
-
   const phaseReminder = createPhaseReminderHook();
 
   const councilInject = createCouncilInjectHook({
+    seatNames: ['councillor-a', 'councillor-b'],
+    synthesisAgent: 'council',
     wording: {
-      tool: 'task',
-      agentParam: 'subagent_type',
-      resumeParam: 'task_id',
+      tool: 'subagent',
+      agentParam: 'agent',
+      resumeParam: 'sessionID',
     },
   });
 
@@ -77,12 +73,6 @@ export function createPipeline(options: PipelineOptions = {}): Pipeline {
       collapseInterviewHistory(output.messages as never);
     }
     const view = createMessageTransformView(output.messages);
-    for (const message of view.userMessages) {
-      for (const part of message.parts) {
-        if (part.type !== 'text' || typeof part.text !== 'string') continue;
-        part.text = rewriteDisplayNameMentions(part.text);
-      }
-    }
 
     processImageAttachments({
       messages: output.messages as MessageWithParts[],
@@ -176,7 +166,7 @@ export function buildHistory(): unknown[] {
     // Council-triggered turn: exercises the council-inject transform in the
     // property pipeline (block appended to this turn must stay byte-stable
     // across replays like every other tagged injection).
-    userTurn('m10', 'before we ship, run a council on the final design'),
+    userTurn('m10', 'run a council on the final design before we ship'),
   ];
 }
 

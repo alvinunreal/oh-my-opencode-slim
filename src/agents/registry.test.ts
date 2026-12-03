@@ -297,12 +297,14 @@ describe('finalized existing-agent registry', () => {
           model: ['provider/one', 'provider/two'],
           displayName: 'scout',
         },
+        council: { displayName: 'ArchitectureCouncil' },
       },
     });
     const registry = build(runtime, {
       agent: {
         scout: { model: 'host/scout', prompt: 'host scout prompt' },
-        council: { prompt: 'host council prompt' },
+        council: { prompt: 'Reply with a one-line verdict.' },
+        ArchitectureCouncil: { prompt: 'Return JSON only.' },
       },
     });
     expect(registry.identities.explorer).toBe('scout');
@@ -312,19 +314,62 @@ describe('finalized existing-agent registry', () => {
     expect(registry.modelCandidates.scout).toEqual(
       registry.modelCandidates.explorer,
     );
-    expect(registry.finalAgentConfig.council?.prompt).toContain('compaction');
-    expect(registry.getSdkAgentProjection().council?.prompt).toContain(
-      'compaction',
-    );
-    // Host prompts that drop the report format get it back via the
-    // fallback reinforcement — on both the effective config and the
-    // visible (display-name) projection.
-    expect(registry.finalAgentConfig.council?.prompt).toContain(
-      '## Per-Councillor Details',
-    );
-    expect(registry.getSdkAgentProjection().council?.prompt).toContain(
-      '## Per-Councillor Details',
-    );
+    const exception =
+      'Exception: if the host asks you to produce a session checkpoint or compaction summary in a specific template, follow that template exactly and do not use the council report format.';
+    for (const configs of [
+      registry.finalAgentConfig,
+      registry.getSdkAgentProjection(),
+    ]) {
+      expect(configs.council?.prompt).toBe(
+        `Reply with a one-line verdict.\n\n${exception}`,
+      );
+      expect(configs.ArchitectureCouncil?.prompt).toBe(
+        `Return JSON only.\n\n${exception}`,
+      );
+      expect(configs.council?.permission).toMatchObject({
+        '*': 'deny',
+        task: 'deny',
+      });
+      expect(configs.ArchitectureCouncil?.permission).toMatchObject({
+        '*': 'deny',
+        task: 'deny',
+      });
+    }
+  });
+
+  test('a Council prompt file keeps its custom report format', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'omos-council-'));
+    try {
+      const prompts = path.join(directory, '.opencode', 'oh-my-opencode-slim');
+      fs.mkdirSync(prompts, { recursive: true });
+      fs.writeFileSync(
+        path.join(prompts, 'council.md'),
+        'Return one line: verdict and dissent.',
+      );
+      const registry = build(
+        runtimeFor({
+          council: CouncilConfigSchema.parse({
+            presets: { default: { alpha: { model: 'provider/council' } } },
+          }),
+        }),
+        {},
+        { projectDirectory: directory, hostFlavor: 'v2' },
+      );
+      const prompt = registry.finalAgentConfig.council?.prompt as string;
+      expect(prompt).toStartWith('Return one line: verdict and dissent.\n\n');
+      expect(prompt).toContain('session checkpoint or compaction summary');
+      for (const heading of [
+        '## Council Response',
+        '## Per-Councillor Details',
+        '## Council Summary',
+      ]) {
+        expect(prompt).not.toContain(heading);
+      }
+      expect(prompt.split('Exception:')).toHaveLength(2);
+      expect(registry.getSdkAgentProjection().council?.prompt).toBe(prompt);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test('host native explore entry does not leak into plugin explorer (#1383)', () => {

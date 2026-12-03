@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { Database } from 'bun:sqlite';
 /**
- * Packed-artifact, headless OpenCode 2.3.2 lifecycle verification.
+ * Packed-artifact, headless OpenCode 2.4.3 lifecycle verification.
  *
  * Build first, then run:
  *   bun scripts/verify-v2-native-lifecycle.ts
@@ -66,7 +66,7 @@ type Mode = 'default' | 'native' | 'off';
 type PackEntry = { filename?: string };
 
 const ROOT = '/tmp/opencode/v2-native-lifecycle';
-const HOST_VERSION = '2.3.2';
+const HOST_VERSION = '2.4.3';
 const HOST = process.env.V2_LIFECYCLE_HOST ?? 'opencode';
 const PLUGIN_KV_NAMESPACE = `plugin:${[...'oh-my-opencode-slim']
   .map((character) => character.charCodeAt(0).toString(16).padStart(4, '0'))
@@ -1247,13 +1247,15 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
       const synthetic = all.filter((message) => message.type === 'synthetic');
       assert(
         synthetic
-          .filter((message) => message.text?.includes('<subagent sessionID='))
+          .filter((message) =>
+            message.text?.startsWith('<background-result kind="subagent" '),
+          )
           .every((message) => message.metadata?.source === 'subagent'),
         'A plugin terminal delta duplicated native delivery',
       );
       assert.doesNotMatch(
         renderedText(all),
-        /<background-jobs>|<background-job-board>|<task-result>|<background-result>|<task-completion>/,
+        /<background-jobs>|<background-job-board>|<task[-_]result>|<task-completion>/,
       );
       return {
         parentTools: parentTools.filter((name) => name?.startsWith('task_')),
@@ -1629,6 +1631,105 @@ async function nativeControls(
   );
 }
 
+async function nativePromptFidelity(
+  root: string,
+  installed: string,
+  model: Model,
+  results: Evidence[],
+) {
+  const host = new Host(root, model);
+  const research = 'researchlane';
+  const nativeSystem = 'NATIVE_ORCHESTRATOR_REPLACEMENT: Follow the user.';
+  const literal = `Quote \`@${research}\` and <user_request>@${research}</user_request>.`;
+  const base = pluginConfig('off');
+  await host.configure(installed, 'off', {
+    ...base,
+    agents: {
+      orchestrator: { skills: [] },
+      explorer: { displayName: research, skills: [] },
+    },
+  });
+  const agentDir = path.join(root, 'config', 'opencode', 'agent');
+  await mkdir(agentDir, { recursive: true });
+  await writeFile(
+    path.join(agentDir, 'orchestrator.md'),
+    `---\nmode: primary\ndescription: Custom Orchestrator\n---\n${nativeSystem}\n`,
+  );
+  try {
+    await host.start();
+    await checkCase(
+      results,
+      'native prompt override and literal history survive alias delegation',
+      async () => {
+        const catalog = await poll(
+          'native prompt and alias registered',
+          async () => {
+            const agents =
+              await host.request<Array<{ id: string; system?: string }>>(
+                '/api/agent',
+              );
+            return agents.some((agent) => agent.id === research)
+              ? agents
+              : undefined;
+          },
+        );
+        assert.equal(
+          catalog.find((agent) => agent.id === 'orchestrator')?.system,
+          nativeSystem,
+        );
+        const parent = await host.create('Native prompt fidelity');
+        const offset = model.requests.length;
+        const first = model.plan('parent', [{ text: 'PROMPT_FIDELITY_FIRST' }]);
+        await host.prompt(parent.id, `${first}\n${literal}`);
+        await host.contains(parent.id, 'PROMPT_FIDELITY_FIRST');
+        await host.idle(parent.id);
+        const childWork = model.plan('child', [{ text: 'ALIAS_CHILD_RESULT' }]);
+        await host.runTools(
+          parent.id,
+          [subagent(childWork, { agent: research })],
+          'ALIAS_CHILD_LAUNCHED',
+        );
+        await host.contains(parent.id, 'ALIAS_CHILD_RESULT');
+        await host.idle(parent.id);
+        const [child] = host.children(parent.id);
+        assert.equal(child?.agent, research);
+        const requests = model.requests.slice(offset);
+        const parentRequests = requests.filter(
+          ({ body, plan }) => body.model === 'parent' && plan,
+        );
+        assert(parentRequests.length >= 2, 'Expected first turn and replay');
+        for (const { body } of parentRequests) {
+          const system = body.messages.filter(({ role }) => role === 'system');
+          assert.equal(system.length, 1, 'Host serializer owns system framing');
+          assert.equal(
+            JSON.stringify(system).split(nativeSystem).length - 1,
+            1,
+          );
+          assert.doesNotMatch(
+            JSON.stringify(system),
+            /<Workflow>|<user_request>/,
+          );
+          const user = JSON.stringify(
+            body.messages.filter(({ role }) => role === 'user'),
+          );
+          assert(
+            user.includes(literal),
+            'User literal changed in provider payload',
+          );
+        }
+        return {
+          parentRequests: parentRequests.length,
+          systemMessages: 1,
+          aliasedChild: child?.agent,
+          literalPreserved: true,
+        };
+      },
+    );
+  } finally {
+    await host.stop();
+  }
+}
+
 async function councilAndObserver(
   root: string,
   installed: string,
@@ -1716,7 +1817,7 @@ async function councilAndObserver(
           request.messages.filter(({ role }) => role === 'system'),
         );
         assert.doesNotMatch(system, /<Agents>/);
-        assert.match(system, /Seats: councillor-alpha, councillor-beta/);
+        assert.doesNotMatch(system, /## Council\b|Seats:|councillor-/);
         return {
           nativeRosterUsesDescriptions: true,
           deniedAgentCannotSpawn: true,
@@ -1725,22 +1826,84 @@ async function councilAndObserver(
     );
     await checkCase(
       results,
-      'off: renamed Council receives both native seat bodies',
+      'off: keyword-triggered Council and renamed synthesis with native seat bodies',
       async () => {
         const parent = await host.create('Council without task tools');
+        const before = model.requests.length;
+        const plain = model.plan('parent', [{ text: 'PLAIN_TURN_FINISHED' }]);
+        await host.prompt(parent.id, `${plain}\nReview the proposed design.`);
+        await host.contains(parent.id, 'PLAIN_TURN_FINISHED');
+        await host.idle(parent.id);
+        const untriggered = model.requests
+          .slice(before)
+          .find(({ body, plan }) => body.model === 'parent' && plan);
+        assert(untriggered, 'No request for plain first turn');
+        assert.doesNotMatch(
+          JSON.stringify(untriggered.body),
+          /## Council\b|Seats:|councillor-/,
+        );
         const alpha = model.plan('child', [{ text: 'COUNCIL_ALPHA_EVIDENCE' }]);
         const beta = model.plan('child', [{ text: 'COUNCIL_BETA_EVIDENCE' }]);
-        await host.runTools(
+        const start = model.requests.length;
+        const review = model.plan('parent', [
+          subagent(alpha, { agent: 'councillor-alpha' }),
+          subagent(beta, { agent: 'councillor-beta' }),
+          { text: 'COUNCIL_SEATS_LAUNCHED' },
+        ]);
+        await host.prompt(
           parent.id,
-          [
-            subagent(alpha, { agent: 'councillor-alpha' }),
-            subagent(beta, { agent: 'councillor-beta' }),
-          ],
-          'COUNCIL_SEATS_LAUNCHED',
+          `${review}\nPlease give the proposed design a second opinion.`,
         );
+        await host.contains(parent.id, 'COUNCIL_SEATS_LAUNCHED');
+        const requested = model.requests
+          .slice(start)
+          .find(({ body, plan }) => body.model === 'parent' && plan);
+        assert(requested, 'No request for keyword-triggered Council');
+        assert.doesNotMatch(
+          JSON.stringify({
+            system: requested.body.messages.filter(
+              ({ role }) => role === 'system',
+            ),
+            tools: requested.body.tools,
+          }),
+          /## Council\b|Seats:|councillor-/,
+        );
+        for (const message of requested.body.messages)
+          if (!JSON.stringify(message).includes('## Council Mode'))
+            assert.doesNotMatch(JSON.stringify(message), /councillor-/);
+        const requestedUser = JSON.stringify(
+          requested.body.messages.filter(({ role }) => role === 'user'),
+        );
+        assert.equal(requestedUser.split('## Council Mode').length - 1, 1);
+        assert.match(
+          requestedUser,
+          /When the conversation calls for multi-model consensus, run this procedure:/,
+        );
+        assert.match(requestedUser, /councillor-alpha, councillor-beta/);
+        assert.match(requestedUser, /\bjudge\b/);
         await host.contains(parent.id, 'COUNCIL_ALPHA_EVIDENCE');
         await host.contains(parent.id, 'COUNCIL_BETA_EVIDENCE');
         await host.idle(parent.id);
+        const replayed = model.requests
+          .slice(start)
+          .find(
+            ({ body, plan, index }) =>
+              body.model === 'parent' && plan === requested.plan && index === 1,
+          );
+        assert(replayed, 'No replayed request for keyword-triggered Council');
+        assert.doesNotMatch(
+          JSON.stringify({
+            system: replayed.body.messages.filter(
+              ({ role }) => role === 'system',
+            ),
+            tools: replayed.body.tools,
+          }),
+          /## Council\b|Seats:|councillor-/,
+        );
+        const replayedUser = JSON.stringify(
+          replayed.body.messages.filter(({ role }) => role === 'user'),
+        );
+        assert.equal(replayedUser.split('## Council Mode').length - 1, 1);
         const seats = host.children(parent.id);
         assert.deepEqual(seats.map((seat) => seat.agent).sort(), [
           'councillor-alpha',
@@ -2124,7 +2287,7 @@ async function refusalFallback(
     const parent = await host.create('refusal chain');
     await checkCase(
       results,
-      'native 2.3: two consecutive refusals continue once and the host delivers the result once',
+      'native 2.4: two consecutive refusals continue once and the host delivers the result once',
       async () => {
         const requestOffset = model.requests.length;
         // Hold the parent inside its second model call so every child period
@@ -2459,7 +2622,7 @@ async function selfCheck() {
     assert.equal(pluginConfig('off').backgroundJobs?.mode, 'off');
     assert('plugins' in hostConfig('/tmp/opencode/local-only', model));
     assert(!('plugin' in hostConfig('/tmp/opencode/local-only', model)));
-    assert.equal(HOST_VERSION, '2.3.2');
+    assert.equal(HOST_VERSION, '2.4.3');
     assert.deepEqual(subagent('Local', { sessionID: 'ses_local' }).input, {
       agent: 'explorer',
       description: 'Local lifecycle verification',
@@ -2567,6 +2730,12 @@ async function main() {
     if (options.modes.includes('off')) {
       await councilAndObserver(
         path.join(root, 'council-observer'),
+        installed,
+        model,
+        results,
+      );
+      await nativePromptFidelity(
+        path.join(root, 'native-prompt-fidelity'),
         installed,
         model,
         results,

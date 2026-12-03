@@ -97,6 +97,84 @@ describe('plugin feature gates through exported hooks', () => {
       ...(hostFlavor ? { hostFlavor } : {}),
     } as never);
 
+  test.each([
+    [[], true],
+    [['council-inject'], false],
+  ] as const)(
+    'Council disabled_hooks %j leave verified seat assembly enabled',
+    async (disabled, injectsProcedure) => {
+      await configure({
+        council: { presets: { default: { red: { model: 'test/seat' } } } },
+        backgroundJobs: { mode: 'off' },
+        disabled_hooks: ['phase-reminder', ...disabled],
+        marketplace: { enabled: false },
+      });
+      const readSession = mock(async () => ({
+        data: {
+          id: 'ses_seat',
+          parentID: 'ses_parent',
+          agent: 'councillor-red',
+          outcome: 'succeeded',
+          time: { idle: 90 },
+        },
+      }));
+      const readMessages = mock(async () => ({
+        data: [
+          {
+            info: { id: 'user-50', role: 'user', time: { created: 50 } },
+          },
+          {
+            info: {
+              id: 'answer-60',
+              role: 'assistant',
+              time: { created: 60, completed: 61 },
+            },
+            parts: [{ type: 'text', text: 'Seat answer.\n  Indented detail.' }],
+          },
+        ],
+      }));
+      const client = createClient();
+      Object.assign(client.session, {
+        get: readSession,
+        messages: readMessages,
+      });
+      const hooks = await createHooks('v2', client);
+      try {
+        const messages = [
+          {
+            info: {
+              role: 'user',
+              agent: 'orchestrator',
+              sessionID: 'ses_parent',
+              id: 'msg_council',
+            },
+            parts: [{ type: 'text', text: 'run a council on this design' }],
+          },
+        ];
+        await hooks['experimental.chat.messages.transform']?.(
+          {} as never,
+          { messages } as never,
+        );
+        expect(JSON.stringify(messages).includes('## Council Mode')).toBe(
+          injectsProcedure,
+        );
+        const prompt = 'Review the design\nSeats: ses_seat';
+        const output = { args: { subagent_type: 'council', prompt } };
+        await hooks['tool.execute.before']?.(
+          { tool: 'task', sessionID: 'ses_parent', callID: 'call-council' },
+          output,
+        );
+        expect(readSession).toHaveBeenCalledTimes(1);
+        expect(readMessages).toHaveBeenCalledTimes(1);
+        expect(output.args.prompt).toBe(
+          'Review the design\n\n## Seat: councillor-red\nSeat answer.\n  Indented detail.',
+        );
+      } finally {
+        await hooks.dispose?.();
+      }
+    },
+  );
+
   for (const [label, options, enabled] of [
     ['enabled', { disabled_tools: [] }, true],
     ['tool disabled', {}, false],

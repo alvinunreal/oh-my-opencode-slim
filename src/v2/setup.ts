@@ -4,8 +4,8 @@
  * Returns the `setup(ctx)` function v2 calls via `default.setup`. The setup
  * wraps the existing v1 factory (reusing ALL build logic) and translates the
  * returned v1 `Hooks` into v2 registrations: agent/tool/command transforms,
- * a single session context hook (system/messages transforms, chat.message
- * tracking, and interview + generic command marker dispatch), the native
+ * a single session context hook (messages transform, chat.message tracking,
+ * and interview + generic command marker dispatch), the native
  * `session.prompt` hook (once-per-admission chat.message fidelity), the
  * native `session.model.request` hook (v1 chat.headers — Copilot
  * initiator header), tool execute hooks, and the event stream. Session
@@ -136,7 +136,6 @@ import type {
   V2PermissionRule,
   V2SessionCompactionEvent,
   V2SessionContextEvent,
-  V2SessionGenerateEvent,
   V2SessionModelRequestEvent,
   V2SessionPromptEvent,
   V2ToolAfterEvent,
@@ -269,11 +268,6 @@ export interface V2SessionContextHandlerDeps {
   sessionContext?: (
     sessionID: string,
   ) => Promise<Array<Record<string, unknown>> | undefined>;
-  /** v1 `experimental.chat.system.transform` hook. */
-  systemTransform?: (
-    input: unknown,
-    output: { system: string[] },
-  ) => Promise<void>;
   /** v1 `experimental.chat.messages.transform` hook. The second `hints`
    * argument carries request-scoped facts the v1 signature has no slot for
    * (currently the model this exact request will run on, so image routing
@@ -358,61 +352,27 @@ export function attributeAgentsByHistory(
   return attribution;
 }
 
-/** The request-shaping steps shared by the `context` and `generate` session
- * hooks: the v1 system transform and the session-frozen runtime profile. */
-type ShapingStepDeps = Pick<
-  V2SessionContextHandlerDeps,
-  'systemTransform' | 'applyRuntimeProfile'
->;
-
-/** System transform step: v2 SystemPart[] -> v1 string[] -> mutate -> back.
- * Shared verbatim by both hooks so the shaped system bytes are identical;
- * the per-step guard and log line match the original context handler. */
-async function applySystemTransform(
-  event: V2SessionContextEvent,
-  deps: Pick<ShapingStepDeps, 'systemTransform'>,
-): Promise<void> {
-  if (deps.systemTransform && Array.isArray(event.system)) {
-    try {
-      const sysStrings = event.system.map((s) => s.text ?? '');
-      await deps.systemTransform(
-        // Forward the request-scoped agent so the transform can tell a
-        // real orchestrator request from an auxiliary (title/compaction)
-        // request running in the same session. When absent, the transform
-        // falls back to a structural heuristic.
-        { sessionID: event.sessionID, agent: event.agent },
-        { system: sysStrings },
-      );
-      event.system = sysStrings.map((text) => ({
-        type: 'text' as const,
-        text,
-      }));
-    } catch (err) {
-      log('[v2] system transform bridge failed', String(err));
-    }
-  }
-}
-
 /** Session-frozen runtime-profile step: a captured child session gets its
  * profile's temperature/provider options on the request `options` record.
  * Model/variant travel through session.switchModel at capture time;
- * system/messages/tools stay byte-stable. */
+ * system/messages/tools stay byte-stable. Shared by the `context` and
+ * `generate` hooks so both request kinds see identical options. */
 async function applyRuntimeProfileStep(
   event: V2SessionContextEvent,
-  deps: Pick<ShapingStepDeps, 'applyRuntimeProfile'>,
+  applyRuntimeProfile: V2SessionContextHandlerDeps['applyRuntimeProfile'],
 ): Promise<void> {
-  if (deps.applyRuntimeProfile) {
-    try {
-      await deps.applyRuntimeProfile(event);
-    } catch (err) {
-      log('[v2] runtime profile apply failed', String(err));
-    }
+  if (!applyRuntimeProfile) return;
+  try {
+    await applyRuntimeProfile(event);
+  } catch (err) {
+    log('[v2] runtime profile apply failed', String(err));
   }
 }
 
 /** Build the single `ctx.session.hook("context")` handler: interview marker
  * bridge, generic command marker dispatch, chat.message agent tracking, and
- * the v1 system/messages transforms — each independently try/catch-guarded. */
+ * the v1 messages transform — each independently try/catch-guarded. The
+ * native system parts are host-owned and never rewritten. */
 export function createSessionContextHandler(
   deps: V2SessionContextHandlerDeps,
 ): (event: V2SessionContextEvent) => Promise<void> {
@@ -468,8 +428,6 @@ export function createSessionContextHandler(
         log('[v2] chat.message bridge failed', String(err));
       }
     }
-    // System transform: v2 SystemPart[] -> v1 string[] -> mutate -> back.
-    await applySystemTransform(event, deps);
     // Messages transform: v2 Message.content -> v1 {info, parts} -> back.
     // Pass the full v2 message as `info` (preserves id/metadata identity;
     // isMessageWithParts only needs info.role + parts) with content as
@@ -652,32 +610,7 @@ export function createSessionContextHandler(
       }
     }
     // Session-frozen runtime profile (options record only).
-    await applyRuntimeProfileStep(event, deps);
-  };
-}
-
-/** Build the `ctx.session.hook("generate")` handler (issue #1934).
- *
- * Upstream fires `session.generate` requests through the `generate` session
- * hook instead of `context`, with the identical mutable
- * `system`/`messages`/`options`/`tools` payload built from the same
- * `SessionModelRequest.baseTranscript` as the primary loop. Without a
- * bridge, a warm-up generate request never received the orchestrator system
- * prompt, `collapseSystemInPlace`, or the session-frozen runtime-profile
- * options, and its prompt prefix could not match the primary request (a
- * provider cache miss on every such request). Only the two idempotent
- * shaping steps replay here: messages shaping is turn-state dependent
- * (injection gates, volatile tails, per-turn breakpoints) and is NOT
- * replayed, and `title`/`compaction` stay unshaped on purpose so
- * orchestrator instructions never enter title/summarization requests. The
- * shaped system bytes are intentionally identical to the primary path —
- * that byte parity is the point of the bridge. */
-export function createSessionGenerateHandler(
-  deps: ShapingStepDeps,
-): (event: V2SessionGenerateEvent) => Promise<void> {
-  return async (event) => {
-    await applySystemTransform(event, deps);
-    await applyRuntimeProfileStep(event, deps);
+    await applyRuntimeProfileStep(event, deps.applyRuntimeProfile);
   };
 }
 
@@ -3237,16 +3170,13 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         log('[v2] bundled skill registration failed', String(err));
       }
 
-      // ── Session context hook: command markers + system/messages transforms ──
+      // ── Session context hook: command markers + messages transform ──
       // One registration handles: the interview marker bridge, generic command
       // marker dispatch (deepwork/reflect), chat.message agent tracking
       // (or agent/model discovery when the native prompt hook is active), and
-      // the v1 system/messages transforms.
+      // the v1 messages transform. System parts stay host-owned.
       const commandBefore = v1Hooks['command.execute.before'] as
         | V1CommandBeforeHook
-        | undefined;
-      const systemTransform = v1Hooks['experimental.chat.system.transform'] as
-        | ((i: unknown, o: { system: string[] }) => Promise<void>)
         | undefined;
       const messagesTransform = v1Hooks[
         'experimental.chat.messages.transform'
@@ -3564,7 +3494,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           // Per-message agent attribution source: durable agent-switched
           // markers in the stored, compaction-bounded history stream.
           sessionContext: sessionContextRead,
-          systemTransform,
           messagesTransform,
           refusalRecovery: v1Hooks[
             'v2.refusalRecovery'
@@ -3576,14 +3505,14 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         log('[v2] session context hook registered');
 
         // v2 session.generate: auxiliary generate requests (e.g. warm-up)
-        // get the same system/profile shaping as the primary loop so their
-        // prompt prefix stays cacheable — see createSessionGenerateHandler.
+        // get the same session-frozen runtime-profile options as the primary
+        // loop. System parts and messages stay exactly as the host built
+        // them: the host owns prompt assembly and serialization.
         const generateReg = await ctx.session.hook(
           'generate',
-          createSessionGenerateHandler({
-            systemTransform,
-            applyRuntimeProfile,
-          }),
+          async (event) => {
+            await applyRuntimeProfileStep(event, applyRuntimeProfile);
+          },
         );
         disposers.push(() => generateReg.dispose());
         log('[v2] generate bridge registered (session.generate)');

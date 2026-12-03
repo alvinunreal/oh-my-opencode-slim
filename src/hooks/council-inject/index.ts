@@ -76,45 +76,49 @@ export function matchesCouncilTrigger(text: string): boolean {
   return COUNCIL_TRIGGER_PATTERN.test(clean);
 }
 
-/** Delegation wording subset needed to render the dispatch examples.
- * Structurally typed so the hooks layer does not import from src/v2. */
-export interface CouncilWording {
-  tool: string;
-  agentParam: string;
-  /** The session-ID parameter name the seat dispatches return (v2
-   * `sessionID`, v1 `task_id`) — step 4 names it so the model knows
-   * exactly which value to list on the Seats line. */
-  resumeParam: string;
+/** Construction-time Council identity for the injected procedure. */
+export interface CouncilModeOptions {
+  /** Native delegation wording for the host flavor. Structurally typed so
+   * the hooks layer does not import from src/v2. */
+  wording: {
+    tool: string;
+    agentParam: string;
+    /** The session-ID parameter name the seat dispatches return (v2
+     * `sessionID`, v1 `task_id`) — step 4 names it so the model knows
+     * exactly which value to list on the Seats line. */
+    resumeParam: string;
+  };
+  /** Effective seat agent names (configured display names included). The
+   * keyword-triggered procedure is the only publisher of the seat list. */
+  seatNames: readonly string[];
+  /** Effective council synthesizer agent name (configured display name/ID). */
+  synthesisAgent: string;
 }
 
 /**
- * Build the Council Mode dispatch block. Pure function of the delegation
- * vocabulary — a construction-time constant, so the rendered bytes are
- * stable for the lifetime of the plugin generation.
+ * Build the Council Mode dispatch block. Pure function of the construction-
+ * time options, so the rendered bytes are stable for the lifetime of the
+ * plugin generation.
  *
- * Deliberately terse: the orchestrator is a strong model, seat names live
- * in the orchestrator's static seat pointer, and the tool schemas document
- * themselves, so the block only carries what the model cannot infer —
- * the gate condition, the dispatch shape, and the councillors' capability
- * boundary. The gate sentence is descriptive, not restrictive ("when the
- * conversation calls for it"), so weaker models still run the procedure
- * on a genuine ask while stronger models can decline incidental mentions.
+ * Deliberately terse: seat names are published here on demand, and the tool
+ * schemas document themselves, so the block only carries what the model
+ * cannot infer — the gate condition, the dispatch shape with concrete
+ * targets, and the councillors' capability boundary. The gate sentence is
+ * descriptive, not restrictive ("when the
+ * conversation calls for it"), so weaker models still run the procedure on
+ * a genuine ask while stronger models can decline incidental mentions.
  */
-export function buildCouncilModeBlock(wording: CouncilWording): string {
+export function buildCouncilModeBlock(options: CouncilModeOptions): string {
+  const { wording, seatNames, synthesisAgent } = options;
   return [
     '## Council Mode',
     '',
     'When the conversation calls for multi-model consensus, run this procedure:',
-    '1. Embed a brief summary of needed context into each seat prompt (seats receive only their prompt).',
-    `2. Dispatch the question to every seat in the ## Council roster in parallel — one ${wording.tool}() call per seat, ${wording.agentParam}=<exact roster name>; seats run their own preset models.`,
-    '3. Collect all responses; retry an empty seat once; mark failed seats; do not wait on stragglers.',
-    `4. Call ${wording.tool}(${wording.agentParam}='council', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line listing each seat's returned ${wording.resumeParam}>) — the harness attaches their responses; do not paste them.`,
+    '1. Include brief context in each seat prompt (seats receive only their prompt).',
+    `2. Ask these seats in parallel: ${seatNames.join(', ')} — one ${wording.tool}() call per seat, ${wording.agentParam}=<exact name>; seats use their preset models.`,
+    '3. Collect replies; retry empty seats once; mark missing seats; do not wait on stragglers.',
+    `4. Call ${wording.tool}(${wording.agentParam}='${synthesisAgent}', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line of returned ${wording.resumeParam}s>) — the harness attaches verified responses; do not paste them.`,
   ].join('\n');
-}
-
-interface CouncilInjectOptions {
-  /** Native delegation wording for the host flavor (construction-time). */
-  wording: CouncilWording;
 }
 
 /**
@@ -127,12 +131,12 @@ interface CouncilInjectOptions {
  *
  * `view` is an internal wiring argument (see ../message-transform-view): the
  * root transform passes the request-local view so the latest-user lookup and
- * both user scans reuse one traversal. When omitted the hook builds its own
- * view; `resolveView` rebuilds when the view's identity or length no longer
+ * user scans reuse one traversal. When omitted the hook builds its own view;
+ * `resolveView` rebuilds when the view's identity or length no longer
  * matches the array.
  */
-export function createCouncilInjectHook(options: CouncilInjectOptions) {
-  const block = formatSystemReminder(buildCouncilModeBlock(options.wording));
+export function createCouncilInjectHook(options: CouncilModeOptions) {
+  const block = formatSystemReminder(buildCouncilModeBlock(options));
 
   return {
     'experimental.chat.messages.transform': async (
