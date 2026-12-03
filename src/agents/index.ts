@@ -619,7 +619,8 @@ function buildCustomAgentDefinition(
         name,
         override.prompt,
         filePrompt,
-        appendTaskRejectionInstruction(`You are the ${name} specialist.`),
+        `Complete the delegated task within its stated scope and constraints.
+Report the result and blockers; ask the caller when required inputs are missing.`,
         fileAppendPrompt,
       ),
     },

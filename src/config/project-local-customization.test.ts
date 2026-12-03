@@ -304,6 +304,32 @@ describe('Project-local customization - 15 core cases', () => {
     expect(oracle?.config.prompt).toBe('replacement prompt\n\nappend prompt');
   });
 
+  test('custom agent factory preserves fallback, append and replacement', () => {
+    const base = `Complete the delegated task within its stated scope and constraints.
+Report the result and blockers; ask the caller when required inputs are missing.`;
+    const append = '附加用户约束。\n保留原文和换行。';
+    const replacement = '自定义角色原文。\n只检查指定输入。';
+    const config = { agents: { reviewer: { model: 'openai/gpt-4o' } } };
+    let agents = createAgents(runtimeFor(config));
+    expect(
+      agents.find((agent) => agent.name === 'reviewer')?.config.prompt,
+    ).toBe(base);
+
+    const promptDir = path.join(tempDir, 'opencode', 'oh-my-opencode-slim');
+    fs.mkdirSync(promptDir, { recursive: true });
+    fs.writeFileSync(path.join(promptDir, 'reviewer_append.md'), append);
+    agents = createAgents(runtimeFor(config));
+    expect(
+      agents.find((agent) => agent.name === 'reviewer')?.config.prompt,
+    ).toBe(`${base}\n\n${append}`);
+
+    fs.writeFileSync(path.join(promptDir, 'reviewer.md'), replacement);
+    agents = createAgents(runtimeFor(config));
+    expect(
+      agents.find((agent) => agent.name === 'reviewer')?.config.prompt,
+    ).toBe(`${replacement}\n\n${append}`);
+  });
+
   // Test Case 5: Inline built-in prompt is accepted and used
   test('5. Inline built-in prompt is accepted and used', () => {
     const config = {

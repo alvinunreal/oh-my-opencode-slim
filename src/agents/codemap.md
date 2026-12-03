@@ -45,7 +45,7 @@ change. Shared capabilities/ID schemas do not load the full manifest graph.
 1. **Agent creation**: `createAgents(config)` instantiates all agents with merged configuration
 2. **Dynamic councillors**: `buildCouncillorAgents()` (`council-agents.ts`) creates one `councillor-<name>` subagent per council preset seat, attaching `_modelArray` fallback chains for multi-model councillors
 3. **Permission application**: `applyDefaultPermissions()` emits generated `allow` grants only for tools this generation registers, while preserving generated denies (the v2 base allows unmatched names). `question`, task tools, and interview submission stay primary-scoped by default — a parked child question has no headless answerer (explicit per-agent config wins). `task_report` is available to subagents by default except for agents whose factory map already denies `'*'` (Observer and councillors); its runtime still requires a host-confirmed parent session. Marketplace/ACP/AST grants follow their registration gates, and `disabled_tools: ["acp_run"]` also removes the wrappers that could call it. It then adds skill grants on top of each agent's map, preserving key order
-4. **Task-rejection instruction**: `appendTaskRejectionInstruction()` appends the "outside your role" instruction to specialist prompts (`task-rejection.ts`)
+4. **Task scope**: Built-in specialists, ACP wrappers and councillors use `appendTaskRejectionInstruction()` (`task-rejection.ts`). A custom agent with no replacement prompt instead completes the delegated scope and reports missing inputs to the caller.
 5. **Display name injection**: Orchestrator prompt rewrites `@agent` mentions to user-configured display names
 6. **Configuration export**: `getAgentConfigs()` converts `AgentDefinition` to OpenCode SDK format with classification metadata
 
@@ -157,7 +157,7 @@ a stock specialist directory. It still lists exact hidden Council seat IDs.
 - `council.ts` - Multi-model consensus synthesis agent (synthesis only)
 - `councillor.ts` - Read-only council advisor (internal)
 - `council-agents.ts` - Dynamic `councillor-<name>` agent builders from council presets
-- `task-rejection.ts` - Task-rejection instruction appended to specialist prompts
+- `task-rejection.ts` - Shared role guard for built-in specialists, ACP wrappers and councillors
 - `permissions.ts` - Permission factory for read-only agents
 
 ## Design Patterns
