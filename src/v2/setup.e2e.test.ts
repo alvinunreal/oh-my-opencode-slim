@@ -32,6 +32,7 @@ import {
 import * as fs from 'node:fs';
 import { existsSync, readdirSync as readDirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import type { BundledSkillInfo } from '../cli/custom-skills';
@@ -481,6 +482,165 @@ describe('createV2Setup e2e', () => {
     Object.assign(process.env, originalEnv);
     await rm(fixtureRoot, { recursive: true, force: true });
   });
+
+  test('ast-grep tools follow the moved child session directory', async () => {
+    // Isolate real CLI execution from process-wide mocks in other suites.
+    if (!process.env.OMOS_AST_MOVE_CHILD) {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          'test',
+          import.meta.path,
+          '-t',
+          'ast-grep tools follow the moved child session directory',
+        ],
+        {
+          env: { ...process.env, OMOS_AST_MOVE_CHILD: '1' },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      );
+      const [stdout, stderr, exit] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect({ exit, stdout, stderr }).toEqual(
+        expect.objectContaining({ exit: 0 }),
+      );
+      return;
+    }
+
+    const { setSgCliPath } = await import('../tools/ast-grep/constants');
+    setSgCliPath(
+      path.join(
+        path.dirname(
+          createRequire(import.meta.url).resolve('@ast-grep/cli/package.json'),
+        ),
+        process.platform === 'win32' ? 'ast-grep.exe' : 'ast-grep',
+      ),
+    );
+    const movedDir = path.join(fixtureRoot, 'moved');
+    await mkdir(movedDir);
+    const original = 'console.log("server");\n';
+    const moved = 'console.log("moved");\n';
+    await Bun.write(path.join(projectDir, 'sample.js'), original);
+    await Bun.write(path.join(movedDir, 'sample.js'), moved);
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const reads: string[] = [];
+    let sessionDirectory = projectDir;
+    ctx.session.get = async ({ sessionID }) => {
+      reads.push(sessionID);
+      return { id: sessionID, location: { directory: sessionDirectory } };
+    };
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const search = calls.toolAdds.find(
+        (tool) => tool.name === 'ast_grep_search',
+      );
+      const replace = calls.toolAdds.find(
+        (tool) => tool.name === 'ast_grep_replace',
+      );
+      expect(search).toBeDefined();
+      expect(replace).toBeDefined();
+      if (!search || !replace) throw new Error('ast-grep tools not registered');
+      const input = { pattern: 'console.log($$$ARGS)', lang: 'javascript' };
+      const context = { sessionID: 'ses_child' };
+      expect(
+        ((await search.execute(input, context)) as { content: string }).content,
+      ).toContain('server');
+      sessionDirectory = movedDir;
+      const found = (await search.execute(input, context)) as {
+        content: string;
+      };
+      expect(found.content).toContain('moved');
+      expect(found.content).not.toContain('server');
+      const rewritten = (await replace.execute(
+        { ...input, rewrite: 'console.error($$$ARGS)', dryRun: false },
+        context,
+      )) as { content: string };
+      expect(rewritten.content).toContain('[APPLIED]');
+      expect(await Bun.file(path.join(projectDir, 'sample.js')).text()).toBe(
+        original,
+      );
+      expect(await Bun.file(path.join(movedDir, 'sample.js')).text()).toBe(
+        moved.replace('console.log', 'console.error'),
+      );
+      expect(reads).toEqual(['ses_child', 'ses_child', 'ses_child']);
+
+      const status = calls.toolAdds.find((tool) => tool.name === 'task_status');
+      expect(status).toBeDefined();
+      await expect(status?.execute({}, context)).rejects.toThrow(
+        'requires sessionID',
+      );
+      expect(reads).toEqual(['ses_child', 'ses_child', 'ses_child']);
+
+      ctx.session.get = async ({ sessionID }) => ({
+        data: { id: sessionID, location: { directory: movedDir } },
+      });
+      expect(
+        (
+          (await search.execute(
+            { ...input, pattern: 'console.error($$$ARGS)' },
+            context,
+          )) as { content: string }
+        ).content,
+      ).toContain('moved');
+
+      ctx.session.get = async () => {
+        throw new Error('lookup failed');
+      };
+      await expect(
+        replace.execute(
+          { ...input, rewrite: 'console.error($$$ARGS)', dryRun: false },
+          context,
+        ),
+      ).rejects.toThrow('lookup failed');
+      ctx.session.get = async () => ({
+        id: 'ses_other',
+        location: { directory: projectDir },
+      });
+      await expect(
+        replace.execute(
+          { ...input, rewrite: 'console.error($$$ARGS)', dryRun: false },
+          context,
+        ),
+      ).rejects.toThrow('invalid session location');
+      ctx.session.get = async () => ({
+        id: 'ses_child',
+        location: { directory: 'relative' },
+      });
+      await expect(search.execute(input, context)).rejects.toThrow(
+        'invalid session location',
+      );
+      ctx.session.get = async () => ({
+        id: 'ses_child',
+        directory: projectDir,
+      });
+      await expect(
+        replace.execute(
+          { ...input, rewrite: 'console.error($$$ARGS)', dryRun: false },
+          context,
+        ),
+      ).rejects.toThrow('invalid session location');
+      await expect(search.execute(input, {})).rejects.toThrow(
+        'missing session ID',
+      );
+      expect(await Bun.file(path.join(projectDir, 'sample.js')).text()).toBe(
+        original,
+      );
+      expect(await Bun.file(path.join(movedDir, 'sample.js')).text()).toBe(
+        moved.replace('console.log', 'console.error'),
+      );
+
+      delete ctx.session.get;
+      expect(
+        ((await search.execute(input, context)) as { content: string }).content,
+      ).toContain('server');
+    } finally {
+      await cleanup();
+    }
+  }, 30_000);
 
   test('registers agents, tools, commands, mcp, and hooks on a full ctx', async () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
