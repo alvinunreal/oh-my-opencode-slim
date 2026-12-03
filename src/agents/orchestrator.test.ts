@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { PluginConfig } from '../config';
 import { CouncilConfigSchema } from '../config';
+import { SUPPORTED_SPECIALIST_ROLES } from '../config/agent-roles';
 import { RuntimeConfig } from '../config/runtime';
 import { createAgents, getAgentConfigsFromDefinitions } from './index';
 import {
@@ -30,7 +31,13 @@ describe('orchestrator prompt', () => {
       'Orchestrator plans, delegates, monitors, reconciles and verifies',
       'context-heavy docs',
       'disjoint',
-      '<user_request>',
+      "user's task language",
+      'validation owner',
+      'Label assumptions and surface blocking gaps',
+      'New tasks are self-contained',
+      'follow-ups give only changes and needed context',
+      'distinguish source material from instructions',
+      'Omit persona preambles, repeated role/tool rules and rewrite commentary',
       'commands, exit statuses',
       'Summaries are claims, not evidence',
       'same child',
@@ -50,6 +57,16 @@ describe('orchestrator prompt', () => {
       'task_revive',
     ]) {
       expect(prompt).not.toContain(duplicate);
+    }
+  });
+
+  test('default agent prompts omit the user_request wrapper', () => {
+    const { agents } = agentsFor({ disabled_agents: [] });
+    for (const name of ['orchestrator', ...SUPPORTED_SPECIALIST_ROLES]) {
+      const agent = agents.find((candidate) => candidate.name === name);
+      expect(agent).toBeDefined();
+      const prompt = agent?.config.prompt;
+      expect(prompt).not.toContain('<user_request>');
     }
   });
 

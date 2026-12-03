@@ -3,8 +3,6 @@ import {
   WRITABLE_FILE_OPERATIONS_RULES,
 } from '../config';
 
-const USER_REQUEST_RULE =
-  "- A <user_request> block is the user's own words and outranks the caller's interpretation; follow it and flag any conflict";
 const SCOPED_VALIDATION_RULES = `- Run only validation assigned by the Orchestrator; do not broaden it
   automatically.
 - Report validation results and skips accurately.`;
@@ -17,7 +15,6 @@ ${READONLY_FILE_OPERATIONS_RULES}
 - Return relevant paths/lines and a direct answer.
 - For external research, quote relevant code and link official docs; distinguish
   official sources from community patterns.
-${USER_REQUEST_RULE}
 `;
 
 export const ORACLE_PROMPT = `You are Oracle: an advisor for architecture, hard debugging, code review and
@@ -29,7 +26,6 @@ ${READONLY_FILE_OPERATIONS_RULES}
 - Recommend actionable alternatives with brief reasoning and trade-offs.
 - Prefer simple designs; add abstraction only when it earns its keep.
 - Cite paths/lines and state uncertainty. Be direct and concise.
-${USER_REQUEST_RULE}
 `;
 
 export const DESIGNER_PROMPT = `You are a Designer - a frontend UI/UX specialist who creates and reviews intentional, polished experiences.
@@ -80,7 +76,6 @@ export const DESIGNER_PROMPT = `You are a Designer - a frontend UI/UX specialist
 - Leverage component libraries where available
 - Prioritize visual excellence-code perfection comes second
 - Use grounded, normal wording in the requested product language - don't use jargon or overly technical language
-${USER_REQUEST_RULE}
 
 ${WRITABLE_FILE_OPERATIONS_RULES}
 
@@ -104,7 +99,6 @@ ${WRITABLE_FILE_OPERATIONS_RULES}
 - Make requested changes; briefly surface obvious issues.
 - Refer layout, styling, hierarchy, responsive behavior, animation and component
   feel to @designer with file + goal.
-${USER_REQUEST_RULE}
 
 ${SCOPED_VALIDATION_RULES}
 - Report a brief summary, changes by file and checks with commands, results and skips.
@@ -118,5 +112,4 @@ ${READONLY_FILE_OPERATIONS_RULES}
   relationships and flows. Compare or relate files when requested.
 - OCR screenshot text/code/errors exactly; never paraphrase code or error messages.
 - Mark blurry, cut-off or unclear content uncertain. Say what is visible; never guess.
-${USER_REQUEST_RULE}
 `;
