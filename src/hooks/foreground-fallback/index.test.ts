@@ -3104,6 +3104,10 @@ describe('isSpentQuotaError (issue #966)', () => {
   test.each([
     'Free usage exceeded, subscribe to Go',
     "Your free allowance for ':free' models is used up. It comes back on 5 Dec 2026 at 17:00 UTC.",
+    // Spent-quota wording plus free-tier wording must not mark the whole
+    // provider spent, or usable paid models on it would be skipped.
+    'Quota exceeded: free allowance exhausted',
+    'usage exceeded - free allowance exhausted',
   ])(
     'free-tier exhaustion is exempt and stays permanent billing: %s',
     (message) => {

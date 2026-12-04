@@ -399,7 +399,7 @@ function failoverCarriers(err: Record<string, unknown>): string[] {
  * upstream routes it as permanent billing (immediate failover, budget skip).
  */
 const FREE_TIER_BILLING_PATTERN =
-  /free usage exceeded|subscribe to go|free allowance[^.]*used up|free_tier_limit_reached/i;
+  /free usage exceeded|subscribe to go|free allowance[^.]*\b(?:used up|exhausted)\b|free_tier_limit_reached/i;
 
 export function isSpentQuotaError(error: unknown): boolean {
   if (typeof error === 'string') {
