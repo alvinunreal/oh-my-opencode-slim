@@ -639,6 +639,83 @@ describe('v2 setup feature gates', () => {
     20_000,
   );
 
+  test('Council recovers from a catalog failure without sending an unshaped request', async () => {
+    await writeProjectConfig({
+      backgroundJobs: { mode: 'off' },
+      tui: false,
+      marketplace: { enabled: false },
+      interview: { enabled: false },
+      disabled_agents: ['orchestrator', 'observer'],
+      disabled_hooks: DISABLED_HOOKS_VALUES.filter(
+        (name) => name !== 'council-inject',
+      ),
+      disabled_commands: ['deepwork', 'reflect'],
+      council: { presets: { default: { alpha: { model: 'test/seat' } } } },
+    });
+    const { ctx, contextHooks } = makeCtx(projectDir);
+    const list = spyOn(ctx.agent, 'list')
+      .mockRejectedValueOnce(new Error('temporary host catalog failure'))
+      .mockResolvedValue({ data: [{ id: 'build', mode: 'primary' }] });
+    ctx.session.update = async () => ({});
+    const inputs: string[] = [];
+    const messageID = (index: number) => `msg_catalog_${index}`;
+    ctx.session.context = async () =>
+      inputs.map((text, index) => ({
+        id: messageID(index),
+        type: 'user',
+        text,
+      }));
+
+    const request = () => ({
+      sessionID: 'ses_catalog_recovery',
+      agent: 'build',
+      model: {},
+      system: [],
+      tools: {},
+      messages: inputs.map((text, index) => ({
+        id: messageID(index),
+        role: 'user',
+        content: [{ type: 'text', text }],
+      })),
+    });
+
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const context = contextHooks[0];
+      if (!context) throw new Error('session:context hook not captured');
+      inputs.push('Review the design.');
+      await context(request() as never);
+      expect(list).not.toHaveBeenCalled();
+
+      inputs.push('Get a second opinion.', 'Ask the council.');
+      const failed = request();
+      await expect(context(failed as never)).rejects.toThrow(
+        'Council agent catalog unavailable',
+      );
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(failed.messages.every(({ content }) => content.length === 1)).toBe(
+        true,
+      );
+
+      const recovered = request();
+      await context(recovered as never);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(recovered.messages[1].content[1]?.text).toContain(
+        '## Council Mode',
+      );
+      expect(recovered.messages[0].content).toEqual(failed.messages[0].content);
+      expect(recovered.messages[2].content).toHaveLength(1);
+
+      const replay = request();
+      await context(replay as never);
+      expect(replay).toEqual(recovered);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await cleanup();
+      list.mockRestore();
+    }
+  }, 20_000);
+
   test('off mode keeps delegation fully native: no admission capture hook', async () => {
     await writeProjectConfig({
       companion: { enabled: false },

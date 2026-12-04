@@ -145,6 +145,9 @@ The matcher skips fenced and inline code and does not trigger on slash
 commands. An incidental or negated mention can also attach the procedure;
 the hook does not dispatch agents.
 
+If the native agent catalog lookup fails, the Council request stops before
+inference. Retry the request after the host recovers; no plugin reload is needed.
+
 - **English**: `council` / `@council`, `councillor`, `consensus`,
   `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
   `several models`, `multi-model`, `multi-agent`, `panel`, `deliberate`,

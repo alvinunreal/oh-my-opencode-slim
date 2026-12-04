@@ -293,6 +293,8 @@ export interface V2SessionContextHandlerDeps {
   applyRuntimeProfile?: (event: V2SessionContextEvent) => void | Promise<void>;
 }
 
+class CouncilCatalogUnavailableError extends Error {}
+
 /** Keep primary options not superseded by the host's variant defaults. */
 function withoutVariantSettings(
   options: Record<string, unknown>,
@@ -630,6 +632,8 @@ export function createSessionContextHandler(
           }
         }
       } catch (err) {
+        // Sending the trigger without its block would make recovery rewrite history.
+        if (err instanceof CouncilCatalogUnavailableError) throw err;
         log('[v2] messages transform bridge failed', String(err));
       }
     }
@@ -3200,6 +3204,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const isCouncilCaller =
         v1Hooks['v2.hasCouncilInject'] === true
           ? async (sessionID: string, agent: string) => {
+              if ((await permissionRulesBridge?.parentOf(sessionID)) !== null)
+                return false;
               // The first trigger snapshots the finalized native directory for
               // this generation. Ordinary turns do not read the agent catalog.
               councilCallers ??= listHostAgents(ctx.agent)
@@ -3209,14 +3215,14 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       agents.filter(isVisiblePrimary).map(({ id }) => id),
                     ),
                 )
-                .catch((err) => {
-                  log('[v2] Council caller lookup failed', String(err));
-                  return new Set<string>();
+                .catch((cause) => {
+                  councilCallers = undefined;
+                  throw new CouncilCatalogUnavailableError(
+                    'Council agent catalog unavailable. Retry the request.',
+                    { cause },
+                  );
                 });
-              return (
-                (await councilCallers).has(agent) &&
-                (await permissionRulesBridge?.parentOf(sessionID)) === null
-              );
+              return (await councilCallers).has(agent);
             }
           : undefined;
       const chatMessage = v1Hooks['chat.message'] as
