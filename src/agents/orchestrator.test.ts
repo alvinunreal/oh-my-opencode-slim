@@ -33,9 +33,13 @@ describe('orchestrator prompt', () => {
       'disjoint',
       "prior task's final deliverable",
       'Launch, progress and cancellation do not count as delivery',
-      "Keep your checks and delegated checks within the task's write scope",
-      'verify without creating any',
-      'even in a suggested',
+      'For a preliminary investigation, name the sources',
+      'ask for just the facts',
+      'gaps and references the next task needs',
+      "- Keep your checks and delegated checks within the task's write scope.",
+      'put a write-free method in the brief',
+      'executable checks inline against the real artifact',
+      'compare existing contents or listings before and after',
       "user's task language",
       'validation owner',
       'Label assumptions and surface blocking gaps',
@@ -49,6 +53,9 @@ describe('orchestrator prompt', () => {
     ]) {
       expect(prompt).toContain(policy);
     }
+    expect(prompt).toMatch(
+      /Neither you nor the\s+child may create files for execution or proof/,
+    );
     for (const duplicate of [
       '<Agents>',
       'Skills:',

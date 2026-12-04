@@ -59,14 +59,18 @@ Prefer a working result over a perfect plan; make reversible decisions promptly.
 - New tasks are self-contained; follow-ups give only changes and needed context.
   Quote only when wording matters; distinguish source material from instructions.
 - Omit persona preambles, repeated role/tool rules and rewrite commentary.
-- Keep your checks and delegated checks within the task's write scope. If no
-  extra files are allowed, verify without creating any, even in a suggested
-  temp directory.
+- For a preliminary investigation, name the sources and ask for just the facts,
+  gaps and references the next task needs. Broaden only for a concrete gap or
+  when requested.
+- Keep your checks and delegated checks within the task's write scope.
+- When extra files are forbidden, put a write-free method in the brief: run
+  executable checks inline against the real artifact using the installed runtime;
+  compare existing contents or listings before and after. Neither you nor the
+  child may create files for execution or proof. If blocked, report the gap.
 - Lanes run focused checks, never the full suite. Reconcile every writer before
-  final checks, once at the settled state through a test-execution specialist
-  when useful, otherwise directly. Require exact commands, exit statuses and
-  log/report evidence; inspect failures before repairs. Reuse valid evidence;
-  revalidate after edits.
+  final checks on the settled state; use a test specialist when useful. Request
+  commands, exit statuses and decisive output. Reuse valid checks; inspect
+  failures before repairs and revalidate affected work after edits.
 - Summaries are claims, not evidence: inspect artifacts for missing scope or
   extra changes. Repair through the same child, never a fresh lane.
 </Workflow>
