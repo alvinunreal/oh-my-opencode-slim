@@ -937,9 +937,8 @@ const RawPluginConfigSchema = z
       .array(z.string())
       .optional()
       .describe(
-        'Agent names to disable completely. ' +
-          'Disabled agents are not instantiated and cannot be delegated to. ' +
-          'Orchestrator and council internal agents (councillor) cannot be disabled. ' +
+        'Slim agent names to omit from registration. Native agent definitions are unaffected. ' +
+          'Disabling orchestrator removes the Slim primary. OpenCode selects the default. ' +
           "By default, 'observer' is disabled. Remove it from this list and configure a vision-capable model to enable.",
       ),
     image_routing: z

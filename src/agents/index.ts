@@ -861,10 +861,9 @@ function createAgentViews(
   }
 
   const primaryModel = runtime.primaryModel;
-  const orchestratorOverride = getOverrideFromAgents(
-    mergedAgents,
-    'orchestrator',
-  );
+  const orchestratorOverride = disabled.has('orchestrator')
+    ? undefined
+    : getOverrideFromAgents(mergedAgents, 'orchestrator');
   const configuredOrchestratorModel =
     getPrimaryModelFromOverride(orchestratorOverride);
 
@@ -1175,64 +1174,47 @@ function createAgentViews(
     }
   }
 
-  // 3. Create Orchestrator (with its own overrides and custom prompts)
-  // DEFAULT_MODELS.orchestrator is undefined; model is resolved via override or
-  // left unset so the runtime chat.message hook can pick it from _modelArray.
-  const orchestratorModel =
-    orchestratorOverride?.model ?? DEFAULT_MODELS.orchestrator;
-  const orchestratorPrompts = loadAgentPrompt('orchestrator', {
-    preset: runtime.preset,
-    projectDirectory: options?.projectDirectory,
-    hostFlavor: options?.hostFlavor,
-  });
-  const orchestrator: AgentDefinition = inferenceOnly
-    ? {
-        name: 'orchestrator',
-        config:
-          typeof orchestratorModel === 'string' && orchestratorModel
-            ? { model: orchestratorModel }
-            : {},
-      }
-    : createOrchestratorAgent(orchestratorModel);
-
-  const inlineOrchestratorPrompt = orchestratorOverride?.prompt;
-  if (!inferenceOnly) {
-    orchestrator.config.prompt = resolvePrompt(
-      'orchestrator',
-      inlineOrchestratorPrompt,
-      orchestratorPrompts.prompt,
-      orchestrator.config.prompt ?? '',
-      orchestratorPrompts.appendPrompt,
-    );
-  } else if (
-    inlineOrchestratorPrompt !== undefined &&
-    orchestratorPrompts.prompt !== undefined
-  ) {
-    resolvePrompt(
-      'orchestrator',
-      inlineOrchestratorPrompt,
-      orchestratorPrompts.prompt,
-      '',
-    );
-  }
-
-  if (orchestratorOverride) {
-    applyOverrides(orchestrator, orchestratorOverride, inferenceOnly);
-  }
-  applyModelInheritance(orchestrator, orchestratorOverride);
-  if (!inferenceOnly) {
-    applyDefaultPermissions(
-      orchestrator,
-      registeredTools,
-      orchestratorOverride?.skills,
-      runtime,
-      true,
-    );
+  let orchestrator: AgentDefinition | undefined;
+  if (!disabled.has('orchestrator')) {
+    const model = orchestratorOverride?.model ?? DEFAULT_MODELS.orchestrator;
+    orchestrator = inferenceOnly
+      ? {
+          name: 'orchestrator',
+          config: typeof model === 'string' ? { model } : {},
+        }
+      : createOrchestratorAgent(model);
+    if (!inferenceOnly) {
+      const prompts = loadAgentPrompt('orchestrator', {
+        preset: runtime.preset,
+        projectDirectory: options?.projectDirectory,
+        hostFlavor: options?.hostFlavor,
+      });
+      orchestrator.config.prompt = resolvePrompt(
+        'orchestrator',
+        orchestratorOverride?.prompt,
+        prompts.prompt,
+        orchestrator.config.prompt ?? '',
+        prompts.appendPrompt,
+      );
+    }
+    if (orchestratorOverride) {
+      applyOverrides(orchestrator, orchestratorOverride, inferenceOnly);
+    }
+    applyModelInheritance(orchestrator, orchestratorOverride);
+    if (!inferenceOnly) {
+      applyDefaultPermissions(
+        orchestrator,
+        registeredTools,
+        orchestratorOverride?.skills,
+        runtime,
+        true,
+      );
+    }
   }
 
   // Collect all display names from orchestrator and all subagents
   const displayNameMap = new Map<string, string>();
-  if (orchestrator.displayName) {
+  if (orchestrator?.displayName) {
     displayNameMap.set('orchestrator', orchestrator.displayName);
   }
   for (const agent of allSubAgents) {
@@ -1243,7 +1225,9 @@ function createAgentViews(
 
   // Explicit project hints are independent of the native tool's roster.
   const extraOrchestratorPromptsList = (
-    inferenceOnly ? [] : [...builtInSubAgents, ...customSubAgents]
+    inferenceOnly || !orchestrator
+      ? []
+      : [...builtInSubAgents, ...customSubAgents]
   )
     .map((agent) => {
       const override = getOverrideFromAgents(mergedAgents, agent.name);
@@ -1251,29 +1235,29 @@ function createAgentViews(
     })
     .filter((prompt): prompt is string => Boolean(prompt));
 
-  const acpOrchestratorPrompts = (inferenceOnly ? [] : acpSubAgents).flatMap(
-    (agent) => {
-      const acp = runtime.acpAgents[agent.name];
-      // `false` is the explicit "no routing block" setting; the wrapper
-      // agent, its prompt and tools are untouched.
-      if (acp?.orchestratorPrompt === false) return [];
-      if (typeof acp?.orchestratorPrompt === 'string')
-        return [acp.orchestratorPrompt];
-      return [
-        [
-          `@${agent.name}`,
-          `- Lane: External ACP-connected agent (${
-            acp?.command ?? 'unknown command'
-          })`,
-          `- Role: ${agent.description ?? `External ACP agent ${agent.name}`}`,
-          '- **Delegate when:** The user explicitly asks for this ACP-backed agent, or the task matches its role and benefits from software/subscription-specific capabilities outside OpenCode.',
-          '- **Do not delegate when:** The built-in specialists can handle the task more directly or local file ownership would conflict with another writer lane.',
-          '- **Delegation prompt:** Include an explicitly requested inner ACP selector in the delegation brief (for example, "Inner ACP selector: <value>").',
-          '- **Result handling:** Treat returned output as external-agent work. Reconcile any reported file changes before continuing.',
-        ].join('\n'),
-      ];
-    },
-  );
+  const acpOrchestratorPrompts = (
+    inferenceOnly || !orchestrator ? [] : acpSubAgents
+  ).flatMap((agent) => {
+    const acp = runtime.acpAgents[agent.name];
+    // `false` is the explicit "no routing block" setting; the wrapper
+    // agent, its prompt and tools are untouched.
+    if (acp?.orchestratorPrompt === false) return [];
+    if (typeof acp?.orchestratorPrompt === 'string')
+      return [acp.orchestratorPrompt];
+    return [
+      [
+        `@${agent.name}`,
+        `- Lane: External ACP-connected agent (${
+          acp?.command ?? 'unknown command'
+        })`,
+        `- Role: ${agent.description ?? `External ACP agent ${agent.name}`}`,
+        '- **Delegate when:** The user explicitly asks for this ACP-backed agent, or the task matches its role and benefits from software/subscription-specific capabilities outside OpenCode.',
+        '- **Do not delegate when:** The built-in specialists can handle the task more directly or local file ownership would conflict with another writer lane.',
+        '- **Delegation prompt:** Include an explicitly requested inner ACP selector in the delegation brief (for example, "Inner ACP selector: <value>").',
+        '- **Result handling:** Treat returned output as external-agent work. Reconcile any reported file changes before continuing.',
+      ].join('\n'),
+    ];
+  });
 
   // Validate display names
   const usedDisplayNames = new Set<string>();
@@ -1303,6 +1287,7 @@ function createAgentViews(
     }
   }
 
+  if (!orchestrator) return allSubAgents;
   if (inferenceOnly) return [orchestrator, ...allSubAgents];
 
   const rewritePrompt = (promptText: string) => {

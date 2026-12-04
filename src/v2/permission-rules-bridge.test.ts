@@ -929,8 +929,9 @@ describe('createPermissionRulesBridge', () => {
     await bridge.dispose();
   });
 
-  test('admits an agentless stored root session (`opencode run` without `--agent`) when marketplace agents are installed and default agent is non-marketplace (#1661)', async () => {
+  test('does not latch the default or admit a root after native execution selects a Marketplace agent', async () => {
     let lookupCount = 0;
+    let defaultAgent = 'build';
     const bridge = makeBridge({
       session: {
         get: async ({ sessionID }: { sessionID: string }) => {
@@ -950,12 +951,19 @@ describe('createPermissionRulesBridge', () => {
       knownAgentNames: () =>
         new Set(['orchestrator', 'probe', 'package-agent']),
       pluginAgents: new Set(['orchestrator', 'probe', 'package-agent']),
-      defaultAgent: () => 'orchestrator',
+      defaultAgent: () => defaultAgent,
     });
 
     await expect(
       bridge.ensurePromptPermission('ses_cli_run_default_agent'),
     ).resolves.toBeUndefined();
+    await expect(
+      bridge.verifyRequestAgent('ses_cli_run_default_agent', 'package-agent'),
+    ).rejects.toThrow('direct root marketplace agent');
+    defaultAgent = 'package-agent';
+    await expect(
+      bridge.ensurePromptPermission('ses_cli_run_default_agent'),
+    ).rejects.toThrow('direct root marketplace agent');
     expect(lookupCount).toBe(1);
     await bridge.dispose();
   });

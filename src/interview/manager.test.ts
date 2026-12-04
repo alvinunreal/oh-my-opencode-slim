@@ -71,7 +71,7 @@ function createMockContext(overrides?: {
   let sideCount = 0;
   const sessionMock = {
     get: mock(async (args: { path: { id: string } }) => ({
-      data: { id: args.path.id },
+      data: { id: args.path.id, agent: 'build' },
     })),
     messages: mock(async () => ({ data: messagesData })),
     create: mock(async () => {

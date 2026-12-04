@@ -4,7 +4,7 @@
  *
  * The full Council Mode dispatch procedure is NOT part of the orchestrator's
  * static prompt: it is appended as a tagged synthetic part only to
- * orchestrator user messages whose text matches a council trigger (e.g.
+ * eligible primary user messages whose text matches a council trigger (e.g.
  * "@council", "consensus", "共识"). Messages without a trigger never carry
  * the block, so a session that never asks for a council pays zero tokens
  * for it.
@@ -38,8 +38,9 @@ import {
 } from '../cache-safe-injection';
 import type { MessageTransformView } from '../message-transform-view';
 import { resolveView } from '../message-transform-view';
+import { COUNCIL_INJECT_METADATA_KEY } from '../prompt-tags';
 
-export const COUNCIL_INJECT_METADATA_KEY = 'oh-my-opencode-slim.councilInject';
+export { COUNCIL_INJECT_METADATA_KEY } from '../prompt-tags';
 
 /**
  * Council trigger keywords across every supported language (English,
@@ -124,7 +125,7 @@ export function buildCouncilModeBlock(options: CouncilModeOptions): string {
 /**
  * Creates the experimental.chat.messages.transform hook for keyword-triggered
  * Council Mode injection. Runs right before sending to API (no UI display).
- * Injection eligibility is per-message: only the FIRST orchestrator-authored
+ * Injection eligibility is per-message: only the FIRST eligible primary's
  * message whose text matches a council trigger carries the block — later
  * triggering messages reuse the block already planted in history (first-hit,
  * one block per transcript).
@@ -143,7 +144,12 @@ export function createCouncilInjectHook(options: CouncilModeOptions) {
       _input: Record<string, never>,
       output: { messages?: unknown },
       view?: MessageTransformView,
+      isCaller?: (
+        agent: string,
+        messageID?: string,
+      ) => boolean | Promise<boolean>,
     ): Promise<void> => {
+      if (!isCaller) return;
       const messages = Array.isArray(output.messages) ? output.messages : [];
 
       const resolved = resolveView(view, messages);
@@ -159,7 +165,6 @@ export function createCouncilInjectHook(options: CouncilModeOptions) {
       // same output object transformed twice), add nothing anywhere.
       const alreadyInjected = resolved.userMessages.some(
         (message) =>
-          message.info.agent === 'orchestrator' &&
           message.info.sessionID === sessionID &&
           hasTaggedPart(message, COUNCIL_INJECT_METADATA_KEY),
       );
@@ -167,14 +172,12 @@ export function createCouncilInjectHook(options: CouncilModeOptions) {
         return;
       }
 
-      let injected = false;
       for (const message of resolved.userMessages) {
-        if (injected) {
-          break;
-        }
+        const { agent, metadata } = message.info;
         if (
-          message.info.agent !== 'orchestrator' ||
-          message.info.sessionID !== sessionID
+          !agent ||
+          message.info.sessionID !== sessionID ||
+          metadata?.source === 'subagent'
         ) {
           continue;
         }
@@ -210,12 +213,15 @@ export function createCouncilInjectHook(options: CouncilModeOptions) {
 
         // Scan every eligible text part (not just the first): a trigger in
         // any part of a multi-part message still injects.
-        if (eligibleTexts.some((text) => matchesCouncilTrigger(text))) {
+        if (
+          eligibleTexts.some(matchesCouncilTrigger) &&
+          (await isCaller(agent, message.info.id))
+        ) {
           appendTaggedSyntheticPart(message, {
             text: block,
             metadataKey: COUNCIL_INJECT_METADATA_KEY,
           });
-          injected = true;
+          return;
         }
       }
     },

@@ -57,9 +57,9 @@ refresh costs.
 
 ## Minimal Setup
 
-Merge this into an existing Council/Observer configuration. Keep your
-vision-capable Observer model and `council.presets`; this example changes feature
-selection, not your model lineup:
+Merge this into an existing Council/Observer configuration to use those
+specialists with OpenCode's own primary agent. Keep your vision-capable
+Observer model and `council.presets`:
 
 ```jsonc
 {
@@ -70,15 +70,22 @@ selection, not your model lineup:
   "interview": { "enabled": false },
   "marketplace": { "enabled": false },
   "companion": { "enabled": false },
-  "disabled_agents": ["explorer", "oracle", "designer", "fixer"],
+  "disabled_agents": [
+    "orchestrator", "explorer", "oracle", "designer", "fixer", "councillor"
+  ],
+  "replaceBuiltinSubagents": false,
   "agents": {
-    "orchestrator": { "skills": [] },
     "observer": { "skills": [] },
     "council": { "skills": [] },
     "councillor": { "skills": [] }
   },
   "disabled_mcps": ["context7", "gh_grep"],
-  "disabled_commands": ["deepwork", "reflect"],
+  "disabled_commands": ["deepwork"],
+  "disabled_skills": [
+    "simplify", "codemap", "clonedeps", "deepwork", "verification-planning",
+    "step-back", "deanchor", "ai-estimates", "reflect", "oh-my-opencode-slim",
+    "worktrees"
+  ],
   "disabled_hooks": [
     "phase-reminder", "foreground-fallback", "deepwork-goal", "chat-headers",
     "cache-monitor", "tool-loop-guard", "search-path-guard",
@@ -88,9 +95,15 @@ selection, not your model lineup:
 }
 ```
 
-Native subagents, completion delivery, Council seat assembly and Observer remain
-available. Disabled implementations are not constructed. Previously evaluated
-ESM modules cannot be unloaded; restart the host to measure cold-start savings.
+OpenCode selects the default primary. Set `default_agent` in `opencode.json[c]`
+to choose it explicitly, and switch any existing session that still selects the
+removed Slim Orchestrator. A native agent with the same ID is not removed.
+Use [native delegation permissions](#native-delegation-permissions) to restrict
+which specialists that primary can call. Keep `council-inject` for keyword
+invocation. Observer's `auto` relay works from a non-vision primary; set
+`image_routing: "direct"` to leave images inline and delegate files manually.
+Restarts are required to measure cold-start savings: an already evaluated ESM
+module stays loaded even after its hooks are disposed.
 
 ### Implied switches
 
@@ -115,7 +128,7 @@ active, or as an explicit veto against a nearer layer enabling that feature.
 | `preset` | Unset | Select startup agent configuration from `presets` |
 | `presets` | Unset | Named agent configurations; optional single-parent `extends` |
 | `agents` | Unset | Overrides shared across presets; unknown safe names define custom specialists |
-| `setDefaultAgent` | `true` | Set the native default to Orchestrator when unset or pointing at a subagent |
+| `setDefaultAgent` | `true` | Use the enabled Slim Orchestrator as the default unless a native default supersedes it. This switch does not disable the agent |
 | `backgroundJobs.mode` | `"native"` | `native` registers Slim task controls; `off` registers none. Both use native execution |
 | `sessionPresetRouting` | Follows task mode | Independently enable persisted per-session inference bindings; `native` defaults on, `off` defaults off |
 | `replaceBuiltinSubagents` | `true` | Hide undeclared native `general`/`explore`; `false` keeps their host configuration |
@@ -159,7 +172,7 @@ saved by this relay.
 
 | Option | Effect |
 |---|---|
-| `disabled_agents` | Remove named specialists; default `["observer"]`. Orchestrator and bare Councillor are protected |
+| `disabled_agents` | Omit named Slim agents; default `["observer"]`. Includes `orchestrator`; disabling bare `councillor` leaves `councillor-<seat>` agents available |
 | `disabled_tools` | Skip Slim tool registration and implementation loading; native tools are unaffected |
 | `disabled_hooks` | Stop the named interception/injection/observation hooks; see [Hooks](#hooks) |
 | `disabled_commands` | Remove only the named Slim command; see [Slash Commands](#slash-commands) |

@@ -39,7 +39,9 @@ import type { MessagePart } from '../types';
 
 export { PHASE_REMINDER };
 
-export const PHASE_REMINDER_METADATA_KEY = 'oh-my-opencode-slim.phaseReminder';
+import { PHASE_REMINDER_METADATA_KEY } from '../prompt-tags';
+
+export { PHASE_REMINDER_METADATA_KEY } from '../prompt-tags';
 
 export function hasPhaseReminder(part: MessagePart): boolean {
   return isTaggedPart(part, PHASE_REMINDER_METADATA_KEY);
