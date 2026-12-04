@@ -20,6 +20,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as agentFactory from '../agents';
+import { CUSTOM_SKILLS } from '../cli/custom-skills-registry';
+import { DISABLED_HOOKS_VALUES } from '../config/schema';
 import * as configWatch from './config-watch';
 import { sessionPresetRpc } from './preset-rpc';
 import { createV2Setup } from './setup';
@@ -229,6 +231,7 @@ function makeCtx(
     toolUpdates,
     beforeHooks,
     subagentTools,
+    skillCallbacks,
     hooks,
     contextHooks,
     promptHooks,
@@ -599,6 +602,42 @@ describe('v2 setup feature gates', () => {
       await cleanup();
     }
   }, 20_000);
+
+  test.each([false, true])(
+    'minimal setup with image relay %s keeps only consumed request hooks',
+    async (auto) => {
+      await writeProjectConfig({
+        backgroundJobs: { mode: 'off' },
+        tui: false,
+        marketplace: { enabled: false },
+        interview: { enabled: false },
+        disabled_agents: [
+          'orchestrator',
+          'explorer',
+          'oracle',
+          'designer',
+          'fixer',
+        ],
+        disabled_hooks: DISABLED_HOOKS_VALUES,
+        disabled_commands: ['deepwork', 'reflect'],
+        disabled_skills: CUSTOM_SKILLS.map(({ name }) => name),
+        image_routing: auto ? 'auto' : 'direct',
+      });
+      const { ctx, hooks, skillCallbacks } = makeCtx(projectDir);
+      const cleanup = await createV2Setup()(ctx);
+      try {
+        expect(hooks.filter((hook) => hook.startsWith('session:'))).toEqual(
+          auto ? ['session:prompt', 'session:context'] : ['session:prompt'],
+        );
+        expect(hooks).not.toContain('tool:execute.before');
+        expect(hooks).not.toContain('tool:execute.after');
+        expect(skillCallbacks.size).toBe(0);
+      } finally {
+        await cleanup();
+      }
+    },
+    20_000,
+  );
 
   test('off mode keeps delegation fully native: no admission capture hook', async () => {
     await writeProjectConfig({

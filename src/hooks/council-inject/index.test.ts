@@ -8,6 +8,7 @@ import {
 } from './index';
 
 const SEATS = ['councillor-alpha', 'councillor-beta'] as const;
+const isCaller = (agent: string) => agent === 'orchestrator';
 
 function blockFor(
   wording: {
@@ -237,10 +238,10 @@ describe('buildCouncilModeBlock', () => {
         ],
       });
       const first = render();
-      await repeat({}, first);
+      await repeat({}, first, undefined, isCaller);
       const second = render();
-      await repeat({}, second);
-      await repeat({}, second);
+      await repeat({}, second, undefined, isCaller);
+      await repeat({}, second, undefined, isCaller);
       // Same bytes at the same position on every first hit, and a repeated
       // transform on one payload never mutates them.
       expect(
@@ -263,7 +264,50 @@ describe('createCouncilInjectHook', () => {
     seatNames: SEATS,
     synthesisAgent: 'council',
   });
-  const transform = hook['experimental.chat.messages.transform'];
+  const transform = (_input: object, output: { messages: unknown[] }) =>
+    hook['experimental.chat.messages.transform'](
+      {},
+      output,
+      undefined,
+      isCaller,
+    );
+
+  test('checks the historical caller only for a genuine keyword match', async () => {
+    const message = (
+      agent: string,
+      text: string,
+      metadata?: Record<string, unknown>,
+    ) => ({
+      info: { agent, role: 'user', sessionID: 's1', metadata },
+      parts: [{ type: 'text', text }],
+    });
+    const output = {
+      messages: [
+        message('build', 'Review this'),
+        message('build', 'Council result', { source: 'subagent' }),
+        message('observer', 'Need a second opinion'),
+        message('build', 'Need a second opinion'),
+        message('plan', 'Need a council'),
+      ],
+    };
+    const checked: string[] = [];
+    const apply = () =>
+      hook['experimental.chat.messages.transform'](
+        {},
+        output,
+        undefined,
+        async (agent) => {
+          checked.push(agent);
+          return agent === 'build' || agent === 'plan';
+        },
+      );
+    await apply();
+    await apply();
+    expect(checked).toEqual(['observer', 'build']);
+    expect(output.messages.map(({ parts }) => parts.length)).toEqual([
+      1, 1, 1, 2, 1,
+    ]);
+  });
 
   test('appends the block only to matching orchestrator messages', async () => {
     const output = {

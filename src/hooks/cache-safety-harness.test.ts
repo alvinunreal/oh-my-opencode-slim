@@ -92,6 +92,7 @@ export function createPipeline(options: PipelineOptions = {}): Pipeline {
       {} as never,
       output as never,
       view,
+      (agent) => agent === 'orchestrator' || agent === 'build',
     );
     // Trailing-most volatile message (src/index.ts order).
     await deepworkGoal['experimental.chat.messages.transform'](

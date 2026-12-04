@@ -124,6 +124,14 @@ export interface LegacySkillCleanupResult {
   manifestUnreadable: boolean;
 }
 
+function legacySkillSyncDirectory(configDir: string): string {
+  return join(configDir, '.oh-my-opencode-slim');
+}
+
+export function hasLegacySkillSyncState(configDir = getConfigDir()): boolean {
+  return existsSync(legacySkillSyncDirectory(configDir));
+}
+
 function legacySkillHash(dir: string): string {
   const entries: {
     path: string;
@@ -184,7 +192,7 @@ export function removeLegacySkillSyncState(
     backedUp: [],
     manifestUnreadable: false,
   };
-  const legacyDir = join(configDir, '.oh-my-opencode-slim');
+  const legacyDir = legacySkillSyncDirectory(configDir);
   if (!existsSync(legacyDir)) return result;
   const manifestPath = join(legacyDir, 'skills-manifest.json');
   let entries: Record<string, { status?: string; lastManagedHash?: string }> =

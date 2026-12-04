@@ -69,9 +69,16 @@ hook, tool or utility barrels:
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
   removes its unusable wrapper agents. Each wrapper can omit its generated
   routing prompt without removing the tool.
-- Council seat assembly loads only when the Council agent is present.
-  Interview and Marketplace retain their gates, with one Interview owner per
-  host.
+- The image relay loads only for `image_routing: "auto"`. Phase reminders
+  require the Slim Orchestrator. Deepwork goal and Council injections load
+  only when enabled; Council seat assembly loads with the synthesis agent
+  even if keyword injection is off.
+- Without consumers, Slim skips the associated message and tool work.
+  `generate` applies request options and does no work if the finalized agent
+  roster needs none; `compaction` is registered for tagged
+  injections, and `prompt` for admission and child permissions. With no
+  bundled skills to register or legacy disk copies to clean up, Slim skips its
+  skill transform.
 - Disabled Companion startup uses a small cleanup module. It still disposes
   managers from earlier generations when no state file exists; persisted state
   uses the original manager's locking and pruning path.

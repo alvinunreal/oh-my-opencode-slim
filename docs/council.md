@@ -33,22 +33,22 @@ synthesizes their outputs into one answer.
 
 Each councillor in a preset is registered as a dynamic subagent named
 `councillor-<name>` (e.g. `councillor-alpha`, `councillor-beta`), each
-with its own configured model. The orchestrator dispatches all councillors
+with its own configured model. The primary agent dispatches all councillors
 in parallel via the host's native `subagent()` tool at depth 1, and each
 councillor appears as its own TUI pane.
 
 A seat session receives only the prompt it is dispatched with — nothing else
-from the parent conversation — so the orchestrator embeds a brief summary of
+from the parent conversation, so the primary embeds a brief summary of
 the needed context into each seat prompt. Councillors do have read-only
 codebase tools (read/glob/grep and friends); that boundary is enforced by
 permission config, never by prompt text.
 
-Once every councillor has responded (or the orchestrator's bounded wait on
+Once every councillor has responded (or the primary's bounded wait on
 a silent seat expires — see [Failure behavior](#failure-behavior)), the
-orchestrator calls the council agent with the question plus a final
+primary calls the council agent with the question plus a final
 `Seats: <id, id>` line listing the session IDs the seat dispatches returned;
 the harness resolves those IDs and attaches the full stored responses
-before the call runs, so the orchestrator never re-types the seat text
+before the call runs, so the primary never re-types the seat text
 itself. The
 council agent itself waits for no one: it has no tools and starts from
 whatever its context carries.
@@ -59,15 +59,15 @@ whatever its context carries.
 
 ### Who dispatches whom
 
-The **orchestrator** dispatches all councillor seats and the council
+The **primary agent** dispatches all councillor seats and the council
 synthesizer — the council agent itself dispatches nobody (it has no tools):
 
 ```text
-User / Orchestrator
+User / Primary agent
         |
         +--> subagent(): councillor-alpha (configured model)   } dispatched
         +--> subagent(): councillor-beta  (configured model)   } in parallel
-        +--> subagent(): councillor-gamma (configured model)   } by the orchestrator
+        +--> subagent(): councillor-gamma (configured model)   } by the primary
         |
         v
 subagent(agent='council', prompt=<question + 'Seats: <id, id>' line>)
@@ -136,8 +136,11 @@ Add a council model and at least one council preset to your plugin config:
 
 Ask for a council in your message. Council Mode is **keyword-triggered**:
 `council-inject` attaches the procedure and exact seat names to the first
-matching Orchestrator user message in retained history. There is no standing
-seat list in the Orchestrator prompt. Later matches reuse the same block.
+matching user message attributed to a visible primary in the host's agent
+catalog. Slim Orchestrator is optional; OpenCode Build or a custom primary can
+use the same workflow. Native permissions still authorize every delegation,
+including dispatch to hidden seats. The seat list is not in the standing
+prompt; later matches reuse the first block.
 The matcher skips fenced and inline code and does not trigger on slash
 commands. An incidental or negated mention can also attach the procedure;
 the hook does not dispatch agents.
@@ -249,7 +252,7 @@ When `model` is an array, the councillor walks the chain in order:
 ```
 
 Entries are `provider/model` strings or `{ "id", "variant" }` objects. The
-councillor tries eligible entries in order as failures occur. The orchestrator
+councillor tries eligible entries in order as failures occur. The primary
 retries an empty seat once.
 
 ---
@@ -333,7 +336,7 @@ prompt** (not the user prompt):
 
 ### Invocation
 
-Use a [trigger keyword](#quick-setup) in an Orchestrator message:
+Use a [trigger keyword](#quick-setup) in a message to the primary agent:
 
 ```text
 Should we use a job queue or an outbox pattern here? Get a council's opinion.
@@ -356,7 +359,7 @@ still dispatchable by name). The OMO-Slim sidebar also hides `council`,
 `sidebarShowHiddenAgents: true` to render those rows. As they complete,
 their responses stream into
 the panes. Once all councillors have responded (or failed), the
-orchestrator calls the council agent with a `Seats: <id, id>` line of the
+primary calls the council agent with a `Seats: <id, id>` line of the
 dispatch-returned session IDs, and
 the harness attaches the collected responses to that call; the council
 agent synthesizes the report.
