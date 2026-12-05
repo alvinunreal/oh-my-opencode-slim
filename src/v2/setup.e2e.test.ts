@@ -2948,6 +2948,179 @@ describe('createV2Setup e2e', () => {
     20_000,
   );
 
+  test.each([
+    {
+      name: 'array global deny preserves per-agent mcps grants across display and canonical identities',
+      opencodeConfig: {
+        permission: [
+          { action: 'github_*', resource: '*', effect: 'deny' },
+          { action: 'gh_grep_*', resource: '*', effect: 'deny' },
+          { action: 'personal_github_*', resource: '*', effect: 'deny' },
+        ],
+      },
+      expectedWayfinderPersonal: 'allow' as const,
+    },
+    {
+      name: 'object global deny preserves granted mcps while explicit per-agent deny still restricts',
+      opencodeConfig: {
+        permission: {
+          'github_*': 'deny',
+          'gh_grep_*': 'deny',
+          'personal_github_*': 'deny',
+        },
+        agents: {
+          wayfinder: {
+            permissions: [
+              { action: 'personal_github_*', resource: '*', effect: 'deny' },
+            ],
+          },
+        },
+      },
+      expectedWayfinderPersonal: 'deny' as const,
+    },
+  ])(
+    '#1989 $name',
+    async ({ opencodeConfig, expectedWayfinderPersonal }) => {
+      await mkdir(path.join(projectDir, '.opencode'), { recursive: true });
+      await Bun.write(
+        path.join(projectDir, '.opencode', 'opencode.jsonc'),
+        JSON.stringify(opencodeConfig),
+      );
+      await Bun.write(
+        path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          companion: { enabled: false },
+          agents: {
+            wayfinder: {
+              displayName: 'Wayfinder',
+              model: 'opencode-go/deepseek-v4.1-flash',
+              description: 'GitHub specialist',
+              prompt: 'You are Wayfinder.',
+              mcps: ['github', 'personal_github'],
+              skills: [],
+            },
+            explorer: { mcps: [] },
+          },
+        }),
+      );
+
+      const globalRules: V2PermissionRule[] = [
+        { action: 'github_*', resource: '*', effect: 'deny' },
+        { action: 'gh_grep_*', resource: '*', effect: 'deny' },
+        { action: 'personal_github_*', resource: '*', effect: 'deny' },
+      ];
+      const { ctx, calls, events } = makeMockV2Context(projectDir);
+      const registered = new Map<string, Record<string, unknown>>();
+      const childUpdates = new Map<string, V2PermissionRule[]>();
+      (
+        ctx.mcp as unknown as {
+          transform: (callback: (draft: unknown) => void) => Promise<{
+            dispose: () => void;
+          }>;
+        }
+      ).transform = async (callback) => {
+        callback({
+          list: () => [
+            ['github', { type: 'local', codemode: true }],
+            ['personal_github', { type: 'local', codemode: true }],
+            ['gh_grep', { type: 'remote' }],
+            ['context7', { type: 'remote' }],
+          ],
+          get: () => undefined,
+          set: () => {},
+          update: () => {},
+          remove: () => {},
+        });
+        return { dispose: () => {} };
+      };
+      ctx.agent.transform = async (callback) => {
+        callback({
+          list: () => [{ id: 'build' }],
+          get: (id: string) =>
+            id === 'build' ? { id, mode: 'primary' } : undefined,
+          update: (
+            id: string,
+            mutate: (draft: Record<string, unknown>) => void,
+          ) => {
+            const draft: Record<string, unknown> = {};
+            mutate(draft);
+            registered.set(id, draft);
+          },
+          default: () => {},
+          remove: () => {},
+        });
+        return { dispose: () => {} };
+      };
+      ctx.session.update = async (input) => {
+        if (input.permissions) {
+          childUpdates.set(input.sessionID, input.permissions);
+        }
+        return {};
+      };
+
+      const cleanup = await createV2Setup()(ctx);
+      try {
+        for (const agent of registered.values()) {
+          const pluginRules = (agent.permissions ?? []) as V2PermissionRule[];
+          agent.permissions = [...pluginRules, ...globalRules];
+        }
+        ctx.agent.list = async () => [...registered.values()] as never;
+
+        for (const [sessionID, agentName] of [
+          ['child-wayfinder-display', 'Wayfinder'],
+          ['child-wayfinder-canonical', 'wayfinder'],
+          ['child-explorer', 'explorer'],
+        ] as const) {
+          events.push({
+            type: 'session.created',
+            data: { sessionID, parentID: 'parent-1989', agent: agentName },
+          });
+          await settlePump();
+          await calls.promptHookCb?.({
+            sessionID,
+            messageID: `msg-${sessionID}`,
+            prompt: { text: 'list github tools' },
+          });
+        }
+
+        for (const [sessionID, agentName] of [
+          ['child-wayfinder-display', 'Wayfinder'],
+          ['child-wayfinder-canonical', 'wayfinder'],
+        ] as const) {
+          const sessionRules = childUpdates.get(sessionID);
+          expect(sessionRules).toBeDefined();
+          const policy = compilePermissionPolicy({
+            baselineRules: (registered.get(agentName)?.permissions ??
+              []) as V2PermissionRule[],
+            hostRules: sessionRules ?? [],
+          });
+          expect(policy.decide('github_list_issues', '*')).toBe('allow');
+          expect(policy.decide('personal_github_get_repo', '*')).toBe(
+            expectedWayfinderPersonal,
+          );
+          expect(policy.decide('gh_grep_search', '*')).toBe('deny');
+          expect(policy.decide('context7_query', '*')).toBe('deny');
+        }
+
+        const explorerSessionRules = childUpdates.get('child-explorer');
+        expect(explorerSessionRules).toBeDefined();
+        const explorerPolicy = compilePermissionPolicy({
+          baselineRules: (registered.get('explorer')?.permissions ??
+            []) as V2PermissionRule[],
+          hostRules: explorerSessionRules ?? [],
+        });
+        expect(explorerPolicy.decide('github_list_issues', '*')).toBe('deny');
+        expect(explorerPolicy.decide('personal_github_get_repo', '*')).toBe(
+          'deny',
+        );
+        expect(explorerPolicy.decide('gh_grep_search', '*')).toBe('deny');
+      } finally {
+        await cleanup();
+      }
+    },
+    20_000,
+  );
+
   test('#1374 an agent pass that ran before the MCP snapshot is rebuilt so host config rules reach plugin agents', async () => {
     const { ctx } = makeMockV2Context(projectDir);
     const globalRules: V2PermissionRule[] = [
