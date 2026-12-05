@@ -1070,10 +1070,13 @@ function buildMcpGrantTail(
       const narrowerAction =
         rule.action !== grant.action &&
         resourcePatternCovers(grant.action, rule.action);
-      const narrowerResource =
-        rule.action === grant.action && rule.resource !== '*';
-      if (narrowerAction || narrowerResource) {
+      if (narrowerAction) {
         tail.push({ ...rule });
+      } else if (
+        resourcePatternCovers(rule.action, grant.action) &&
+        rule.resource !== '*'
+      ) {
+        tail.push({ ...rule, action: grant.action });
       }
     }
   }

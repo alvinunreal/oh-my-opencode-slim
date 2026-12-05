@@ -3954,6 +3954,43 @@ describe('child permission payload stance tail', () => {
       { globalRules: globalAsk },
     );
     expect(decideOf(askedCompiled)('github_list_issues', '*')).toBe('ask');
+
+    // 5. Broader-action resource restrictions (e.g. `* / private/*: ask|deny`,
+    //    `git* / secrets/*: deny`) remain enforced on restored MCP grants
+    //    without leaking onto unrelated tools, and later narrower exceptions
+    //    preserve original precedence.
+    for (const protectedEffect of ['ask', 'deny'] as const) {
+      const globalProtected: V2PermissionRule[] = [
+        { action: 'github_*', resource: '*', effect: 'deny' },
+        { action: '*', resource: 'private/*', effect: protectedEffect },
+        { action: 'git*', resource: 'secrets/*', effect: 'deny' },
+        { action: 'github_*', resource: 'private/allowed', effect: 'allow' },
+      ];
+      const protectedCompiled = registry.compileChildPermissions(
+        'wayfinder',
+        [
+          ...(registry.nativePolicies.wayfinder?.rules ?? []),
+          ...globalProtected,
+        ],
+        { globalRules: globalProtected },
+      );
+      const decideProtected = decideOf(protectedCompiled);
+      expect(decideProtected('github_list_issues', '*')).toBe('allow');
+      expect(decideProtected('github_list_issues', 'private/repo')).toBe(
+        protectedEffect,
+      );
+      expect(decideProtected('github_list_issues', 'secrets/token')).toBe(
+        'deny',
+      );
+      expect(decideProtected('github_list_issues', 'private/allowed')).toBe(
+        'allow',
+      );
+      expect(
+        registry.compileChildPermissions('wayfinder', protectedCompiled, {
+          globalRules: globalProtected,
+        }),
+      ).toEqual(protectedCompiled);
+    }
   });
 
   test('#1989 display-name host mcps override refreshes synthesized MCP permission keys', () => {
