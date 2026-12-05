@@ -36,9 +36,9 @@ import {
 } from './orchestrator';
 import { mergeTaskStance, TASK_NO_NESTED_DISPATCH } from './permissions';
 import {
-  appendObserverDispatchInstruction,
   appendTaskRejectionInstruction,
-  OBSERVER_DISPATCH_ROLES,
+  appendVisualReadInstruction,
+  VISUAL_READ_ROLES,
 } from './task-rejection';
 
 export type { AgentDefinition } from './orchestrator';
@@ -953,9 +953,9 @@ function createAgentViews(
         return agent;
       }
       const defaultPrompt = appendTaskRejectionInstruction(
-        appendObserverDispatchInstruction(
+        appendVisualReadInstruction(
           agent.config.prompt ?? '',
-          nestedDispatchEnabled && OBSERVER_DISPATCH_ROLES.has(name),
+          nestedDispatchEnabled && VISUAL_READ_ROLES.has(name),
         ),
       );
 
@@ -1167,7 +1167,7 @@ function createAgentViews(
   if (!inferenceOnly) {
     for (const agent of [...acpSubAgents, ...councillorAgents]) {
       agent.config.prompt = appendTaskRejectionInstruction(
-        appendObserverDispatchInstruction(
+        appendVisualReadInstruction(
           agent.config.prompt ?? '',
           nestedDispatchEnabled && agent.name.startsWith('councillor-'),
         ),

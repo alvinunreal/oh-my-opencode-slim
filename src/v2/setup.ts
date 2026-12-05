@@ -2765,10 +2765,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // swapped here and projected to the sidebar through the existing
       // tui-state writer. Failure is honest: no swap, one logged cause.
       //
-      // Only consumers that read a runtime profile pay for the seed:
-      // session-preset routing, the sidebar projection, or the native retry
-      // fallback. Otherwise every agent keeps its startup-registered static
-      // settings, including request options and `inheritModelFrom`.
+      // Static fallback uses finalized chains; keep refreshing for active
+      // Marketplace candidates and live config without seeding unused views.
       let currentProfiles: V2AgentRuntimeProfiles = {};
       let registeredProfiles: V2AgentRuntimeProfiles = {};
       // Host model catalog cache for stale-pin invalidation (issue #1689).
@@ -2780,7 +2778,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const runtimeProfilesNeeded =
         presetRoutingEnabled ||
         sidebarEnabled ||
-        typeof v1Hooks['v2.session.retry'] === 'function';
+        ((liveRefreshEnabled || registryBridge.hasSelectedMarketplaceAgents) &&
+          typeof v1Hooks['v2.session.retry'] === 'function');
       const factoryRefreshProfiles = v1Hooks['v2.refreshProfiles'] as
         | ((options?: {
             allowInvalidFallback?: boolean;
@@ -2929,9 +2928,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             );
           }
         } else {
-          log(
-            '[v2] runtime profiles not seeded: no preset, sidebar or retry consumer',
-          );
+          log('[v2] runtime profiles not seeded: no active profile consumer');
         }
       } catch (err) {
         log('[v2] config watcher registration failed', String(err));

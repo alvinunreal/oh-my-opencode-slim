@@ -37,11 +37,11 @@ admission rechecks host identity and storage. `backgroundJobs.mode: "off"`
 defaults session-preset routing off; set `sessionPresetRouting: true` to keep
 it. With routing off, `off` constructs neither the preset store nor the child
 profile bridge, registers no session-preset RPC or server command, and leaves
-the native executor unchanged. When neither session presets, the sidebar, nor
-the native retry path consumes runtime profiles, v2 also skips the startup
-profile seed and automatic refresh; every agent keeps its startup model,
-variant, request options, and `inheritModelFrom`. Preset delegation, prompt and
-event paths perform no session reads or KV work in that mode; static agent
+the native executor unchanged. V2 seeds runtime profiles only for session
+preset routing, the sidebar, or fallback with live config refresh or selected
+Marketplace agents. Without those consumers, static fallback uses the chains
+published when the registry is finalized. With routing off, delegation, prompt,
+and event paths do no session reads or KV work for preset routing; static agent
 inference settings still register with the host.
 Stored history is read for agent attribution only when a user message lacks
 an agent. Native completion notices do not trigger a separate timestamp read
@@ -77,8 +77,7 @@ hook, tool or utility barrels:
   uses the original manager's locking and pruning path.
 
 Fallback retains the manager required by explicit preset applications and saved
-session bindings on v2, even with the file watcher off. When no preset routing,
-sidebar, or retry consumer exists, the runtime-profile seed is skipped too.
+session bindings on v2, even with the file watcher off.
 Disabling the `foreground-fallback` hook removes that implementation entirely.
 
 Both contracts on the thin TUI entry check the environment and `tui` gate before
