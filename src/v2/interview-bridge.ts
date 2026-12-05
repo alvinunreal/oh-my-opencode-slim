@@ -14,6 +14,7 @@ import {
 import { resolveV2EventPayload } from './runtime-profiles';
 import {
   createSessionSubmit,
+  MARKER_PREFIX,
   replayMarkerExpansions,
   type V1CommandBeforeHook,
 } from './session-submit';
@@ -30,13 +31,17 @@ const INTERVIEW_COMMAND_MARKER =
 const IMPLEMENT_COMMAND_MARKER =
   '<omos-implement-command>$ARGUMENTS</omos-implement-command>';
 
-// Whole-text anchored: v2 writes the marker as the entire submitted prompt,
-// so whole-text anchoring is the contract. A user-typed embedded marker must
-// not hijack dispatch in the merged session context hook.
-const INTERVIEW_MARKER_PATTERN =
-  /^\s*<omos-interview-command>\s*([\s\S]*?)\s*<\/omos-interview-command>\s*$/;
-const IMPLEMENT_MARKER_PATTERN =
-  /^\s*<omos-implement-command>\s*([\s\S]*?)\s*<\/omos-implement-command>\s*$/;
+// v2 writes the marker as the entire submitted prompt, so it must end the
+// text and only MARKER_PREFIX annotations may precede it. A user-typed
+// embedded marker must not hijack dispatch in the merged context hook.
+const INTERVIEW_MARKER_PATTERN = new RegExp(
+  String.raw`${MARKER_PREFIX}<omos-interview-command>\s*([\s\S]*?)\s*<\/omos-interview-command>\s*$`,
+  'u',
+);
+const IMPLEMENT_MARKER_PATTERN = new RegExp(
+  String.raw`${MARKER_PREFIX}<omos-implement-command>\s*([\s\S]*?)\s*<\/omos-implement-command>\s*$`,
+  'u',
+);
 
 /** Render the `/interview` command marker with the given arguments. */
 export function markerText(args: string): string {
@@ -239,14 +244,20 @@ export function createV2InterviewBridge(
       event,
       commandBefore,
       (text) => {
-        const interview = text.match(INTERVIEW_MARKER_PATTERN);
-        if (interview && options.commandEnabled !== false) {
-          return { name: 'interview', args: interview[1] };
-        }
-        const implement = text.match(IMPLEMENT_MARKER_PATTERN);
-        if (implement && options.implementEnabled !== false) {
-          return { name: 'implement', args: implement[1] };
-        }
+        const parse = (name: string, pattern: RegExp) => {
+          const match = text.match(pattern);
+          if (!match) return undefined;
+          const [, prefix, args] = match;
+          return { name, args, ...(prefix.trim() ? { prefix } : {}) };
+        };
+        return (
+          (options.commandEnabled !== false
+            ? parse('interview', INTERVIEW_MARKER_PATTERN)
+            : undefined) ??
+          (options.implementEnabled !== false
+            ? parse('implement', IMPLEMENT_MARKER_PATTERN)
+            : undefined)
+        );
       },
       (index) =>
         !event.messages

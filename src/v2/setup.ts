@@ -124,6 +124,8 @@ import type {
 } from './session-presets';
 import {
   createSessionSubmit,
+  MARKER_PREFIX,
+  type MarkerMatch,
   replayMarkerExpansions,
   type V1CommandBeforeHook,
   type V2CommandSubmit,
@@ -150,24 +152,20 @@ export function wrapCommandMarker(name: string, args: string): string {
   return `<omos-cmd-command data-name="${name}">${args}</omos-cmd-command>`;
 }
 
-// Whole-text anchored: v2 writes the marker as the entire submitted prompt,
-// so whole-text anchoring is the contract. A user-typed embedded marker must
-// not hijack dispatch in the merged session context hook.
-const COMMAND_MARKER_PATTERN =
-  /^\s*<omos-cmd-command\s+data-name="([\w.-]+)">([\s\S]*?)<\/omos-cmd-command>\s*$/;
-
-export interface ParsedCommandMarker {
-  name: string;
-  args: string;
-}
+// v2 writes the marker as the entire submitted prompt, so it must end the
+// text and only MARKER_PREFIX annotations may precede it. A user-typed
+// embedded marker must not hijack dispatch in the merged context hook.
+const COMMAND_MARKER_PATTERN = new RegExp(
+  String.raw`${MARKER_PREFIX}<omos-cmd-command\s+data-name="([\w.-]+)">([\s\S]*?)<\/omos-cmd-command>\s*$`,
+  'u',
+);
 
 /** Parse the generic command marker from a message text, if present. */
-export function parseCommandMarker(
-  text: string,
-): ParsedCommandMarker | undefined {
+export function parseCommandMarker(text: string): MarkerMatch | undefined {
   const match = text.match(COMMAND_MARKER_PATTERN);
   if (!match) return undefined;
-  return { name: match[1], args: match[2] };
+  const [, prefix, name, args] = match;
+  return { name, args, ...(prefix.trim() ? { prefix } : {}) };
 }
 
 /** Register one v1 synth command on a v2 command draft. Uses `add` when
