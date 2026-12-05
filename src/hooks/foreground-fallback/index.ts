@@ -100,6 +100,11 @@ const QUOTA_BILLING_PATTERNS = [
   /\baccount pool (?:has no account available|is unavailable)\b/i,
   /\bquota resets? in\s+\d+(?:\.\d+)?\s*[dhms]\b/i,
   /\brequested Antigravity model is not available to the configured accounts\b/i,
+  // Free-tier allowance exhausted (e.g. tokenharbor: "Your free allowance for
+  // ':free' models is used up. It comes back on <date>"). Permanent billing:
+  // the paid model on the same provider still works, so the chain advances.
+  /\bfree allowance\b[^.]*\b(?:used up|exhausted)\b/i,
+  /\bfree_tier_limit_reached\b/,
 ];
 
 const PROVIDER_ERROR_PATTERNS = [
@@ -393,7 +398,8 @@ function failoverCarriers(err: Record<string, unknown>): string[] {
  * entry on another provider remains. Free-tier plan exhaustion is exempt:
  * upstream routes it as permanent billing (immediate failover, budget skip).
  */
-const FREE_TIER_BILLING_PATTERN = /free usage exceeded|subscribe to go/i;
+const FREE_TIER_BILLING_PATTERN =
+  /free usage exceeded|subscribe to go|free allowance[^.]*\b(?:used up|exhausted)\b|free_tier_limit_reached/i;
 
 export function isSpentQuotaError(error: unknown): boolean {
   if (typeof error === 'string') {
