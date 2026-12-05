@@ -15,11 +15,13 @@
  */
 
 import path from 'node:path';
+import { resolveAgentInference } from '../agents/index';
 import type { RegistryFactoryBridge } from '../agents/registry-bridge';
 import {
   buildBundledSkillInfos,
   removeLegacySkillSyncState,
 } from '../cli/custom-skills';
+import { resolvePreset } from '../config';
 import { BUILTIN_OPENCODE_SUBAGENTS_TO_DISABLE } from '../config/constants';
 import { resolveFeatureGates } from '../config/feature-gates';
 import {
@@ -30,6 +32,7 @@ import {
 import { InterviewConfigSchema } from '../config/schema';
 import type { PluginConfigSnapshot } from '../config/snapshot';
 import { readPluginConfigSnapshot } from '../config/snapshot';
+import { lookupWithAliases } from '../config/utils';
 import { getBuildInfo } from '../generated/build-info';
 import { getCurrentRuntimePackageJsonPath } from '../hooks/auto-update-checker/runtime-package';
 import {
@@ -58,6 +61,7 @@ import {
 import { loadMergedOpenCodeConfig } from '../marketplace/preflight';
 import { skillIdsFromResponse } from '../marketplace/skills';
 import type { McpConfig } from '../mcp/types';
+import { getAllConfiguredPresets } from '../tools/preset-switch';
 import {
   collectAgentDisplayNames,
   recordTuiAgentDisplayNames,
@@ -79,6 +83,7 @@ import { OperationTimeoutError, withTimeout } from '../utils/session';
 import {
   adaptTool,
   applyAgentToDraft,
+  parseModelRef,
   snapshotNativeAgentForRegistry,
   v1PermKeyToV2,
 } from './adapters';
@@ -2861,6 +2866,49 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               ),
             };
           },
+          // ADR-005 force target: the preset's own resolved orchestrator
+          // inference (model, variant, temperature, provider options).
+          // Never the host-merged bundle.profiles.orchestrator, which also
+          // carries root-level and host settings. Normalized with the same
+          // helpers as the profile projection (resolveAgentInference +
+          // parseModelRef), so string and array model forms resolve alike.
+          presetOrchestratorForce: async (presetName) => {
+            try {
+              const agents = resolvePreset(
+                presetName,
+                getAllConfiguredPresets(directory, 'v2'),
+              );
+              const orchestrator = lookupWithAliases(agents, 'orchestrator');
+              if (!orchestrator) return undefined;
+              const resolved = resolveAgentInference<Record<string, unknown>>(
+                {},
+                [],
+                orchestrator,
+              );
+              const ref = parseModelRef(resolved.model);
+              if (!ref) return undefined;
+              const variant =
+                typeof resolved.variant === 'string'
+                  ? resolved.variant
+                  : undefined;
+              const temperature =
+                typeof resolved.temperature === 'number'
+                  ? resolved.temperature
+                  : undefined;
+              const providerOptions = isRecord(resolved.options)
+                ? { ...(resolved.options as Record<string, unknown>) }
+                : undefined;
+              return {
+                model: { ...ref, ...(variant ? { variant } : {}) },
+                ...(temperature !== undefined ? { temperature } : {}),
+                ...(providerOptions ? { providerOptions } : {}),
+              };
+            } catch {
+              // A missing or broken preset chain reports no own model;
+              // the named-bundle resolution surfaces the real error.
+              return undefined;
+            }
+          },
         });
         sessionPresets = presets;
         disposers.push(() => presets.dispose());
@@ -2880,8 +2928,13 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         ) {
           const registration = await registerSessionPresetRpc(ctx.rpc, {
             read: ({ sessionID }) => presets.readState(sessionID),
-            apply: ({ sessionID, presetName }, { signal }) =>
-              presets.apply(sessionID, presetName, signal),
+            apply: ({ sessionID, presetName, forceOrchestrator }, { signal }) =>
+              presets.apply(
+                sessionID,
+                presetName,
+                signal,
+                forceOrchestrator ? { forceOrchestrator: true } : undefined,
+              ),
           });
           disposers.push(() => registration.dispose());
         }
@@ -3074,8 +3127,17 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             draft.add(
               createPresetCommand({
                 directory,
-                applyToSession: (sessionID: string, presetName: string) =>
-                  presets.apply(sessionID, presetName),
+                applyToSession: (
+                  sessionID: string,
+                  presetName: string,
+                  forceOrchestrator?: boolean,
+                ) =>
+                  presets.apply(
+                    sessionID,
+                    presetName,
+                    undefined,
+                    forceOrchestrator ? { forceOrchestrator: true } : undefined,
+                  ),
                 readSessionPreset: (sessionID: string) =>
                   presets.readState(sessionID),
               }),
@@ -3479,6 +3541,29 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               binding,
             );
           } else if (!binding?.parentID && isRecord(event.options)) {
+            // ADR-005: while a forced root model is active (not yet consumed
+            // by a native pick — the admission transaction strips it first),
+            // the root request options come from the forced orchestrator
+            // profile instead of the startup registry. Managed keys are
+            // cleared first so a preset field that was removed cannot leak
+            // the startup value into the request.
+            const forcedRoot = sessionPresets?.peek(event.sessionID)?.rootForce;
+            if (forcedRoot) {
+              const options = await variantCompatibleOptions(
+                forcedRoot.providerOptions ?? {},
+                event.model,
+                'primary',
+              );
+              delete event.options.temperature;
+              if (typeof forcedRoot.temperature === 'number') {
+                event.options.temperature = forcedRoot.temperature;
+              }
+              for (const key of forcedRoot.managedProviderOptionKeys ?? []) {
+                delete event.options[key];
+              }
+              Object.assign(event.options, options);
+              return;
+            }
             const primary = staticRequestOptions.get(event.agent);
             if (!primary) return;
             const options = await variantCompatibleOptions(
