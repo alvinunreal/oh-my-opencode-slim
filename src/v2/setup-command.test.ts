@@ -31,7 +31,10 @@ import {
   INTERNAL_INITIATOR_METADATA_KEY,
   SLIM_INTERNAL_INITIATOR_MARKER,
 } from '../utils/internal-initiator';
-import { isInternalAdmission } from './internal-admissions';
+import {
+  createInternalSyntheticMessageID,
+  isInternalAdmission,
+} from './internal-admissions';
 import { createV2InterviewBridge, markerText } from './interview-bridge';
 import {
   createSessionSubmit,
@@ -1640,51 +1643,61 @@ describe('context bridge: transcript identity enrichment', () => {
     expect(user.agent).toBeUndefined();
   });
 
-  test('synthetic continuation gets no new phase reminder', async () => {
-    const pipeline = createPipeline();
-    const wake = {
-      id: 'msg_omos_wake',
-      role: 'user',
-      content: [
-        {
-          type: 'text',
-          text: `wake\n${SLIM_INTERNAL_INITIATOR_MARKER}`,
-          metadata: { source: 'host' },
-        },
-      ],
-    };
-    const event = makeEvent(
-      [
-        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'start' }] },
-        {
-          id: 'a1',
-          role: 'assistant',
-          content: [{ type: 'text', text: 'working' }],
-        },
-        wake,
-      ],
-      { sessionID: SESSION_ID },
-    );
-    const handler = createSessionContextHandler({
-      interviewHandleContext: async () => {},
-      messagesTransform: async (_input, output) => pipeline.run(output),
-    });
+  test.each([
+    ['current id format', () => createInternalSyntheticMessageID()],
+    ['legacy msg_omos_ id from stored sessions', () => 'msg_omos_wake'],
+  ])(
+    'synthetic continuation (%s) gets no new phase reminder',
+    async (_, makeId) => {
+      const pipeline = createPipeline();
+      const wake = {
+        id: makeId(),
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: `wake\n${SLIM_INTERNAL_INITIATOR_MARKER}`,
+            metadata: { source: 'host' },
+          },
+        ],
+      };
+      const event = makeEvent(
+        [
+          {
+            id: 'u1',
+            role: 'user',
+            content: [{ type: 'text', text: 'start' }],
+          },
+          {
+            id: 'a1',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'working' }],
+          },
+          wake,
+        ],
+        { sessionID: SESSION_ID },
+      );
+      const handler = createSessionContextHandler({
+        interviewHandleContext: async () => {},
+        messagesTransform: async (_input, output) => pipeline.run(output),
+      });
 
-    await handler(event);
+      await handler(event);
 
-    expect(event.messages.at(-1)).toBe(wake);
-    expect(wake.content[0]).toMatchObject({
-      synthetic: true,
-      metadata: { source: 'host', [INTERNAL_INITIATOR_METADATA_KEY]: true },
-    });
-    expect(
-      wake.content.some(
-        (part) =>
-          isTaggedPart(part, PHASE_REMINDER_METADATA_KEY) ||
-          isTaggedPart(part, BACKGROUND_JOB_BOARD_METADATA_KEY),
-      ),
-    ).toBe(false);
-  });
+      expect(event.messages.at(-1)).toBe(wake);
+      expect(wake.content[0]).toMatchObject({
+        synthetic: true,
+        metadata: { source: 'host', [INTERNAL_INITIATOR_METADATA_KEY]: true },
+      });
+      expect(
+        wake.content.some(
+          (part) =>
+            isTaggedPart(part, PHASE_REMINDER_METADATA_KEY) ||
+            isTaggedPart(part, BACKGROUND_JOB_BOARD_METADATA_KEY),
+        ),
+      ).toBe(false);
+    },
+  );
 
   test('a continuation tagged by Slim gets no new phase reminder', async () => {
     const pipeline = createPipeline();

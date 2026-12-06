@@ -102,8 +102,8 @@ import { mapV2EventToV1 } from './event-adapter';
 import { buildV2EventSubscriptionTypes } from './event-subscription';
 import { appendFreshDelegationPolicy } from './fresh-delegation';
 import {
-  INTERNAL_SYNTHETIC_MESSAGE_PREFIX,
   isInternalAdmission,
+  isInternalSyntheticMessageID,
   recordInternalAdmission,
 } from './internal-admissions';
 import type { V2InterviewBridge } from './interview-bridge';
@@ -477,7 +477,7 @@ export function createSessionContextHandler(
         // text into a flagless user part. Restore the v1 internal marker by
         // the client-chosen id (not the bounded admission registry or the
         // envelope metadata, which foreground fallback can also carry).
-        if (message.id?.startsWith(INTERNAL_SYNTHETIC_MESSAGE_PREFIX)) {
+        if (message.id && isInternalSyntheticMessageID(message.id)) {
           const index = message.content.findIndex(
             (part) => part.type === 'text',
           );

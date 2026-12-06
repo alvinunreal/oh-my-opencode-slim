@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 /**
  * Internal-initiator admission tracking on v2 hosts.
@@ -28,8 +28,18 @@ import { randomUUID } from 'node:crypto';
  */
 
 const MAX_TRACKED_ADMISSIONS = 4096;
-/** Stable prefix on client-chosen ids for v2 session.synthetic admissions. */
-export const INTERNAL_SYNTHETIC_MESSAGE_PREFIX = 'msg_omos_';
+const ID_ALPHABET =
+  '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+/** Marks Slim-created ids inside the random tail of the host id format. */
+const INTERNAL_SYNTHETIC_TAIL_MARKER = 'OmosSyn';
+const INTERNAL_SYNTHETIC_ID_PATTERN = new RegExp(
+  `^msg_[0-9a-f]{12}${INTERNAL_SYNTHETIC_TAIL_MARKER}`,
+);
+/** Id prefix used before the host-sortable format; still present in stored
+ * sessions and must keep being recognised as Slim-owned. */
+const LEGACY_INTERNAL_SYNTHETIC_MESSAGE_PREFIX = 'msg_omos_';
+let lastIdTimestamp = 0;
+let idCounter = 0;
 
 /** Internal-initiator admissions by `sessionID:messageID`. Intentionally
  * NOT cleared on session.deleted / plugin dispose: the map is bounded
@@ -77,9 +87,38 @@ export function isInternalAdmission(
  * `input.id` and preserves it on the LLM context message for admission tracking.
  * The host's session_message.id is a global primary key: a collision across
  * sessions raises SyntheticConflictError, while one within the same session
- * silently drops the new admission. IDs must survive process restarts. */
-export function createInternalSyntheticMessageID(): string {
-  return `${INTERNAL_SYNTHETIC_MESSAGE_PREFIX}${randomUUID()}`;
+ * silently drops the new admission. IDs must survive process restarts.
+ *
+ * The format mirrors the host's ascending ids (12 hex chars of
+ * `timestamp * 0x1000 + counter`, then a 14-char random tail) because clients
+ * compare ids as text to locate revert boundaries; a letter-leading prefix
+ * would sort after every real id. Slim ownership lives in the tail marker. */
+export function createInternalSyntheticMessageID(
+  timestamp = Date.now(),
+): string {
+  if (timestamp !== lastIdTimestamp) {
+    lastIdTimestamp = timestamp;
+    idCounter = 0;
+  }
+  idCounter++;
+  const time = (BigInt(timestamp) * 0x1000n + BigInt(idCounter))
+    .toString(16)
+    .padStart(12, '0')
+    .slice(-12);
+  const random = Array.from(
+    randomBytes(14 - INTERNAL_SYNTHETIC_TAIL_MARKER.length),
+    (byte) => ID_ALPHABET[byte % 62],
+  ).join('');
+  return `msg_${time}${INTERNAL_SYNTHETIC_TAIL_MARKER}${random}`;
+}
+
+/** Whether `id` was created by `createInternalSyntheticMessageID`, in the
+ * current or the legacy (`msg_omos_<uuid>`) format. */
+export function isInternalSyntheticMessageID(id: string): boolean {
+  return (
+    INTERNAL_SYNTHETIC_ID_PATTERN.test(id) ||
+    id.startsWith(LEGACY_INTERNAL_SYNTHETIC_MESSAGE_PREFIX)
+  );
 }
 
 export function __resetInternalAdmissionsForTesting(): void {

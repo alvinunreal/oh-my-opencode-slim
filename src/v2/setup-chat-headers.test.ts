@@ -5,6 +5,7 @@ import {
   __resetInternalAdmissionsForTesting,
   createInternalSyntheticMessageID,
   isInternalAdmission,
+  isInternalSyntheticMessageID,
   recordInternalAdmission,
 } from './internal-admissions';
 import {
@@ -481,8 +482,35 @@ describe('internal admission recording', () => {
 
     expect(seq).toHaveLength(1);
     const admitted = seq[0].i as { id?: string };
-    expect(admitted.id).toMatch(/^msg_omos_[0-9a-f-]{36}$/);
+    expect(admitted.id).toMatch(/^msg_[0-9a-f]{12}OmosSyn[0-9A-Za-z]{7}$/);
     expect(isInternalAdmission('ses_syn', admitted.id ?? '')).toBe(true);
+  });
+
+  test('synthetic ids sort with host ids when compared as text', () => {
+    // Host ids: 12 hex chars of `ms * 0x1000 + counter`, then a random tail.
+    const hostId = (ms: number, tail: string) =>
+      `msg_${(BigInt(ms) * 0x1000n + 1n).toString(16).slice(-12)}${tail}`;
+    const u1 = hostId(1_780_000_000_000, 'JvyuhemLKvk5yQ');
+    const synthetic = createInternalSyntheticMessageID(1_780_000_001_000);
+    const a2 = hostId(1_780_000_002_000, 'AAAAAAAAAAAAAA');
+    const boundary = hostId(1_780_000_003_000, 'BBBBBBBBBBBBBB');
+    const history = [u1, synthetic, a2, boundary].map((id) => ({ id }));
+
+    // OpenCode's client drops everything from the first `item.id >= to` on
+    // when a revert commits (packages/client/src/solid/data.ts).
+    const position = history.findIndex((item) => item.id >= boundary);
+    const kept = history.slice(0, position).map((item) => item.id);
+
+    expect(kept).toEqual([u1, synthetic, a2]);
+    expect(
+      createInternalSyntheticMessageID(1_780_000_001_000) > synthetic,
+    ).toBe(true);
+    expect(isInternalSyntheticMessageID(synthetic)).toBe(true);
+    expect(isInternalSyntheticMessageID(u1)).toBe(false);
+  });
+
+  test('legacy msg_omos_ ids are still recognised as Slim-owned', () => {
+    expect(isInternalSyntheticMessageID('msg_omos_wake')).toBe(true);
   });
 
   test('synthetic admission id matches the context-event message id end to end', () => {
