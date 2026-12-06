@@ -41,6 +41,17 @@ const bundleSchema = z
     inheritance: z.record(z.string(), z.enum(['session', 'orchestrator'])),
   })
   .strict();
+/** Forced root inference (ADR-005): the live-session application of a
+ * preset's orchestrator entry. Present only on root records; consumed when
+ * the session model differs from the forced value (native pick wins). */
+const rootForceSchema = z
+  .object({
+    model,
+    temperature: z.number().finite().optional(),
+    providerOptions: z.record(z.string(), z.unknown()).optional(),
+    managedProviderOptionKeys: z.array(z.string()).optional(),
+  })
+  .strict();
 const recordSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -54,8 +65,10 @@ const recordSchema = z
     preserveModel: z.boolean().optional(),
     explicitModel: z.boolean().optional(),
     inheritedProviderID: z.string().min(1).optional(),
+    rootForce: rootForceSchema.optional(),
   })
   .strict();
+type SessionRootForce = z.infer<typeof rootForceSchema>;
 
 export type SessionTeamBundle = Omit<
   z.infer<typeof bundleSchema>,
@@ -77,6 +90,14 @@ export type SessionPresetState = {
   /** Present on new bindings; absent legacy records mean explicit. */
   selection?: 'explicit' | 'default';
   affects: 'future-children-only';
+  /** Root session's model line: the forced value while a rootForce record
+   * is active, otherwise the host-reported live model. Roots only. */
+  root?: { model: string; variant?: string; forced: boolean };
+  /** Present on a `--force-orchestrator` apply: the root switch happened,
+   * or the preset defines no orchestrator model. */
+  rootForce?:
+    | { outcome: 'switched'; model: string }
+    | { outcome: 'no-orchestrator-model' };
   team?: {
     agentModels: Record<string, string>;
     agentVariants: Record<string, string>;
@@ -146,6 +167,75 @@ function assertJSON(value: unknown): void {
   throw new Error('Session preset snapshot is not JSON');
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Host session model ref. A `default` variant is a default-selection
+ * sentinel, not an explicit pin (native 2.1.2 fromRow projection), so it is
+ * normalized away like the capture path in setup.ts. */
+function liveModelRef(
+  info: Record<string, unknown> | undefined,
+): { providerID: string; id: string; variant?: string } | undefined {
+  const stored = isRecord(info) ? info.model : undefined;
+  if (
+    !isRecord(stored) ||
+    typeof stored.providerID !== 'string' ||
+    typeof stored.id !== 'string'
+  )
+    return undefined;
+  return {
+    providerID: stored.providerID,
+    id: stored.id,
+    ...(typeof stored.variant === 'string' && stored.variant !== 'default'
+      ? { variant: stored.variant }
+      : {}),
+  };
+}
+
+/** The preset's own resolved orchestrator inference: the ONLY force target.
+ * Resolved from the preset definition itself (never the host-merged team
+ * bundle, which also carries root-level and host settings — ADR-005
+ * decision 4). Absent when the preset defines no orchestrator model. */
+export type SessionPresetOrchestratorForce = {
+  model: { providerID: string; id: string; variant?: string };
+  temperature?: number;
+  providerOptions?: Record<string, unknown>;
+};
+
+/** Same model comparison for force consumption: provider and id decide.
+ * A variant-only native change of the same model keeps the force (the
+ * forced temperature/options keep applying to it). */
+function sameModelRef(
+  a: { providerID: string; id: string; variant?: string },
+  b: { providerID: string; id: string; variant?: string },
+): boolean {
+  return a.providerID === b.providerID && a.id === b.id;
+}
+
+/** Exact model comparison for rollback: provider, id and variant must all
+ * match. A variant-only switch is still a change to undo, unlike the
+ * consumption comparison above (a native variant pick keeps the force). */
+function identicalModelRef(
+  a: { providerID: string; id: string; variant?: string },
+  b: { providerID: string; id: string; variant?: string },
+): boolean {
+  return (
+    a.providerID === b.providerID && a.id === b.id && a.variant === b.variant
+  );
+}
+
+/** Shared force-consumption predicate (admission + readState): a forced
+ * root model is consumed once the live session model differs from it — a
+ * native pick wins permanently. An absent host model pin proves nothing
+ * either way, so the force is kept. */
+function shouldConsumeRootForce(
+  live: { providerID: string; id: string; variant?: string } | undefined,
+  rootForce: SessionRootForce,
+): boolean {
+  return Boolean(live && !sameModelRef(live, rootForce.model));
+}
+
 function freeze<T>(value: T): T {
   if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freeze(child);
@@ -164,6 +254,14 @@ export function createSessionPresets(options: {
   /** True while `current` is not a valid live config (fallback or failed refresh); roots keep their snapshot. */
   currentIsFallback?: () => boolean;
   named: (name: string) => Promise<SessionTeamBundle>;
+  /** The preset's own resolved orchestrator inference (model, variant,
+   * temperature, provider options) — the ONLY --force-orchestrator target.
+   * Never the host-merged team bundle's orchestrator profile, which also
+   * carries root-level and host settings (ADR-005 decision 4). Absent
+   * (undefined) when the preset defines no orchestrator model. */
+  presetOrchestratorForce?: (
+    name: string,
+  ) => Promise<SessionPresetOrchestratorForce | undefined>;
 }) {
   const cache = new Map<string, SessionPresetRecord>();
   const pending = new Map<string, Promise<unknown>>();
@@ -230,6 +328,7 @@ export function createSessionPresets(options: {
     id: string,
     value: SessionPresetRecord,
     signal?: AbortSignal,
+    onCommitted?: () => void,
   ) {
     // Optional fields are omitted by construction; reject non-JSON provider data.
     assertJSON(value);
@@ -248,6 +347,7 @@ export function createSessionPresets(options: {
     // KV commit is authoritative even if cancellation arrived while awaiting
     // it. Still reject the caller/prompt, but do not serve the old cache.
     if (!retired) cache.set(id, record);
+    onCommitted?.();
     check(signal);
     return record;
   }
@@ -338,21 +438,32 @@ export function createSessionPresets(options: {
     if (existing) {
       if (existing.parentID !== parentID)
         throw new Error('Session preset parent identity mismatch');
+      // ADR-005: a forced root model is consumed once the live session model
+      // differs from it — a native pick wins permanently (shared predicate
+      // with readState, which persists the same consumption).
+      let binding = existing;
+      if (existing.rootForce) {
+        const live = liveModelRef(info);
+        if (shouldConsumeRootForce(live, existing.rootForce)) {
+          const { rootForce: _consumed, ...stripped } = existing;
+          binding = stripped;
+        }
+      }
       // A root on the live default follows strict config refreshes; a team
       // applied by name, or a root during a fallback config, keeps its snapshot.
-      let bundle = existing.bundle;
+      let bundle = binding.bundle;
       if (
         !parentID &&
-        existing.selection === 'default' &&
+        binding.selection === 'default' &&
         !options.currentIsFallback?.()
       ) {
         const live = options.current();
         assertJSON(live);
         bundle = JSON.parse(JSON.stringify(live));
       }
-      const current = isDeepStrictEqual(existing.bundle, bundle)
-        ? existing
-        : { ...existing, bundle };
+      const current = isDeepStrictEqual(binding.bundle, bundle)
+        ? binding
+        : { ...binding, bundle };
       if (
         explicitModel === true &&
         (!current.explicitModel || !current.preserveModel)
@@ -496,12 +607,34 @@ export function createSessionPresets(options: {
   const state = (
     id: string,
     record?: SessionPresetRecord,
+    live?: { providerID: string; id: string; variant?: string },
+    rootForceOutcome?: SessionPresetState['rootForce'],
   ): SessionPresetState => ({
     sessionID: id,
     status: record ? 'bound' : 'unbound',
     presetName: record?.bundle.presetName ?? null,
     ...(record?.selection ? { selection: record.selection } : {}),
     affects: 'future-children-only',
+    ...(rootForceOutcome ? { rootForce: rootForceOutcome } : {}),
+    ...(record && !record.parentID
+      ? {
+          root: record.rootForce
+            ? {
+                model: `${record.rootForce.model.providerID}/${record.rootForce.model.id}`,
+                ...(record.rootForce.model.variant
+                  ? { variant: record.rootForce.model.variant }
+                  : {}),
+                forced: true,
+              }
+            : live
+              ? {
+                  model: `${live.providerID}/${live.id}`,
+                  ...(live.variant ? { variant: live.variant } : {}),
+                  forced: false,
+                }
+              : { model: 'default', forced: false },
+        }
+      : {}),
     ...(record
       ? {
           team: {
@@ -580,10 +713,27 @@ export function createSessionPresets(options: {
             (typeof info.parentID === 'string' ? info.parentID : undefined)
         )
           throw new Error('Session preset parent identity mismatch');
-        return state(id, record);
+        // Same consumption as the admission transaction, persisted: a
+        // native pick that already diverged from the forced model wins
+        // permanently, so a later read never resurrects the force.
+        const live = liveModelRef(info);
+        if (
+          record?.rootForce &&
+          shouldConsumeRootForce(live, record.rootForce)
+        ) {
+          const { rootForce: _consumed, ...stripped } = record;
+          const persisted = await write(id, stripped);
+          return state(id, persisted, live);
+        }
+        return state(id, record, live);
       });
     },
-    async apply(id: string, name: string, signal?: AbortSignal) {
+    async apply(
+      id: string,
+      name: string,
+      signal?: AbortSignal,
+      applyOptions?: { forceOrchestrator?: boolean },
+    ) {
       requireAvailable();
       return serial(id, async () => {
         const info = await identity(id);
@@ -594,27 +744,175 @@ export function createSessionPresets(options: {
           throw new Error('Session preset parent identity mismatch');
         if (parentID && !previous)
           throw new Error('Cannot apply to an unbound child');
+        const force = applyOptions?.forceOrchestrator === true;
+        if (force && parentID)
+          throw new Error(
+            '--force-orchestrator applies to root sessions only; this is a child session. Nothing was applied.',
+          );
+        const session = options.session;
+        const switchModel = session?.switchModel;
+        if (force && typeof switchModel !== 'function')
+          throw new Error(
+            'The host does not support switching the session model, so --force-orchestrator is unavailable. Run /preset <name> without the flag to bind the team. Nothing was applied.',
+          );
+        if (force && !options.presetOrchestratorForce)
+          throw new Error(
+            'The preset orchestrator entry is not readable, so --force-orchestrator is unavailable. Run /preset <name> without the flag to bind the team. Nothing was applied.',
+          );
         const bundle = await options.named(name);
-        const record = await write(
+        // A root apply replaces the whole binding: a previous forced root
+        // model never survives a reapply (ADR-005); a forced apply
+        // re-captures it below from the preset's own resolved orchestrator
+        // inference. The host-merged bundle.profiles.orchestrator also
+        // carries root-level and host settings, so it is never a force
+        // target (ADR-005 decision 4) — only the preset's own entry is.
+        const forceProfile = force
+          ? await options.presetOrchestratorForce?.(name)
+          : undefined;
+        // Clearing names only: the host-merged orchestrator profile's
+        // managed keys carry startup-generation history the request
+        // cleanup must still clear, but its model/temperature/values are
+        // never a force target — those come from the preset's own entry.
+        const mergedManagedKeys =
+          bundle.profiles.orchestrator?.managedProviderOptionKeys ?? [];
+        const rootForce: SessionRootForce | undefined = forceProfile?.model
+          ? {
+              model: forceProfile.model,
+              ...(forceProfile.temperature !== undefined
+                ? { temperature: forceProfile.temperature }
+                : {}),
+              ...(forceProfile.providerOptions
+                ? { providerOptions: forceProfile.providerOptions }
+                : {}),
+              managedProviderOptionKeys: [
+                ...new Set([
+                  ...mergedManagedKeys,
+                  ...Object.keys(forceProfile.providerOptions ?? {}),
+                ]),
+              ],
+            }
+          : undefined;
+        // The pre-switch live model is the ONLY rollback source. When the
+        // host reports no model pin, restoring would invent a model — so
+        // reject before any mutation instead (plain preset or native pick
+        // is the safe alternative).
+        const preSwitchLive = liveModelRef(info);
+        if (force && rootForce && !preSwitchLive)
+          throw new Error(
+            `--force-orchestrator: the current session model is unavailable, so the previous model cannot be restored. Run /preset ${name} without the flag to bind the team or pick a model natively. Nothing was applied.`,
+          );
+        if (force && !rootForce) {
+          // Not an error: the team binds and the caller reports that the
+          // preset defines no orchestrator model (ADR-005 decision 4).
+          const record = await write(
+            id,
+            {
+              schemaVersion: 1,
+              ...(previous?.preserveModel ? { preserveModel: true } : {}),
+              ...(previous?.explicitModel !== undefined
+                ? { explicitModel: previous.explicitModel }
+                : {}),
+              ...(previous?.inheritedProviderID
+                ? { inheritedProviderID: previous.inheritedProviderID }
+                : {}),
+              ...(parentID && previous
+                ? { parentID, execution: previous.execution ?? previous.bundle }
+                : {}),
+              bundle,
+              selection: 'explicit',
+            },
+            signal,
+          );
+          return state(id, record, liveModelRef(info), {
+            outcome: 'no-orchestrator-model',
+          });
+        }
+        // Switch first, commit second: a host refusal leaves nothing
+        // applied. A commit failure restores the pre-switch live model,
+        // best-effort (ADR-005 decision 1).
+        if (rootForce && switchModel) {
+          try {
+            await switchModel.call(session, {
+              sessionID: id,
+              model: rootForce.model,
+            });
+          } catch (err) {
+            throw new Error(
+              `--force-orchestrator: the host refused the model switch (${
+                err instanceof Error ? err.message : String(err)
+              }). Nothing was applied.`,
+            );
+          }
+        }
+        let record: SessionPresetRecord;
+        const attempt: SessionPresetRecord = {
+          schemaVersion: 1,
+          ...(previous?.preserveModel ? { preserveModel: true } : {}),
+          ...(previous?.explicitModel !== undefined
+            ? { explicitModel: previous.explicitModel }
+            : {}),
+          ...(previous?.inheritedProviderID
+            ? { inheritedProviderID: previous.inheritedProviderID }
+            : {}),
+          ...(parentID && previous
+            ? { parentID, execution: previous.execution ?? previous.bundle }
+            : {}),
+          bundle,
+          selection: 'explicit',
+          ...(rootForce ? { rootForce } : {}),
+        };
+        // Set by this call's own KV write, not inferred from the cache: the
+        // cache may already equal `attempt` (same forced record re-applied).
+        let committed = false;
+        try {
+          record = await write(id, attempt, signal, () => {
+            committed = true;
+          });
+        } catch (err) {
+          // A save that already committed — a cancellation that landed
+          // after the KV write throws here — is not a failed save: the
+          // stored record matches the switched model, so roll back only
+          // when this call did not commit.
+          if (rootForce && switchModel && !committed) {
+            // preSwitchLive is guaranteed defined here: a forced apply
+            // with no live model rejects before any mutation above.
+            const live = preSwitchLive;
+            const restore =
+              live && !identicalModelRef(live, rootForce.model)
+                ? live
+                : undefined;
+            if (restore) {
+              try {
+                await switchModel.call(session, {
+                  sessionID: id,
+                  model: restore,
+                });
+              } catch (revertErr) {
+                throw new Error(
+                  `--force-orchestrator: the team binding failed (${
+                    err instanceof Error ? err.message : String(err)
+                  }) and restoring the previous root model also failed (${
+                    revertErr instanceof Error
+                      ? revertErr.message
+                      : String(revertErr)
+                  }). Re-run /preset <name> --force-orchestrator or pick a model natively.`,
+                );
+              }
+            }
+          }
+          throw err;
+        }
+        return state(
           id,
-          {
-            schemaVersion: 1,
-            ...(previous?.preserveModel ? { preserveModel: true } : {}),
-            ...(previous?.explicitModel !== undefined
-              ? { explicitModel: previous.explicitModel }
-              : {}),
-            ...(previous?.inheritedProviderID
-              ? { inheritedProviderID: previous.inheritedProviderID }
-              : {}),
-            ...(parentID && previous
-              ? { parentID, execution: previous.execution ?? previous.bundle }
-              : {}),
-            bundle,
-            selection: 'explicit',
-          },
-          signal,
+          record,
+          liveModelRef(info),
+          rootForce
+            ? {
+                outcome: 'switched',
+                model: `${rootForce.model.providerID}/${rootForce.model.id}`,
+              }
+            : undefined,
         );
-        return state(id, record);
       });
     },
     async remove(id: string) {

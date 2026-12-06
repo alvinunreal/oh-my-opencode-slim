@@ -247,6 +247,9 @@ describe('durable session team presets', () => {
       status: 'bound',
       presetName: 'A',
       affects: 'future-children-only',
+      // Bound root without a host model pin and without a forced root
+      // model: the root line reports the native default.
+      root: { model: 'default', forced: false },
       team: {
         agentModels: {
           explorer: 'test/saved-A',
@@ -1339,6 +1342,33 @@ describe('applyRuntimeProfileOptions', () => {
     });
 
     expect(event.options).toEqual({ unrelated: true });
+  });
+
+  test('a forced-root profile clears a diverged startup key it no longer sets', () => {
+    // Mirrors the ADR-005 forced-root request cleanup: the stored force
+    // unions the merged bundle's managed names (startup history) with the
+    // preset's own option keys, so a diverged startup `reasoning` value is
+    // cleared even though the forced options only set `thinking`.
+    const event = makeContextEvent({
+      temperature: 0.9,
+      reasoning: 'stale-startup',
+      thinking: 'stale-startup',
+      native: true,
+    });
+
+    applyRuntimeProfileOptions(event, {
+      model: { providerID: 'anthropic', id: 'claude-opus-4-6' },
+      temperature: 0.4,
+      providerOptions: { thinking: { type: 'enabled' } },
+      managedProviderOptionKeys: ['reasoning', 'thinking'],
+      sidebarModel: 'anthropic/claude-opus-4-6',
+    });
+
+    expect(event.options).toEqual({
+      native: true,
+      temperature: 0.4,
+      thinking: { type: 'enabled' },
+    });
   });
 });
 
