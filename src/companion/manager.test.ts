@@ -21,6 +21,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as loggerModule from '../utils/logger';
 import { acquirePidFileLock } from '../utils/pid-file-lock';
+import { createTimerHarness } from '../utils/test-timers';
 import { mapV2EventToV1 } from '../v2/event-adapter';
 import {
   CompanionManager,
@@ -1421,6 +1422,7 @@ describe('CompanionManager', () => {
       current: 'cheap',
       last_request_id: 'req-ack',
       result_ok: true,
+      last_scope: 'effective',
     });
 
     // External edit lands before the native Companion has observed req-ack.
@@ -1438,7 +1440,9 @@ describe('CompanionManager', () => {
       current: 'old',
       last_request_id: 'req-ack',
     });
+    expect(state.sessions[0].preset.message).toBeUndefined();
     expect(state.sessions[0].preset.result_ok).toBeUndefined();
+    expect(state.sessions[0].preset.last_scope).toBeUndefined();
   });
 
   it('keeps the last-known preset state when an external edit is malformed', () => {
@@ -2725,7 +2729,24 @@ describe('CompanionManager', () => {
 
     const relay = make('live-relay', liveDir);
     relay.onLoad();
-    const state = readState();
+    let state = readState();
+    state.preset_requests = [
+      {
+        request_id: 'live-first',
+        session_id: 'live-relay',
+        scope: 'project',
+        preset: 'old',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    (
+      relay as unknown as { consumePresetRequest: () => boolean }
+    ).consumePresetRequest();
+    state = readState();
+    const priorFeedback = state.sessions[0].preset;
+    expect(priorFeedback.message).toBeString();
+    expect(priorFeedback.result_ok).toBe(true);
+    expect(priorFeedback.last_scope).toBe('project');
     rememberKnownCompanionProject(state, closedDir, state.sessions[0].preset);
     state.preset_requests = [
       {
@@ -2755,6 +2776,334 @@ describe('CompanionManager', () => {
       last_request_id: 'offline-1',
       result_ok: true,
     });
+    // The live project keeps its own preset and prior feedback while
+    // still recording the request id for restart dedup fencing.
+    expect(readState().sessions[0].preset).toMatchObject({
+      current: 'old',
+      project: 'old',
+      last_request_id: 'offline-1',
+    });
+    expect(readState().sessions[0].preset.message).toBe(priorFeedback.message);
+    expect(readState().sessions[0].preset.result_ok).toBe(
+      priorFeedback.result_ok,
+    );
+    expect(readState().sessions[0].preset.last_scope).toBe(
+      priorFeedback.last_scope,
+    );
+  });
+
+  it('clears live feedback when an offline global request changes its inherited preset', () => {
+    const liveDir = path.join(TEST_DIR, 'inheriting-live');
+    const closedDir = path.join(TEST_DIR, 'global-offline');
+    mkdirSync(liveDir, { recursive: true });
+    mkdirSync(closedDir, { recursive: true });
+    writeFileSync(
+      path.join(TEST_DIR, 'config', 'opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        preset: 'old',
+        presets: {
+          old: { orchestrator: { model: 'old-model' } },
+          cheap: { orchestrator: { model: 'cheap-model' } },
+        },
+      }),
+    );
+    const relay = make('inheriting-relay', liveDir);
+    relay.onLoad();
+    const consume = () =>
+      (
+        relay as unknown as { consumePresetRequest: () => boolean }
+      ).consumePresetRequest();
+    let state = readState();
+    state.preset_requests = [
+      {
+        request_id: 'live-global',
+        session_id: 'inheriting-relay',
+        scope: 'global',
+        preset: 'old',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    expect(consume()).toBe(true);
+    state = readState();
+    expect(state.sessions[0].preset).toMatchObject({
+      current: 'old',
+      result_ok: true,
+      last_scope: 'global',
+    });
+    expect(state.sessions[0].preset.message).toBeString();
+
+    rememberKnownCompanionProject(state, closedDir, state.sessions[0].preset);
+    state.preset_requests = [
+      {
+        request_id: 'offline-global',
+        session_id: 'inheriting-relay',
+        target_cwd: closedDir,
+        scope: 'global',
+        preset: 'cheap',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    expect(consume()).toBe(true);
+    state = readState();
+    expect(state.sessions[0].preset).toMatchObject({
+      current: 'cheap',
+      global: 'cheap',
+      last_request_id: 'offline-global',
+    });
+    expect(state.sessions[0].preset.message).toBeUndefined();
+    expect(state.sessions[0].preset.result_ok).toBeUndefined();
+    expect(state.sessions[0].preset.last_scope).toBeUndefined();
+    expect(
+      state.known_projects.find((p: { cwd: string }) => p.cwd === closedDir)
+        .preset,
+    ).toMatchObject({
+      current: 'cheap',
+      last_request_id: 'offline-global',
+      result_ok: true,
+      last_scope: 'global',
+    });
+  });
+
+  it('retries a contended target publication after replacement without reapplying', async () => {
+    const liveDir = path.join(TEST_DIR, 'retry-live');
+    const targetDir = path.join(TEST_DIR, 'retry-target');
+    mkdirSync(path.join(targetDir, '.opencode'), { recursive: true });
+    const targetFile = path.join(
+      targetDir,
+      '.opencode',
+      'oh-my-opencode-slim.json',
+    );
+    writeFileSync(targetFile, JSON.stringify({ preset: 'old' }));
+    writeFileSync(
+      path.join(TEST_DIR, 'config', 'opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        presets: {
+          old: { fixer: { model: 'p/old' } },
+          cheap: { fixer: { model: 'p/cheap' } },
+        },
+      }),
+    );
+    const relay = make('retry-relay', liveDir);
+    relay.onLoad();
+    const state = readState();
+    rememberKnownCompanionProject(state, targetDir, state.sessions[0].preset);
+    state.preset_requests = [
+      {
+        request_id: 'retry-request',
+        session_id: 'retry-relay',
+        target_cwd: targetDir,
+        scope: 'project',
+        preset: 'cheap',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+
+    const timers = createTimerHarness();
+    const timeout = spyOn(globalThis, 'setTimeout').mockImplementation(((
+      callback: () => void,
+      delay: number,
+    ) => {
+      const id = timers.setTimeout(callback, delay);
+      return { id, unref() {} };
+    }) as any);
+    const clear = spyOn(globalThis, 'clearTimeout').mockImplementation(
+      ((handle: { id: number }) => timers.clearTimeout(handle.id)) as any,
+    );
+    try {
+      const internal = relay as unknown as {
+        consumePresetRequest: () => boolean;
+        publishPendingPresetResult: () => boolean;
+      };
+      const publish = internal.publishPendingPresetResult.bind(relay);
+      internal.publishPendingPresetResult = () => {
+        const release = acquirePidFileLock(stateFilePath());
+        expect(release).not.toBeNull();
+        try {
+          return publish();
+        } finally {
+          release?.();
+        }
+      };
+      internal.consumePresetRequest();
+      expect(JSON.parse(readFileSync(targetFile, 'utf8')).preset).toBe('cheap');
+      expect(readState().preset_requests).toHaveLength(1);
+      expect(readState().sessions[0].preset.last_request_id).toBe(
+        'retry-request',
+      );
+      expect(
+        readState().known_projects.find(
+          (p: { cwd: string }) => p.cwd === targetDir,
+        ).preset.last_request_id,
+      ).toBeUndefined();
+
+      // A later edit proves retry publishes the captured result, not the mutation.
+      writeFileSync(targetFile, JSON.stringify({ preset: 'old' }));
+      const replacement = make('retry-relay', liveDir);
+      replacement.onLoad();
+      await timers.advance(250);
+      expect(JSON.parse(readFileSync(targetFile, 'utf8')).preset).toBe('old');
+      expect(readState().preset_requests).toBeUndefined();
+      expect(
+        readState().known_projects.find(
+          (p: { cwd: string }) => p.cwd === targetDir,
+        ).preset,
+      ).toMatchObject({
+        project: 'cheap',
+        last_request_id: 'retry-request',
+        result_ok: true,
+      });
+    } finally {
+      timeout.mockRestore();
+      clear.mockRestore();
+    }
+  });
+
+  it('retains offline feedback and fences a failed acknowledgement after replacement', () => {
+    const liveDir = path.join(TEST_DIR, 'ack-live');
+    const targetDir = path.join(TEST_DIR, 'ack-target');
+    mkdirSync(path.join(targetDir, '.opencode'), { recursive: true });
+    const targetFile = path.join(
+      targetDir,
+      '.opencode',
+      'oh-my-opencode-slim.json',
+    );
+    writeFileSync(targetFile, JSON.stringify({ preset: 'old' }));
+    writeFileSync(
+      path.join(TEST_DIR, 'config', 'opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        presets: {
+          old: { fixer: { model: 'p/old' } },
+          cheap: { fixer: { model: 'p/cheap' } },
+        },
+      }),
+    );
+    const relay = make('ack-relay', liveDir);
+    relay.onLoad();
+    const state = readState();
+    rememberKnownCompanionProject(state, targetDir, state.sessions[0].preset);
+    state.preset_requests = [
+      {
+        request_id: 'offline-ack',
+        session_id: 'ack-relay',
+        target_cwd: targetDir,
+        scope: 'project',
+        preset: 'cheap',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    const internal = relay as unknown as {
+      consumePresetRequest: () => boolean;
+      acknowledgePresetRequest: (id: string) => boolean;
+    };
+    internal.acknowledgePresetRequest = () => false;
+    internal.consumePresetRequest();
+    expect(readState().preset_requests).toHaveLength(1);
+    expect(
+      readState().known_projects.find(
+        (p: { cwd: string }) => p.cwd === targetDir,
+      ).preset,
+    ).toMatchObject({
+      last_request_id: 'offline-ack',
+      result_ok: true,
+    });
+    writeFileSync(targetFile, JSON.stringify({ preset: 'old' }));
+    const replacement = make('ack-relay', liveDir);
+    replacement.onLoad();
+    (
+      replacement as unknown as { consumePresetRequest: () => boolean }
+    ).consumePresetRequest();
+    expect(JSON.parse(readFileSync(targetFile, 'utf8')).preset).toBe('old');
+    expect(readState().preset_requests).toBeUndefined();
+    expect(
+      readState().known_projects.find(
+        (p: { cwd: string }) => p.cwd === targetDir,
+      ).preset.last_request_id,
+    ).toBe('offline-ack');
+  });
+
+  it('keeps same-project feedback on the live row when target_cwd is its own project', () => {
+    const liveDir = path.join(TEST_DIR, 'self-target');
+    mkdirSync(path.join(liveDir, '.opencode'), { recursive: true });
+    writeFileSync(
+      path.join(liveDir, '.opencode', 'oh-my-opencode-slim.jsonc'),
+      '{ "preset": "old" }',
+    );
+    writeFileSync(
+      path.join(TEST_DIR, 'config', 'opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        presets: {
+          old: { orchestrator: { model: 'old-model' } },
+          cheap: { orchestrator: { model: 'cheap-model' } },
+        },
+      }),
+    );
+    const relay = make('self-relay', liveDir);
+    relay.onLoad();
+    const state = readState();
+    state.preset_requests = [
+      {
+        request_id: 'self-1',
+        session_id: 'self-relay',
+        target_cwd: `${liveDir}/`,
+        scope: 'project',
+        preset: 'cheap',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    (
+      relay as unknown as { consumePresetRequest: () => boolean }
+    ).consumePresetRequest();
+
+    expect(readState().sessions[0].preset).toMatchObject({
+      current: 'cheap',
+      project: 'cheap',
+      last_request_id: 'self-1',
+      result_ok: true,
+    });
+    expect(readState().sessions[0].preset.message).toBeString();
+  });
+
+  it('treats an empty target_cwd as its own project', () => {
+    const liveDir = path.join(TEST_DIR, 'blank-target');
+    mkdirSync(path.join(liveDir, '.opencode'), { recursive: true });
+    writeFileSync(
+      path.join(liveDir, '.opencode', 'oh-my-opencode-slim.jsonc'),
+      '{ "preset": "old" }',
+    );
+    writeFileSync(
+      path.join(TEST_DIR, 'config', 'opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        presets: {
+          old: { orchestrator: { model: 'old-model' } },
+          cheap: { orchestrator: { model: 'cheap-model' } },
+        },
+      }),
+    );
+    const relay = make('blank-relay', liveDir);
+    relay.onLoad();
+    const state = readState();
+    state.preset_requests = [
+      {
+        request_id: 'blank-1',
+        session_id: 'blank-relay',
+        target_cwd: '   ',
+        scope: 'project',
+        preset: 'cheap',
+      },
+    ];
+    writeFileSync(stateFilePath(), JSON.stringify(state));
+    (
+      relay as unknown as { consumePresetRequest: () => boolean }
+    ).consumePresetRequest();
+
+    // The write landed in the relay's own config, so the relay publishes the
+    // result instead of silently reporting nothing.
+    expect(readState().sessions[0].preset).toMatchObject({
+      current: 'cheap',
+      last_request_id: 'blank-1',
+      result_ok: true,
+    });
+    expect(readState().sessions[0].preset.message).toBeString();
   });
 
   it('publishes the inherited selection after clearing an offline project override', () => {
@@ -2829,10 +3178,13 @@ describe('CompanionManager', () => {
       manager as unknown as { consumePresetRequest: () => boolean }
     ).consumePresetRequest();
     expect(readFileSync(targetFile, 'utf8')).toBe('{ "preset": "old" }');
+    // An unregistered target has no row, and must not leak onto the relay.
     expect(readState().sessions[0].preset).toMatchObject({
       last_request_id: 'invalid-target',
-      result_ok: false,
     });
+    expect(readState().sessions[0].preset.message).toBeUndefined();
+    expect(readState().sessions[0].preset.result_ok).toBeUndefined();
+    expect(readState().sessions[0].preset.last_scope).toBeUndefined();
   });
 
   it('refuses to rewrite malformed offline project JSONC and reports failure', () => {
@@ -2872,6 +3224,14 @@ describe('CompanionManager', () => {
       result_ok: false,
       message: expect.stringContaining('cannot be read or validated'),
     });
+    // Failure feedback stays on the target's row; the live row only records
+    // the request id.
+    expect(readState().sessions[0].preset).toMatchObject({
+      last_request_id: 'malformed-request',
+    });
+    expect(readState().sessions[0].preset.message).toBeUndefined();
+    expect(readState().sessions[0].preset.result_ok).toBeUndefined();
+    expect(readState().sessions[0].preset.last_scope).toBeUndefined();
   });
 
   it('reports a deleted remembered project without touching the relay', () => {
