@@ -3092,6 +3092,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     directory,
                     schemaFor(def),
                     ctx.permission,
+                    name === 'ast_grep_search' || name === 'ast_grep_replace'
+                      ? ctx.session
+                      : undefined,
                   ),
                 );
               } catch (err) {

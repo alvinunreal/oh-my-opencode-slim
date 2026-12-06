@@ -112,6 +112,19 @@ describe('crossSpawn spawn options', () => {
     expect(spawnCalls[0]?.options.windowsHide).toBe(true);
   });
 
+  it('spawns the server-resolved relative Windows PATH entry with a different cwd', async () => {
+    const dir = fixtureDir('relative-path', ['sg.exe']);
+    process.env.PATH = path.relative(process.cwd(), dir);
+    setPlatform('win32');
+    const { crossSpawn } = await importCompat();
+    const cwd = fixtureDir('session', []);
+
+    crossSpawn(['sg', 'run'], { cwd });
+
+    expect(spawnCalls[0]?.file).toBe(path.join(dir, 'sg.exe'));
+    expect(spawnCalls[0]?.options.cwd).toBe(cwd);
+  });
+
   it('passes windowsHide and windowsVerbatimArguments to the win32 shim branch', async () => {
     const dir = fixtureDir('shim', ['mytool.cmd']);
     process.env.PATH = dir;
