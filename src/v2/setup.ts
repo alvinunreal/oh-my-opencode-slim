@@ -1133,6 +1133,100 @@ async function readFinalizedAgentPermissions(
   });
 }
 
+function isPermissionEffect(
+  value: unknown,
+): value is V2PermissionRule['effect'] {
+  return value === 'allow' || value === 'ask' || value === 'deny';
+}
+
+function parseOpenCodePermissionRules(raw: unknown): V2PermissionRule[] {
+  if (isPermissionEffect(raw)) {
+    return [{ action: '*', resource: '*', effect: raw }];
+  }
+  if (Array.isArray(raw)) {
+    return raw.flatMap((entry) =>
+      isRecord(entry) &&
+      typeof entry.action === 'string' &&
+      typeof entry.resource === 'string' &&
+      isPermissionEffect(entry.effect)
+        ? [
+            {
+              action: entry.action,
+              resource: entry.resource,
+              effect: entry.effect,
+            },
+          ]
+        : [],
+    );
+  }
+  if (!isRecord(raw)) return [];
+  const rules: V2PermissionRule[] = [];
+  for (const [tool, value] of Object.entries(raw)) {
+    if (isPermissionEffect(value)) {
+      for (const target of v1PermKeyToV2(tool)) {
+        rules.push({ ...target, effect: value });
+      }
+    } else if (isRecord(value)) {
+      for (const [resource, effect] of Object.entries(value)) {
+        if (!isPermissionEffect(effect)) continue;
+        for (const target of v1PermKeyToV2(tool)) {
+          rules.push({ action: target.action, resource, effect });
+        }
+      }
+    }
+  }
+  return rules;
+}
+
+function readHostConfigPermissionContext(
+  directory: string,
+  agent: string,
+  identities: Readonly<Record<string, string>>,
+): {
+  globalRules: V2PermissionRule[];
+  perAgentRules: V2PermissionRule[];
+} {
+  try {
+    const merged = loadMergedOpenCodeConfig(directory);
+    const globalRules = [
+      ...parseOpenCodePermissionRules(merged.permission),
+      ...parseOpenCodePermissionRules(merged.permissions),
+    ];
+    if (globalRules.length === 0) {
+      return { globalRules: [], perAgentRules: [] };
+    }
+    // Canonical agent rules come before display-alias rules so the visible
+    // agent's own override wins under last-match-wins without leaking back
+    // onto the canonical identity.
+    const candidateNames: string[] = [];
+    for (const [canonical, display] of Object.entries(identities)) {
+      if (
+        display === agent &&
+        canonical !== agent &&
+        !candidateNames.includes(canonical)
+      ) {
+        candidateNames.push(canonical);
+      }
+    }
+    if (!candidateNames.includes(agent)) candidateNames.push(agent);
+    const perAgentRules: V2PermissionRule[] = [];
+    for (const section of [merged.agent, merged.agents]) {
+      if (!isRecord(section)) continue;
+      for (const name of candidateNames) {
+        const entry = section[name];
+        if (!isRecord(entry)) continue;
+        perAgentRules.push(
+          ...parseOpenCodePermissionRules(entry.permission),
+          ...parseOpenCodePermissionRules(entry.permissions),
+        );
+      }
+    }
+    return { globalRules, perAgentRules };
+  } catch {
+    return { globalRules: [], perAgentRules: [] };
+  }
+}
+
 /** Host-registered agent ids, unwrapping the `{ location, data }` envelope.
  * Missing or malformed responses yield no ids; read failures propagate. */
 async function listHostAgentIds(
@@ -3895,7 +3989,17 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       agent,
                     );
                     if (finalized) {
-                      return registry.compileChildPermissions(agent, finalized);
+                      const hostPermissionContext =
+                        readHostConfigPermissionContext(
+                          directory,
+                          agent,
+                          registry.identities,
+                        );
+                      return registry.compileChildPermissions(
+                        agent,
+                        finalized,
+                        hostPermissionContext,
+                      );
                     }
                   } catch (err) {
                     log(
