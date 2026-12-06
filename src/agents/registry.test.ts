@@ -3965,10 +3965,7 @@ describe('child permission payload stance tail', () => {
         ];
         const compiled = registry.compileChildPermissions(
           'wayfinder',
-          [
-            ...(registry.nativePolicies.wayfinder?.rules ?? []),
-            ...overlapping,
-          ],
+          [...(registry.nativePolicies.wayfinder?.rules ?? []), ...overlapping],
           { globalRules: overlapping },
         );
         const decide = decideOf(compiled);
