@@ -1065,6 +1065,19 @@ function buildMcpGrantTail(
     if (globalMatch.action !== '*' && !grant.explicit) continue;
     const perAgentMatch = findLastMatchingRule(perAgentRules, probe, '*');
     if (perAgentMatch && perAgentMatch.effect !== 'allow') continue;
+    // Incomparable action globs can intersect without either covering the
+    // other (github_* and *_delete_*). We cannot clip their restriction to
+    // the grant, so retain the original policy rather than widen access.
+    if (
+      compiled.some(
+        (rule) =>
+          rule.effect !== 'allow' &&
+          resourcePatternsOverlap(rule.action, grant.action) &&
+          !resourcePatternCovers(rule.action, grant.action) &&
+          !resourcePatternCovers(grant.action, rule.action),
+      )
+    )
+      continue;
     tail.push({ action: grant.action, resource: '*', effect: 'allow' });
     for (const rule of compiled) {
       const narrowerAction =

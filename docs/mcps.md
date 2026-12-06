@@ -114,6 +114,12 @@ MCP availability, native core-tool permissions, and host restrictions remain
 separate. For installed packages, see
 [Marketplace customization](marketplace.md#customize-an-installed-agent).
 
+On v2, explicit per-agent MCP selections can override a global MCP namespace
+deny for child sessions. Agent restrictions, consent gates, and narrower tool
+or resource restrictions still apply. If action patterns overlap without
+containment (for example `github_*` and `*_delete_*`), Slim keeps the original
+policy instead of restoring the grant, so the global namespace deny remains.
+
 ---
 
 ## Unknown MCP names in agent selections

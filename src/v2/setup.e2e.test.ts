@@ -2959,6 +2959,7 @@ describe('createV2Setup e2e', () => {
         ],
       },
       expectedWayfinderPersonal: 'allow' as const,
+      overlapping: false,
     },
     {
       name: 'object global deny preserves granted mcps while explicit per-agent deny still restricts',
@@ -2977,10 +2978,24 @@ describe('createV2Setup e2e', () => {
         },
       },
       expectedWayfinderPersonal: 'deny' as const,
+      overlapping: false,
+    },
+    {
+      name: 'overlapping action consent survives restored MCP grants on child admission',
+      opencodeConfig: {
+        permission: [
+          { action: 'github_*', resource: '*', effect: 'deny' },
+          { action: 'gh_grep_*', resource: '*', effect: 'deny' },
+          { action: 'personal_github_*', resource: '*', effect: 'deny' },
+          { action: '*_delete_*', resource: 'private/*', effect: 'ask' },
+        ],
+      },
+      expectedWayfinderPersonal: 'deny' as const,
+      overlapping: true,
     },
   ])(
     '#1989 $name',
-    async ({ opencodeConfig, expectedWayfinderPersonal }) => {
+    async ({ opencodeConfig, expectedWayfinderPersonal, overlapping }) => {
       await mkdir(path.join(projectDir, '.opencode'), { recursive: true });
       await Bun.write(
         path.join(projectDir, '.opencode', 'opencode.jsonc'),
@@ -3009,6 +3024,12 @@ describe('createV2Setup e2e', () => {
         { action: 'gh_grep_*', resource: '*', effect: 'deny' },
         { action: 'personal_github_*', resource: '*', effect: 'deny' },
       ];
+      if (overlapping)
+        globalRules.push({
+          action: '*_delete_*',
+          resource: 'private/*',
+          effect: 'ask',
+        });
       const { ctx, calls, events } = makeMockV2Context(projectDir);
       const registered = new Map<string, Record<string, unknown>>();
       const childUpdates = new Map<string, V2PermissionRule[]>();
@@ -3094,7 +3115,12 @@ describe('createV2Setup e2e', () => {
               []) as V2PermissionRule[],
             hostRules: sessionRules ?? [],
           });
-          expect(policy.decide('github_list_issues', '*')).toBe('allow');
+          expect(policy.decide('github_list_issues', '*')).toBe(
+            overlapping ? 'deny' : 'allow',
+          );
+          expect(policy.decide('github_delete_repo', 'private/repo')).toBe(
+            overlapping ? 'ask' : 'allow',
+          );
           expect(policy.decide('personal_github_get_repo', '*')).toBe(
             expectedWayfinderPersonal,
           );

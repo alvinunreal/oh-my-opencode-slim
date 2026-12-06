@@ -3955,6 +3955,34 @@ describe('child permission payload stance tail', () => {
     );
     expect(decideOf(askedCompiled)('github_list_issues', '*')).toBe('ask');
 
+    // Incomparable action globs cannot be clipped safely to the MCP grant.
+    // Keep the original policy, including consent and resource restrictions.
+    for (const effect of ['ask', 'deny'] as const) {
+      for (const resource of ['*', 'private/*']) {
+        const overlapping: V2PermissionRule[] = [
+          { action: 'github_*', resource: '*', effect: 'deny' },
+          { action: '*_delete_*', resource, effect },
+        ];
+        const compiled = registry.compileChildPermissions(
+          'wayfinder',
+          [
+            ...(registry.nativePolicies.wayfinder?.rules ?? []),
+            ...overlapping,
+          ],
+          { globalRules: overlapping },
+        );
+        const decide = decideOf(compiled);
+        expect(decide('github_delete_repo', 'private/repo')).toBe(effect);
+        expect(decide('github_list_issues', 'public/repo')).toBe('deny');
+        expect(decide('gitlab_delete_repo', 'private/repo')).toBe(effect);
+        expect(
+          registry.compileChildPermissions('wayfinder', compiled, {
+            globalRules: overlapping,
+          }),
+        ).toEqual(compiled);
+      }
+    }
+
     // 5. Broader-action resource restrictions (e.g. `* / private/*: ask|deny`,
     //    `git* / secrets/*: deny`) remain enforced on restored MCP grants
     //    without leaking onto unrelated tools, and later narrower exceptions
