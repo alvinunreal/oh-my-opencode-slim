@@ -446,7 +446,11 @@ Adapter notes:
   containing the parent window via `goto-layout --match=window_id:<id>`, and
   the new window is placed next to the parent with `--next-to=id:<id>` (`id:`
   is the window search field; `window_id:` is tab-level and must not be used
-  there). A layout that is already applied is not re-applied.
+  there). If an older `kitten` rejects `--next-to` before creating a window,
+  Slim retries once without it and remembers that limitation for the adapter's
+  lifetime. The fallback stays in the parent's tab, placing the new window
+  relative to that tab's active window. A layout that is already applied is not
+  re-applied.
 - **WezTerm** — no preset layouts, so the layout is built from split order
   like Herdr: for `main-*` the first child splits the parent at `100 -
   main_pane_size` percent, and later children stack inside that agent pane
