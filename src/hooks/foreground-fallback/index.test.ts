@@ -3078,6 +3078,7 @@ describe('isSpentQuotaError (issue #966)', () => {
     'Weekly usage limit reached. Resets in 2 days.',
     'AI_APICallError: The usage limit has been reached',
     'Usage exceeded for this billing period',
+    'You have exceeded your monthly quota',
   ])('classifies "%s" as spent allowance that still fails over', (signal) => {
     expect(isSpentQuotaError({ message: signal })).toBe(true);
     expect(isSpentQuotaError(signal)).toBe(true);
@@ -3096,6 +3097,7 @@ describe('isSpentQuotaError (issue #966)', () => {
     'quota exceeded, will reset at midnight',
     'quota exceeded; resets at 15:00 UTC',
     'quota exceeded per minute',
+    'You have exceeded your quota, retry in 20s',
   ])('short-horizon "%s" is not spent allowance', (signal) => {
     expect(isSpentQuotaError({ message: signal })).toBe(false);
     expect(isFailoverError({ message: signal })).toBe(true);

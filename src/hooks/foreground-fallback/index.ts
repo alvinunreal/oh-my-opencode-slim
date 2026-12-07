@@ -114,6 +114,9 @@ const PROVIDER_ERROR_PATTERNS = [
   // NOTE: spent-allowance wording (isSpentQuotaError, issue #966) still
   // fails over, but excludes the failing provider for the descent.
   /quota.?exceeded/i,
+  // Reversed wording, e.g. GitHub Copilot: "You have exceeded your monthly
+  // quota".
+  /\bexceeded\b[^.]{0,40}\bquota\b/i,
   /\bquota\b.*\bexhausted/i,
   /quota.?threshold/i,
   /usage.?exceeded/i,
@@ -153,6 +156,7 @@ const PROVIDER_ERROR_PATTERNS = [
 // short-horizon retry phrasing.
 const SPENT_QUOTA_PATTERNS = [
   /quota.?exceeded/i,
+  /\bexceeded\b[^.]{0,40}\bquota\b/i,
   /usage.?exceeded/i,
   /usage.?limit has been reached/i,
   /usage.?limit reached/i,
