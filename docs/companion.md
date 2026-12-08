@@ -111,6 +111,10 @@ not misreported as success. Request execution is fenced by request ID: once a
 request has been applied, a stale queue entry left by an acknowledgement write
 failure is only re-acknowledged, never re-applied. The completion ID is also
 recovered from shared state across a plugin restart when persistence succeeded.
+For a remembered project, the relay publishes target feedback and acknowledges
+the request in one state update. A plugin reload in the same process can finish
+that update without repeating the edit. If someone selects a different preset
+before publication, the menu does not show the earlier success message.
 
 The same compact menu also exposes project-folder actions without an OpenCode
 host dependency: **Open** launches the exact session `cwd` in the platform file

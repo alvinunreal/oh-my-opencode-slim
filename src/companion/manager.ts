@@ -21,6 +21,7 @@ import {
 import {
   clearProjectPresetOnDisk,
   getPresetSelectionState,
+  type PresetSwitchResult,
   switchPresetOnDisk,
 } from '../tools/preset-switch';
 import { log } from '../utils/logger';
@@ -109,6 +110,19 @@ interface CompanionKnownProject {
   last_seen: number;
   preset?: CompanionPresetState;
 }
+
+// An applied edit can outlive its manager while the shared state file is locked.
+const pendingOfflinePresets = new Map<
+  string,
+  {
+    target: CompanionKnownProject;
+    request: CompanionPresetRequest;
+    result: PresetSwitchResult;
+    scope: CompanionPresetScope;
+    hostFlavor?: string;
+    inheritedProject?: string;
+  }
+>();
 
 interface CompanionState {
   version: 1;
@@ -472,13 +486,13 @@ export function rememberKnownCompanionProject(
 export function resolveKnownCompanionProject(
   state: CompanionState,
   candidate: string,
-): string | null {
+): CompanionKnownProject | null {
   if (!candidate.trim() || !path.isAbsolute(candidate)) return null;
   const key = normalizeCompanionDirectory(candidate);
   return (
     state.known_projects?.find(
       (project) => normalizeCompanionDirectory(project.cwd) === key,
-    )?.cwd ?? null
+    ) ?? null
   );
 }
 
@@ -556,6 +570,72 @@ function writeState(mutator: (state: CompanionState) => void): boolean {
   }
 }
 
+function removePresetRequest(state: CompanionState, requestId: string): void {
+  const remaining = state.preset_requests?.filter(
+    (candidate) => candidate.request_id !== requestId,
+  );
+  if (!remaining?.length) delete state.preset_requests;
+  else {
+    state.preset_requests =
+      remaining.length > MAX_PRESET_REQUESTS
+        ? remaining.slice(-MAX_PRESET_REQUESTS)
+        : remaining;
+  }
+}
+
+function writeSessionState(
+  sessionId: string,
+  update: (state: CompanionState) => void,
+): boolean {
+  const pending = pendingOfflinePresets.get(sessionId);
+  if (!pending) return writeState(update);
+  const { target, request, scope, result, hostFlavor, inheritedProject } =
+    pending;
+  const written = writeState((state) => {
+    update(state);
+    removePresetRequest(state, request.request_id);
+    const relay = state.sessions.find((row) => row.session_id === sessionId);
+    if (relay?.preset) relay.preset.last_request_id = request.request_id;
+
+    const known = resolveKnownCompanionProject(state, target.cwd);
+    // A reopened project or a later relay owns the newer row.
+    if (
+      !known ||
+      known.last_seen !== target.last_seen ||
+      known.preset?.last_request_id !== target.preset?.last_request_id
+    )
+      return;
+    const next = result.ok
+      ? getPresetSelectionState(target.cwd, hostFlavor)
+      : null;
+    const current =
+      !next ||
+      (scope === 'project' && request.inherit === true
+        ? next.project === inheritedProject &&
+          (next.effective ?? '') === result.presetName
+        : next[scope] === result.presetName);
+    known.preset = {
+      ...(next
+        ? {
+            current: next.effective,
+            available: next.projectAvailable,
+            effective: next.effective,
+            project: next.project,
+            global: next.global,
+            project_available: next.projectAvailable,
+            global_available: next.globalAvailable,
+          }
+        : (known.preset ?? { available: [] })),
+      last_request_id: request.request_id,
+      message: current ? result.message : undefined,
+      result_ok: current ? result.ok : undefined,
+      last_scope: current ? scope : undefined,
+    };
+  });
+  if (written) pendingOfflinePresets.delete(sessionId);
+  return written;
+}
+
 function dropRow(state: CompanionState, sessionId: string): void {
   state.sessions = state.sessions.filter(
     (session) => session.session_id !== sessionId,
@@ -611,8 +691,6 @@ export class CompanionManager {
   private presetResultOk: boolean | undefined;
   private presetLastScope: CompanionPresetScope | undefined;
   private readonly appliedPresetRequestIds = new Set<string>();
-  // Keep the result until the target row is written, including across replacement.
-  private pendingPresetResult?: { requestId: string; publish: () => boolean };
   /**
    * Fingerprint of the config snapshot the published preset state was
    * derived from. `undefined` while nothing was derived yet, and never set
@@ -811,59 +889,15 @@ export class CompanionManager {
     this.publishRetryTimer = setTimeout(() => {
       this.publishRetryTimer = null;
       if (!activeManagers.has(this)) return;
-      this.publishPendingPresetResult();
       this.flush();
     }, STATE_PUBLISH_RETRY_MS);
     this.publishRetryTimer.unref();
   }
 
-  /**
-   * Publish completion feedback on this session's row. A request that resolved
-   * to another or unknown project does not publish feedback on this row; its
-   * request id is still recorded for dedup fencing.
-   */
-  private publishPresetResult(
-    result: { ok: boolean; message: string },
-    scope: CompanionPresetScope,
-    targetCwd: string | null,
-  ): void {
-    const ownProject =
-      targetCwd !== null &&
-      normalizeCompanionDirectory(targetCwd) ===
-        normalizeCompanionDirectory(this.cwd);
-    if (!ownProject) return;
-    this.presetMessage = result.message;
-    this.presetResultOk = result.ok;
-    this.presetLastScope = scope;
-  }
-
-  private publishPendingPresetResult(): boolean {
-    const pending = this.pendingPresetResult;
-    if (!pending) return true;
-    if (!pending.publish()) {
-      this.schedulePublishRetry();
-      return false;
-    }
-    this.pendingPresetResult = undefined;
-    this.acknowledgePresetRequest(pending.requestId);
-    return true;
-  }
-
   private acknowledgePresetRequest(requestId: string): boolean {
-    const acknowledged = writeState((state) => {
-      state.preset_requests = (state.preset_requests ?? []).filter(
-        (candidate) => candidate.request_id !== requestId,
-      );
-      if (state.preset_requests.length === 0) {
-        delete state.preset_requests;
-      } else if (state.preset_requests.length > MAX_PRESET_REQUESTS) {
-        // Defense-in-depth for state written by an older/custom binary. The
-        // native writer refuses to exceed this bound.
-        state.preset_requests = state.preset_requests.slice(
-          -MAX_PRESET_REQUESTS,
-        );
-      }
-    });
+    const acknowledged = writeState((state) =>
+      removePresetRequest(state, requestId),
+    );
     if (acknowledged) {
       this.appliedPresetRequestIds.delete(requestId);
     }
@@ -883,8 +917,8 @@ export class CompanionManager {
 
   private consumePresetRequest(state: CompanionState = readState()): boolean {
     if (this.config?.enabled !== true) return false;
-    if (this.pendingPresetResult) {
-      this.publishPendingPresetResult();
+    if (pendingOfflinePresets.has(this.id)) {
+      this.flush();
       return true;
     }
     // One shared read serves both the request selection and the offline
@@ -906,9 +940,10 @@ export class CompanionManager {
     }
 
     const offlineTarget = request.target_cwd?.trim();
-    const targetCwd = offlineTarget
+    const knownTarget = offlineTarget
       ? resolveKnownCompanionProject(state, offlineTarget)
-      : this.cwd;
+      : null;
+    const targetCwd = offlineTarget ? (knownTarget?.cwd ?? null) : this.cwd;
     let targetAvailable = targetCwd !== null;
     if (offlineTarget && targetCwd) {
       try {
@@ -982,63 +1017,33 @@ export class CompanionManager {
       });
     })();
 
-    // Only the TypeScript manager edits JSONC. On failure retain the last
-    // known preset catalog and publish explicit feedback, even if the folder
-    // became inaccessible since its last live OpenCode session.
-    if (offlineTarget && targetCwd) {
-      const next = result.ok
-        ? getPresetSelectionState(targetCwd, this.hostFlavor)
-        : null;
-      this.pendingPresetResult = {
-        requestId: request.request_id,
-        publish: () =>
-          writeState((state) => {
-            const known = state.known_projects?.find(
-              (project) =>
-                normalizeCompanionDirectory(project.cwd) ===
-                normalizeCompanionDirectory(targetCwd),
-            );
-            if (!known) return;
-            known.preset = {
-              // The frozen snapshot handed out above may have been consumed by
-              // the switch; the memoized known-project row is persisted JSON, so
-              // clone the derived objects to keep the cache private.
-              current: cloneConfigValue(
-                next ? next.effective : known.preset?.current,
-              ),
-              available:
-                next?.projectAvailable ?? known.preset?.available ?? [],
-              effective: cloneConfigValue(
-                next ? next.effective : known.preset?.effective,
-              ),
-              project: cloneConfigValue(
-                next ? next.project : known.preset?.project,
-              ),
-              global: cloneConfigValue(
-                next ? next.global : known.preset?.global,
-              ),
-              project_available:
-                next?.projectAvailable ?? known.preset?.project_available ?? [],
-              global_available:
-                next?.globalAvailable ?? known.preset?.global_available ?? [],
-              message: result.message,
-              last_request_id: request.request_id,
-              result_ok: result.ok,
-              last_scope: scope,
-            };
-          }),
-      };
-    }
     this.refreshPresetState();
-    this.publishPresetResult(result, scope, targetCwd);
     this.presetLastRequestId = request.request_id;
-    this.appliedPresetRequestIds.add(request.request_id);
-
-    if (this.pendingPresetResult) this.publishPendingPresetResult();
-    else this.acknowledgePresetRequest(request.request_id);
-    // Even if publication or acknowledgement failed, publish the completion fence.
-    // A later poll (or restart that recovered last_request_id) can then retry
-    // acknowledgement without repeating the config side effect.
+    const ownProject =
+      targetCwd !== null &&
+      normalizeCompanionDirectory(targetCwd) ===
+        normalizeCompanionDirectory(this.cwd);
+    if (knownTarget && !ownProject) {
+      pendingOfflinePresets.set(this.id, {
+        target: knownTarget,
+        request,
+        result,
+        scope,
+        hostFlavor: this.hostFlavor,
+        inheritedProject:
+          result.ok && scope === 'project' && request.inherit === true
+            ? getPresetSelectionState(knownTarget.cwd, this.hostFlavor).project
+            : undefined,
+      });
+    } else {
+      if (ownProject) {
+        this.presetMessage = result.message;
+        this.presetResultOk = result.ok;
+        this.presetLastScope = scope;
+      }
+      this.appliedPresetRequestIds.add(request.request_id);
+      this.acknowledgePresetRequest(request.request_id);
+    }
     this.flush();
     return true;
   }
@@ -1065,16 +1070,12 @@ export class CompanionManager {
   private registerActiveManager(): void {
     for (const manager of [...activeManagers]) {
       if (manager === this || manager.id !== this.id) continue;
-      this.pendingPresetResult = manager.pendingPresetResult;
-      if (this.pendingPresetResult) {
-        this.appliedPresetRequestIds.add(this.pendingPresetResult.requestId);
-        this.presetLastRequestId = this.pendingPresetResult.requestId;
-      }
       manager.disposeForReplacement();
     }
 
     activeManagers.add(this);
-    if (this.pendingPresetResult) this.schedulePublishRetry();
+    const pending = pendingOfflinePresets.get(this.id);
+    if (pending) this.presetLastRequestId = pending.request.request_id;
     if (!activeExitListener) {
       activeExitListener = () => CompanionManager.disposeActiveManagers();
       process.on('exit', activeExitListener);
@@ -1293,21 +1294,23 @@ export class CompanionManager {
     // Only removing the last live row can make the native window exit.
     // Keep shared spawn history while another project's row remains.
     let removedLastRow = false;
-    const removed = !existsSync(stateFilePath())
-      ? true
-      : writeState((state) => {
-          const hadRow = state.sessions.some(
-            (session) => session.session_id === this.id,
-          );
-          dropRow(state, this.id);
-          removedLastRow = hadRow && state.sessions.length === 0;
-        });
+    if (!existsSync(stateFilePath())) {
+      pendingOfflinePresets.delete(this.id);
+      return true;
+    }
+    const removed = writeSessionState(this.id, (state) => {
+      const hadRow = state.sessions.some(
+        (session) => session.session_id === this.id,
+      );
+      dropRow(state, this.id);
+      removedLastRow = hadRow && state.sessions.length === 0;
+    });
     if (removed && removedLastRow) clearSpawnAttemptRecordOnDispose();
     return removed;
   }
 
   private releaseCompanion(): boolean {
-    return writeState((state) => {
+    return writeSessionState(this.id, (state) => {
       const attachments = liveTuiAttachments();
       if (attachments === null || isDirectoryAttached(attachments, this.cwd)) {
         return;
@@ -1395,7 +1398,7 @@ export class CompanionManager {
           last_scope: this.presetLastScope,
         },
       };
-      const written = writeState((state) => {
+      const written = writeSessionState(this.id, (state) => {
         const attachments = liveTuiAttachments();
         if (attachments === null) return;
         if (!isDirectoryAttached(attachments, this.cwd)) {
