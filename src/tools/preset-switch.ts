@@ -23,6 +23,7 @@ import {
   loadRawPluginConfigFromPath,
   mergePluginConfigs,
 } from '../config/loader';
+import { getConfigDir } from '../config/paths';
 import { mergePresetMaps, resolvePresetDefinition } from '../config/presets';
 import {
   isPrototypeSensitiveName,
@@ -501,6 +502,13 @@ export function buildPresetSummary(
   return summaryParts;
 }
 
+function resolveUserConfigWritePath(directory: string): string {
+  return (
+    findPluginConfigPaths(directory).userConfigPath ??
+    join(getConfigDir(), 'oh-my-opencode-slim.jsonc')
+  );
+}
+
 /**
  * Persist the preset name to the user-level config file so it survives
  * restarts. A failure is returned so callers do not report a switch that will
@@ -513,21 +521,13 @@ function persistPresetName(
   directory: string,
   presetName: string,
 ): PersistPresetResult {
-  let userConfigPath: string | null;
+  let userConfigPath: string;
   try {
-    userConfigPath = findPluginConfigPaths(directory).userConfigPath;
+    userConfigPath = resolveUserConfigWritePath(directory);
   } catch (error) {
     return {
       ok: false,
       message: `Could not locate the user config file: ${describeError(error)}.`,
-    };
-  }
-
-  if (!userConfigPath) {
-    return {
-      ok: false,
-      message:
-        'No user config file was found. Create oh-my-opencode-slim.jsonc or .json before switching presets.',
     };
   }
 
@@ -820,8 +820,7 @@ export function writePreset(
     return false;
   }
   try {
-    const { userConfigPath } = findPluginConfigPaths(directory);
-    if (!userConfigPath) return false;
+    const userConfigPath = resolveUserConfigWritePath(directory);
     mutateJsonFile(userConfigPath, (config) => {
       const presets = isRecord(config.presets) ? config.presets : {};
       const normalized = normalizePreset(preset);
