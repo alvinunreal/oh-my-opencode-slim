@@ -2970,27 +2970,50 @@ describe('CompanionManager', () => {
       expect(readState().preset_requests).toBeUndefined();
     });
 
-    it('does not report inheritance if the same preset was pinned again', () => {
-      enqueue('retry-relay', 'inherit', true);
-      const release = lockState();
-      try {
-        expect(consume(relay)).toBe(true);
-        expect(
-          JSON.parse(readFileSync(targetFile, 'utf8')).preset,
-        ).toBeUndefined();
-      } finally {
-        release();
-      }
-      editTarget('old');
-      consume(relay);
-      expect(targetPreset()).toMatchObject({
-        project: 'old',
-        effective: 'old',
-        last_request_id: 'inherit',
-      });
-      expect(targetPreset().message).toBeUndefined();
-      expect(readState().preset_requests).toBeUndefined();
-    });
+    it.each([
+      { ancestor: false, repin: true },
+      { ancestor: true, repin: true },
+      { ancestor: true, repin: false },
+    ])(
+      'publishes inheritance feedback only while the local pin stays cleared (ancestor: $ancestor, re-pin: $repin)',
+      ({ ancestor, repin }) => {
+        if (ancestor) {
+          const parentConfig = path.join(TEST_DIR, '.opencode');
+          mkdirSync(parentConfig, { recursive: true });
+          writeFileSync(
+            path.join(parentConfig, 'oh-my-opencode-slim.json'),
+            JSON.stringify({ preset: 'old' }),
+          );
+        }
+        editTarget('cheap');
+        enqueue('retry-relay', 'inherit', true);
+        const release = lockState();
+        try {
+          expect(consume(relay)).toBe(true);
+          expect(
+            JSON.parse(readFileSync(targetFile, 'utf8')).preset,
+          ).toBeUndefined();
+        } finally {
+          release();
+        }
+        if (repin) editTarget('old');
+        consume(relay);
+        const preset = targetPreset();
+        expect(preset).toMatchObject({
+          project: 'old',
+          effective: 'old',
+          last_request_id: 'inherit',
+        });
+        if (repin) {
+          expect(preset.message).toBeUndefined();
+          expect(preset.result_ok).toBeUndefined();
+        } else {
+          expect(preset.message).toContain('an ancestor project configuration');
+          expect(preset.result_ok).toBe(true);
+        }
+        expect(readState().preset_requests).toBeUndefined();
+      },
+    );
 
     it.each(['cheap', 'missing'])(
       'does not overwrite a later relay result when retrying %s',

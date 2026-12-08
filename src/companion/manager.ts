@@ -11,7 +11,11 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { UnsupportedHostConfigError } from '../config/feature-gates';
-import type { ConfigLoadWarningKind } from '../config/loader';
+import {
+  type ConfigLoadWarningKind,
+  findPluginConfigPaths,
+  loadRawPluginConfigFromPath,
+} from '../config/loader';
 import type { CompanionConfig } from '../config/schema';
 import {
   cloneConfigValue,
@@ -583,6 +587,16 @@ function removePresetRequest(state: CompanionState, requestId: string): void {
   }
 }
 
+function localPresetIsCleared(cwd: string, hostFlavor?: string): boolean {
+  const { projectConfigPath } = findPluginConfigPaths(cwd, hostFlavor);
+  if (!projectConfigPath) return true;
+  const local = loadRawPluginConfigFromPath(projectConfigPath, {
+    hostFlavor,
+    silent: true,
+  });
+  return local !== null && local.preset === undefined;
+}
+
 function writeSessionState(
   sessionId: string,
   update: (state: CompanionState) => void,
@@ -612,7 +626,8 @@ function writeSessionState(
       !next ||
       (scope === 'project' && request.inherit === true
         ? next.project === inheritedProject &&
-          (next.effective ?? '') === result.presetName
+          (next.effective ?? '') === result.presetName &&
+          localPresetIsCleared(target.cwd, hostFlavor)
         : next[scope] === result.presetName);
     known.preset = {
       ...(next
