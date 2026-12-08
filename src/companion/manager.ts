@@ -619,16 +619,23 @@ function writeSessionState(
       known.preset?.last_request_id !== target.preset?.last_request_id
     )
       return;
-    const next = result.ok
-      ? getPresetSelectionState(target.cwd, hostFlavor)
-      : null;
-    const current =
-      !next ||
-      (scope === 'project' && request.inherit === true
-        ? next.project === inheritedProject &&
-          (next.effective ?? '') === result.presetName &&
-          localPresetIsCleared(target.cwd, hostFlavor)
-        : next[scope] === result.presetName);
+    let next: ReturnType<typeof getPresetSelectionState> | undefined;
+    let current = !result.ok;
+    if (result.ok) {
+      try {
+        next = getPresetSelectionState(target.cwd, hostFlavor);
+        current =
+          scope === 'project' && request.inherit === true
+            ? next.project === inheritedProject &&
+              (next.effective ?? '') === result.presetName &&
+              localPresetIsCleared(target.cwd, hostFlavor)
+            : next[scope] === result.presetName;
+      } catch (err) {
+        if (!(err instanceof UnsupportedHostConfigError)) throw err;
+        // Keep the last readable selection; the applied request still needs its ack.
+        next = undefined;
+      }
+    }
     known.preset = {
       ...(next
         ? {

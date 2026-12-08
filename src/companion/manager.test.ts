@@ -155,8 +155,9 @@ function make(
   id = 'test-session',
   cwd = '/home/user/myproject',
   config: any = { enabled: true, position: 'bottom-right', size: 'medium' },
+  hostFlavor?: string,
 ) {
-  const manager = new CompanionManager(id, cwd, config);
+  const manager = new CompanionManager(id, cwd, config, hostFlavor);
   managers.push(manager);
   if (config?.enabled === true) {
     const key = path.resolve(cwd);
@@ -2940,7 +2941,7 @@ describe('CompanionManager', () => {
           },
         }),
       );
-      relay = make('retry-relay', liveDir);
+      relay = make('retry-relay', liveDir, undefined, 'v2');
       relay.onLoad();
       const state = readState();
       rememberKnownCompanionProject(state, targetDir, {
@@ -3012,6 +3013,45 @@ describe('CompanionManager', () => {
           expect(preset.result_ok).toBe(true);
         }
         expect(readState().preset_requests).toBeUndefined();
+      },
+    );
+
+    it.each([
+      [
+        'fallback.continuationPolicy',
+        { fallback: { continuationPolicy: 'continue' } },
+      ],
+      ['routingBlock', { routingBlock: true }],
+    ] as const)(
+      'acknowledges pending inheritance after an unsupported %s edit',
+      (_key, config) => {
+        enqueue('retry-relay', 'inherit', true);
+        const release = lockState();
+        try {
+          expect(consume(relay)).toBe(true);
+          expect(
+            JSON.parse(readFileSync(targetFile, 'utf8')).preset,
+          ).toBeUndefined();
+        } finally {
+          release();
+        }
+        const invalid = JSON.stringify(config);
+        writeFileSync(targetFile, invalid);
+        consume(relay);
+        expect(readState().preset_requests).toBeUndefined();
+        expect(targetPreset().last_request_id).toBe('inherit');
+        expect(targetPreset().message).toBeUndefined();
+        expect(targetPreset().result_ok).toBeUndefined();
+
+        enqueue('retry-relay', 'second', 'cheap');
+        expect(consume(relay)).toBe(true);
+        expect(targetPreset()).toMatchObject({
+          last_request_id: 'second',
+          result_ok: false,
+          message: expect.stringContaining('not supported'),
+        });
+        expect(readState().preset_requests).toBeUndefined();
+        expect(readFileSync(targetFile, 'utf8')).toBe(invalid);
       },
     );
 
