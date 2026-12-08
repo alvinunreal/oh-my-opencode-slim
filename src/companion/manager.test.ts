@@ -2876,6 +2876,11 @@ describe('CompanionManager', () => {
       '.opencode',
       'oh-my-opencode-slim.json',
     );
+    const ancestorFile = path.join(
+      TEST_DIR,
+      '.opencode',
+      'oh-my-opencode-slim.json',
+    );
     let relay: CompanionManager;
 
     function editTarget(preset: string) {
@@ -2971,20 +2976,33 @@ describe('CompanionManager', () => {
       expect(readState().preset_requests).toBeUndefined();
     });
 
+    it('does not report a project pin replaced by an equally named ancestor', () => {
+      applyWhileLocked();
+      mkdirSync(path.dirname(ancestorFile), { recursive: true });
+      writeFileSync(ancestorFile, JSON.stringify({ preset: 'cheap' }));
+      writeFileSync(targetFile, '{}');
+      consume(relay);
+      expect(targetPreset()).toMatchObject({
+        project: 'cheap',
+        last_request_id: 'first',
+      });
+      expect(targetPreset().result_ok).toBeUndefined();
+      expect(targetPreset().message).toBeUndefined();
+      expect(readState().preset_requests).toBeUndefined();
+      expect(readFileSync(targetFile, 'utf8')).toBe('{}');
+    });
+
     it.each([
-      { ancestor: false, repin: true },
-      { ancestor: true, repin: true },
-      { ancestor: true, repin: false },
+      { ancestor: false, change: 'repin' },
+      { ancestor: true, change: 'repin' },
+      { ancestor: true, change: 'environment' },
+      { ancestor: true, change: 'none' },
     ])(
-      'publishes inheritance feedback only while the local pin stays cleared (ancestor: $ancestor, re-pin: $repin)',
-      ({ ancestor, repin }) => {
+      'publishes inheritance feedback only while its source stays current (ancestor: $ancestor, change: $change)',
+      ({ ancestor, change }) => {
         if (ancestor) {
-          const parentConfig = path.join(TEST_DIR, '.opencode');
-          mkdirSync(parentConfig, { recursive: true });
-          writeFileSync(
-            path.join(parentConfig, 'oh-my-opencode-slim.json'),
-            JSON.stringify({ preset: 'old' }),
-          );
+          mkdirSync(path.dirname(ancestorFile), { recursive: true });
+          writeFileSync(ancestorFile, JSON.stringify({ preset: 'old' }));
         }
         editTarget('cheap');
         enqueue('retry-relay', 'inherit', true);
@@ -2997,7 +3015,9 @@ describe('CompanionManager', () => {
         } finally {
           release();
         }
-        if (repin) editTarget('old');
+        if (change === 'repin') editTarget('old');
+        if (change === 'environment')
+          process.env.OH_MY_OPENCODE_SLIM_PRESET = 'old';
         consume(relay);
         const preset = targetPreset();
         expect(preset).toMatchObject({
@@ -3005,7 +3025,7 @@ describe('CompanionManager', () => {
           effective: 'old',
           last_request_id: 'inherit',
         });
-        if (repin) {
+        if (change !== 'none') {
           expect(preset.message).toBeUndefined();
           expect(preset.result_ok).toBeUndefined();
         } else {
@@ -3018,13 +3038,20 @@ describe('CompanionManager', () => {
 
     it.each([
       [
-        'fallback.continuationPolicy',
-        { fallback: { continuationPolicy: 'continue' } },
+        'local',
+        '{"fallback":{"continuationPolicy":"continue"}}',
+        'not supported',
       ],
-      ['routingBlock', { routingBlock: true }],
-    ] as const)(
-      'acknowledges pending inheritance after an unsupported %s edit',
-      (_key, config) => {
+      ['local', '{"routingBlock":true}', 'not supported'],
+      [
+        'ancestor',
+        '{"fallback":{"continuationPolicy":"continue"}}',
+        'not supported',
+      ],
+      ['ancestor', '{"preset":', 'cannot be read or validated'],
+    ])(
+      'acknowledges pending inheritance after a rejected %s config edit: %s',
+      (layer, invalid, reason) => {
         enqueue('retry-relay', 'inherit', true);
         const release = lockState();
         try {
@@ -3035,11 +3062,16 @@ describe('CompanionManager', () => {
         } finally {
           release();
         }
-        const invalid = JSON.stringify(config);
-        writeFileSync(targetFile, invalid);
+        const file = layer === 'local' ? targetFile : ancestorFile;
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, invalid);
         consume(relay);
         expect(readState().preset_requests).toBeUndefined();
-        expect(targetPreset().last_request_id).toBe('inherit');
+        expect(targetPreset()).toMatchObject({
+          current: 'old',
+          project: 'old',
+          last_request_id: 'inherit',
+        });
         expect(targetPreset().message).toBeUndefined();
         expect(targetPreset().result_ok).toBeUndefined();
 
@@ -3048,10 +3080,10 @@ describe('CompanionManager', () => {
         expect(targetPreset()).toMatchObject({
           last_request_id: 'second',
           result_ok: false,
-          message: expect.stringContaining('not supported'),
+          message: expect.stringContaining(reason),
         });
         expect(readState().preset_requests).toBeUndefined();
-        expect(readFileSync(targetFile, 'utf8')).toBe(invalid);
+        expect(readFileSync(file, 'utf8')).toBe(invalid);
       },
     );
 

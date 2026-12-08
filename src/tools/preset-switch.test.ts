@@ -750,6 +750,7 @@ describe('switchPresetOnDisk', () => {
     const state = getPresetSelectionState(projectDir);
     expect(state).toEqual({
       effective: 'local',
+      effectiveSource: 'project',
       project: 'local',
       global: 'global',
       projectAvailable: ['global', 'local'],

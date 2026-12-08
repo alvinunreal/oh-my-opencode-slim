@@ -11,11 +11,7 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { UnsupportedHostConfigError } from '../config/feature-gates';
-import {
-  type ConfigLoadWarningKind,
-  findPluginConfigPaths,
-  loadRawPluginConfigFromPath,
-} from '../config/loader';
+import { loadRawPluginConfigFromPath } from '../config/loader';
 import type { CompanionConfig } from '../config/schema';
 import {
   cloneConfigValue,
@@ -60,8 +56,6 @@ const POLL_INTERVAL_MS = 250;
 const STATE_PUBLISH_RETRY_MS = 250;
 const STATE_REMOVE_RETRY_MS = 25;
 const STATE_REMOVE_RETRIES = 20;
-const HARD_PRESET_REFRESH_WARNING_KINDS: ReadonlySet<ConfigLoadWarningKind> =
-  new Set(['invalid-json', 'invalid-schema', 'read-error']);
 
 interface CompanionPresetState {
   /** Backward-compatible effective view for older Companion binaries. */
@@ -124,7 +118,6 @@ const pendingOfflinePresets = new Map<
     result: PresetSwitchResult;
     scope: CompanionPresetScope;
     hostFlavor?: string;
-    inheritedProject?: string;
   }
 >();
 
@@ -587,14 +580,26 @@ function removePresetRequest(state: CompanionState, requestId: string): void {
   }
 }
 
-function localPresetIsCleared(cwd: string, hostFlavor?: string): boolean {
-  const { projectConfigPath } = findPluginConfigPaths(cwd, hostFlavor);
-  if (!projectConfigPath) return true;
+function hasHardPresetWarnings({ warnings }: PluginConfigSnapshot): boolean {
+  return warnings.some(
+    ({ kind }) =>
+      kind === 'invalid-json' ||
+      kind === 'invalid-schema' ||
+      kind === 'read-error',
+  );
+}
+
+function localPresetMatches(
+  projectConfigPath: string | null,
+  expected: string | undefined,
+  hostFlavor?: string,
+): boolean {
+  if (!projectConfigPath) return expected === undefined;
   const local = loadRawPluginConfigFromPath(projectConfigPath, {
     hostFlavor,
     silent: true,
   });
-  return local !== null && local.preset === undefined;
+  return local !== null && local.preset === expected;
 }
 
 function writeSessionState(
@@ -603,8 +608,7 @@ function writeSessionState(
 ): boolean {
   const pending = pendingOfflinePresets.get(sessionId);
   if (!pending) return writeState(update);
-  const { target, request, scope, result, hostFlavor, inheritedProject } =
-    pending;
+  const { target, request, scope, result, hostFlavor } = pending;
   const written = writeState((state) => {
     update(state);
     removePresetRequest(state, request.request_id);
@@ -623,13 +627,21 @@ function writeSessionState(
     let current = !result.ok;
     if (result.ok) {
       try {
-        next = getPresetSelectionState(target.cwd, hostFlavor);
-        current =
-          scope === 'project' && request.inherit === true
-            ? next.project === inheritedProject &&
-              (next.effective ?? '') === result.presetName &&
-              localPresetIsCleared(target.cwd, hostFlavor)
+        const snapshot = readPluginConfigSnapshot(target.cwd, { hostFlavor });
+        if (!hasHardPresetWarnings(snapshot)) {
+          next = getPresetSelectionState(target.cwd, hostFlavor);
+          current = result.inheritedFrom
+            ? next.effectiveSource === result.inheritedFrom &&
+              (next.effective ?? '') === result.presetName
             : next[scope] === result.presetName;
+          if (current && scope === 'project') {
+            current = localPresetMatches(
+              snapshot.paths.projectConfigPath,
+              result.inheritedFrom ? undefined : result.presetName,
+              hostFlavor,
+            );
+          }
+        }
       } catch (err) {
         if (!(err instanceof UnsupportedHostConfigError)) throw err;
         // Keep the last readable selection; the applied request still needs its ack.
@@ -771,13 +783,7 @@ export class CompanionManager {
       return false;
     }
     this.pendingInitialSnapshot = undefined;
-    if (
-      snapshot.warnings.some((warning) =>
-        HARD_PRESET_REFRESH_WARNING_KINDS.has(warning.kind),
-      )
-    ) {
-      return false;
-    }
+    if (hasHardPresetWarnings(snapshot)) return false;
     if (this.presetSnapshotFingerprint === snapshot.fingerprint) {
       return false;
     }
@@ -1008,11 +1014,7 @@ export class CompanionManager {
           summary: [],
         };
       }
-      if (
-        snapshot.warnings.some((warning) =>
-          HARD_PRESET_REFRESH_WARNING_KINDS.has(warning.kind),
-        )
-      ) {
+      if (hasHardPresetWarnings(snapshot)) {
         return {
           ok: false,
           presetName: '',
@@ -1021,7 +1023,6 @@ export class CompanionManager {
           summary: [],
         };
       }
-      const config = cloneConfigValue(snapshot.config);
       if (scope === 'project' && request.inherit === true) {
         return clearProjectPresetOnDisk(targetCwd, this.hostFlavor);
       }
@@ -1033,10 +1034,12 @@ export class CompanionManager {
           summary: [],
         };
       }
-      return switchPresetOnDisk(targetCwd, request.preset, config, {
-        scope,
-        hostFlavor: this.hostFlavor,
-      });
+      return switchPresetOnDisk(
+        targetCwd,
+        request.preset,
+        cloneConfigValue(snapshot.config),
+        { scope, hostFlavor: this.hostFlavor },
+      );
     })();
 
     this.refreshPresetState();
@@ -1052,10 +1055,6 @@ export class CompanionManager {
         result,
         scope,
         hostFlavor: this.hostFlavor,
-        inheritedProject:
-          result.ok && scope === 'project' && request.inherit === true
-            ? getPresetSelectionState(knownTarget.cwd, this.hostFlavor).project
-            : undefined,
       });
     } else {
       if (ownProject) {

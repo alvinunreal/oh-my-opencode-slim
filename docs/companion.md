@@ -113,8 +113,11 @@ failure is only re-acknowledged, never re-applied. The completion ID is also
 recovered from shared state across a plugin restart when persistence succeeded.
 For a remembered project, the relay publishes target feedback and acknowledges
 the request in one state update. A plugin reload in the same process can finish
-that update without repeating the edit. If someone selects a different preset
-before publication, the menu does not show the earlier success message.
+that update without repeating the edit. If the selected preset, local pin, or
+inheritance source changes before publication, the menu drops the old success
+message even when the preset name stays the same. If the target configuration
+becomes unreadable or unsupported, the menu keeps the last readable selection
+without showing success. In either case the request is acknowledged.
 
 The same compact menu also exposes project-folder actions without an OpenCode
 host dependency: **Open** launches the exact session `cwd` in the platform file
