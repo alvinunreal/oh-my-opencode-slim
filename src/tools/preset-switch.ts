@@ -61,6 +61,8 @@ export interface PresetSwitchResult {
   ok: boolean;
   presetName: string;
   message: string;
+  /** Source observed by a successful Inherit, including when no preset is set. */
+  inheritedFrom?: PresetSelectionState['effectiveSource'];
   /** Per-agent summary lines, e.g. "orchestrator → model: x, variant: y". */
   summary: string[];
 }
@@ -87,6 +89,7 @@ export interface PresetSwitchOptions {
 
 export interface PresetSelectionState {
   effective?: string;
+  effectiveSource: 'environment' | 'project' | 'global' | 'none';
   project?: string;
   global?: string;
   projectAvailable: string[];
@@ -285,6 +288,13 @@ export function getPresetSelectionState(
 
   return {
     effective: envPreset ?? projectPreset ?? globalPreset,
+    effectiveSource: envPreset
+      ? 'environment'
+      : projectPreset
+        ? 'project'
+        : globalPreset
+          ? 'global'
+          : 'none',
     project: projectPreset,
     global: globalPreset,
     projectAvailable: Object.keys(
@@ -337,17 +347,19 @@ export function clearProjectPresetOnDisk(
   }
 
   const selection = getPresetSelectionState(directory, hostFlavor);
-  const source = process.env.OH_MY_OPENCODE_SLIM_PRESET?.trim()
-    ? 'OH_MY_OPENCODE_SLIM_PRESET'
-    : selection.project
-      ? 'an ancestor project configuration'
-      : 'the global configuration';
+  const source =
+    selection.effectiveSource === 'environment'
+      ? 'OH_MY_OPENCODE_SLIM_PRESET'
+      : selection.effectiveSource === 'project'
+        ? 'an ancestor project configuration'
+        : 'the global configuration';
   const inheritance = selection.effective
     ? `This project now inherits preset "${selection.effective}" from ${source}.`
     : 'No inherited preset is selected.';
   return {
     ok: true,
     presetName: selection.effective ?? '',
+    inheritedFrom: selection.effectiveSource,
     message: `${projectConfigPath ? 'Local project preset override cleared.' : 'No local project preset override exists.'} ${inheritance}`,
     summary: [],
   };
