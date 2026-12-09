@@ -125,20 +125,17 @@ describe('buildCouncilModeBlock', () => {
     expect(block).toContain(
       'Ask these seats in parallel: councillor-alpha, councillor-beta',
     );
-    expect(block).toContain('one subagent() call per seat');
-    expect(block).toContain('agent=<exact name>');
-    expect(block).toContain('seats use their preset models');
+    expect(block).toContain('use their preset models');
     expect(block).not.toContain('## Council roster');
     // The synthesis call names the configured synthesizer and its parameters.
-    expect(block).toMatch(
-      /subagent\(agent='council', description='Council synthesis', prompt=/,
-    );
+    expect(block).toMatch(/subagent\(agent='council', prompt=/);
     // Harness assembly: the synthesis call carries only returned refs; the
     // harness attaches the responses.
     expect(block).toContain("'Seats: <id, id>' line");
-    expect(block).toContain('returned sessionIDs');
-    expect(block).toContain('the harness attaches verified responses');
-    expect(block).toContain('do not paste them');
+    expect(block).toContain("every dispatched seat's returned sessionID");
+    expect(block).toContain(
+      'waits for all listed seats and attaches final replies',
+    );
   });
 
   test('v1 wording uses task/subagent_type', () => {
@@ -151,13 +148,13 @@ describe('buildCouncilModeBlock', () => {
     expect(block).toContain(
       'Ask these seats in parallel: councillor-alpha, councillor-beta',
     );
-    expect(block).toContain('one task() call per seat');
-    expect(block).toContain('subagent_type=<exact name>');
     expect(block).not.toContain('subagent(');
-    expect(block).toMatch(/task\(subagent_type='council', description=/);
+    expect(block).toMatch(/task\(subagent_type='council', prompt=/);
     expect(block).toContain("'Seats: <id, id>' line");
-    expect(block).toContain('returned task_ids');
-    expect(block).toContain('the harness attaches verified responses');
+    expect(block).toContain("every dispatched seat's returned task_id");
+    expect(block).toContain(
+      'waits for all listed seats and attaches final replies',
+    );
   });
 
   test('a custom seat name is listed verbatim', () => {
@@ -190,7 +187,7 @@ describe('buildCouncilModeBlock', () => {
     }
   });
 
-  test('two- and three-seat procedures fit 715 bytes including the wrapper', () => {
+  test('two- and three-seat procedures fit 550 bytes including the wrapper', () => {
     for (const seatNames of [
       ['councillor-alpha', 'councillor-beta'],
       ['councillor-alpha', 'councillor-beta', 'councillor-gamma'],
@@ -202,7 +199,7 @@ describe('buildCouncilModeBlock', () => {
         const block = blockFor(wording, seatNames, 'ArchitectureCouncil');
         expect(
           Buffer.byteLength(`<system-reminder>\n${block}\n</system-reminder>`),
-        ).toBeLessThanOrEqual(715);
+        ).toBeLessThanOrEqual(550);
       }
     }
   });

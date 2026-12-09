@@ -11,9 +11,11 @@ import { raceEvidenceDeadline } from '../../utils/session-info-read';
 import {
   composeHostRound,
   hostRoundStateOf,
+  hostRunningSince,
 } from '../../utils/session-runtime-status';
 import type { TimerSeam } from '../../utils/timer-seam';
 
+/** Ownership and post-join reads are bounded; the discussion is not. */
 const DEFAULT_SEAT_TIMEOUT_MS = 5_000;
 
 export interface SeatReadOptions {
@@ -22,95 +24,148 @@ export interface SeatReadOptions {
   timers?: TimerSeam;
 }
 
-export type SeatEvidence =
-  | { text: string; label?: string }
-  | { reason: string; label?: string };
+export type SeatEvidence = { label: string } & (
+  | { text: string }
+  | { reason: 'failed' | 'empty result' }
+);
+
+type NativeWait = (
+  input: { sessionID: string },
+  options: { signal: AbortSignal },
+) => Promise<void>;
 
 function boundedRead<T>(
   read: () => Promise<T>,
   remaining: () => number,
+  signal: AbortSignal,
   timers?: TimerSeam,
 ): Promise<T | undefined> {
+  signal.throwIfAborted();
   const left = remaining();
   if (left <= 0) return Promise.resolve(undefined);
-  // Defer the host invocation so synchronous throws also yield no evidence.
   return raceEvidenceDeadline(Promise.resolve().then(read), left, timers);
 }
 
-/** One result per ref, in order. All reads share the synthesis deadline. */
-export async function readNativeSeats(
+/**
+ * Join the listed native executions, then return only verified terminal
+ * evidence from rounds older than this call. Unknown state rejects the join.
+ * The local signal releases sibling waits/reads on every exit; the host still
+ * owns seat execution and completion delivery.
+ */
+export async function joinNativeSeats(
   input: PluginInput,
   parentSessionID: string,
   refs: readonly string[],
+  callerSignal: AbortSignal,
   options: SeatReadOptions = {},
 ): Promise<SeatEvidence[]> {
-  const { timers } = options;
+  const wait = (
+    input as PluginInput & { experimental_v2?: { wait?: NativeWait } }
+  ).experimental_v2?.wait;
+  const session = input.client?.session;
+  if (!wait || typeof session?.get !== 'function') {
+    throw new Error('Native session wait is unavailable on this host');
+  }
   const now = options.now ?? Date.now;
   const synthesisStartedAt = now();
-  const deadline =
-    synthesisStartedAt + (options.timeoutMs ?? DEFAULT_SEAT_TIMEOUT_MS);
-  const remaining = () => Math.max(0, deadline - now());
-  const { client, directory } = input;
-  const session = client?.session;
-  const get = session?.get;
+  const reads = new AbortController();
+  const signal = AbortSignal.any([callerSignal, reads.signal]);
+  const unique = [...new Set(refs)];
+  const deadline = () => {
+    const end = now() + (options.timeoutMs ?? DEFAULT_SEAT_TIMEOUT_MS);
+    return () => Math.max(0, end - now());
+  };
+  const fail = (childID: string, reason: string): never => {
+    throw new Error(`Council seat ${childID}: ${reason}`);
+  };
+  const readInfo = async (childID: string, remaining: () => number) => {
+    signal.throwIfAborted();
+    if (childID === parentSessionID)
+      throw new Error('Council seat cannot be the calling session');
+    if (!SESSION_ID_PATTERN.test(childID)) fail(childID, 'unresolved ref');
+    const response = await boundedRead(
+      () =>
+        (
+          session.get as (input: Record<string, unknown>) => Promise<unknown>
+        ).call(session, {
+          path: { id: childID },
+          query: { directory: input.directory },
+          signal,
+        }),
+      remaining,
+      signal,
+      options.timers,
+    );
+    signal.throwIfAborted();
+    if (!isRecord(response) || response.error || !isRecord(response.data))
+      return fail(childID, 'session unreadable');
+    const info = response.data;
+    if (typeof info.parentID !== 'string' || !info.parentID)
+      return fail(childID, 'session has no parent');
+    if (info.parentID !== parentSessionID)
+      return fail(childID, 'session belongs to another parent');
+    return info;
+  };
 
-  return Promise.all(
-    refs.map(async (childID): Promise<SeatEvidence> => {
-      if (!SESSION_ID_PATTERN.test(childID))
-        return { reason: 'unresolved ref' };
-      if (typeof get !== 'function') return { reason: 'session unreadable' };
-      const response = await boundedRead<unknown>(
-        // SDK methods depend on their session receiver.
-        () =>
-          get.call(session, { path: { id: childID }, query: { directory } }),
-        remaining,
-        timers,
-      );
-      if (!isRecord(response) || response.error || !isRecord(response.data))
-        return { reason: 'session unreadable' };
-      const info = response.data;
-      const parentID = typeof info.parentID === 'string' ? info.parentID : '';
-      if (!parentID) return { reason: 'session has no parent' };
-      // Verify the parent before reading any transcript or using its label.
-      if (parentID !== parentSessionID)
-        return { reason: 'session belongs to another parent' };
-      const label =
-        typeof info.agent === 'string'
-          ? info.agent.trim() || undefined
-          : undefined;
+  try {
+    // Validate the complete set before starting any native wait.
+    const ownershipRemaining = deadline();
+    for (const childID of unique) await readInfo(childID, ownershipRemaining);
+    signal.throwIfAborted();
+    await Promise.all(
+      unique.map((childID) => wait({ sessionID: childID }, { signal })),
+    );
+    signal.throwIfAborted();
 
-      const transcript = await boundedRead(
-        () => fetchChildTranscript(client, childID, directory),
-        remaining,
-        timers,
-      );
-      if (transcript === undefined)
-        return { reason: 'transcript unreadable', label };
-      const childInputAt = latestInputAtOf(transcript);
-      if (childInputAt === undefined)
-        return { reason: 'seat prompt boundary unknown', label };
-      // This synthesis cannot attribute a round opened at or after its start.
-      if (childInputAt >= synthesisStartedAt)
-        return {
-          reason: 'seat prompt is newer than the synthesis call',
-          label,
-        };
-
-      const state = attributeHostRoundToTranscript(
-        hostRoundStateOf(info),
-        transcript,
-      );
-      const round = composeHostRound(state, childInputAt);
-      if (round.verdict === 'unreadable')
-        return { reason: round.reason ?? 'host state unreadable', label };
-      if (round.verdict === 'incomplete')
-        return { reason: 'still running', label };
-      if (round.verdict === 'error' || round.verdict === 'interrupted')
-        return { reason: 'failed', label };
-      const text = terminalTextOf(transcript);
-      return text && text.trim() !== ''
-        ? { text, label }
-        : { reason: 'empty result', label };
-    }),
-  );
+    // Idle is not success. Re-read ownership, current-round outcome and text.
+    const remaining = deadline();
+    const results = await Promise.all(
+      unique.map(async (childID): Promise<SeatEvidence> => {
+        const info = await readInfo(childID, remaining);
+        if (hostRunningSince(info) !== undefined)
+          return fail(childID, 'still running');
+        const label =
+          (typeof info.agent === 'string' ? info.agent.trim() : '') || childID;
+        const transcript = await boundedRead(
+          () =>
+            fetchChildTranscript(
+              input.client,
+              childID,
+              input.directory,
+              undefined,
+              signal,
+            ),
+          remaining,
+          signal,
+          options.timers,
+        );
+        signal.throwIfAborted();
+        if (transcript === undefined)
+          return fail(childID, 'transcript unreadable');
+        const childInputAt = latestInputAtOf(transcript);
+        if (childInputAt === undefined)
+          return fail(childID, 'seat prompt boundary unknown');
+        if (childInputAt >= synthesisStartedAt)
+          return fail(childID, 'seat prompt is newer than the synthesis call');
+        const round = composeHostRound(
+          attributeHostRoundToTranscript(hostRoundStateOf(info), transcript),
+          childInputAt,
+        );
+        if (round.verdict === 'unreadable')
+          return fail(childID, round.reason ?? 'host state unreadable');
+        if (round.verdict === 'incomplete')
+          return fail(childID, 'still running');
+        if (round.verdict === 'error' || round.verdict === 'interrupted')
+          return { reason: 'failed', label };
+        const text = terminalTextOf(transcript);
+        return text && text.trim() !== ''
+          ? { text, label }
+          : { reason: 'empty result', label };
+      }),
+    );
+    signal.throwIfAborted();
+    return refs.map((ref) => results[unique.indexOf(ref)]);
+  } finally {
+    reads.abort();
+  }
 }

@@ -67,6 +67,46 @@ describe('v2 client shim delegation', () => {
     expect(buildPluginInput(makeCtx()).experimental_v2).toBeUndefined();
   });
 
+  test('forwards cancellation to native wait and Council evidence reads', async () => {
+    const signal = new AbortController().signal;
+    const calls: unknown[] = [];
+    const ctx = makeCtx({
+      wait: async function (input, options) {
+        expect(this).toBe(ctx.session);
+        calls.push(['wait', input, options]);
+      },
+      get: async (input, options) => {
+        calls.push(['get', input, options]);
+        return { id: 'ses_child' };
+      },
+      context: async (input, options) => {
+        calls.push(['context', input, options]);
+        return [];
+      },
+    });
+    const input = buildPluginInput(ctx);
+    const native = input.experimental_v2 as {
+      wait: NonNullable<V2Context['session']['wait']>;
+    };
+    const session = (
+      input.client as {
+        session: {
+          get: (input: unknown) => Promise<unknown>;
+          messages: (input: unknown) => Promise<unknown>;
+        };
+      }
+    ).session;
+    await native.wait({ sessionID: 'ses_child' }, { signal });
+    await session.get({ path: { id: 'ses_child' }, signal });
+    await session.messages({ path: { id: 'ses_child' }, signal });
+    expect(calls).toEqual([
+      ['wait', { sessionID: 'ses_child' }, { signal }],
+      ['get', { sessionID: 'ses_child' }, { signal }],
+      ['context', { sessionID: 'ses_child' }, { signal }],
+    ]);
+    expect(buildPluginInput(makeCtx()).experimental_v2).toBeUndefined();
+  });
+
   test('messages maps session.context to v1 {data} with info/parts', async () => {
     const calls: unknown[] = [];
     const input = buildPluginInput(

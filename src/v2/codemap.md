@@ -45,9 +45,10 @@ shared factory's session operations without inventing successful results:
 
 | Shared factory call | Native contract |
 |---|---|
-| `session.get` | Native identity/state lookup |
+| `session.get` | Native identity/state lookup; forwards the read abort signal |
+| `experimental_v2.wait` | Native `session.wait` idle barrier with the caller's signal |
 | `session.abort` | `session.interrupt({sessionID, resume: false})`; acceptance does not prove cleanup |
-| `session.messages` | `session.context`, retaining relevant finish/error data and lifecycle markers |
+| `session.messages` | `session.context`, retaining finish/error data and lifecycle markers; full-context reads forward the abort signal |
 | `session.prompt` | Steer by default; `noReply` means queue with `resume: false` |
 | `session.update` | Update title |
 | `session.list` | Consume cursor pages through the terminal page within 1,000 sessions / four seconds; never return an incomplete inventory |
@@ -86,8 +87,13 @@ shares native command-marker submission between command and Interview paths.
 `delegation.ts` normalizes native `subagent` parameters for shared before/after
 hooks, translating edits back. Before-hook rejection reaches the host. After
 hooks preserve error versus completion and are omitted when no consumer or
-preset admission capture needs them. Council's `Seats:` rewrite reads verified
-host results on demand, independently of Slim task controls.
+preset admission capture needs them. Council's executor wrapper joins the
+listed seats through native `session.wait` with the tool call's abort signal,
+then re-reads owned terminal evidence before dispatch. Preset admission is
+consumed before the join; the finalized Council predicate also guards calls
+until registry replay installs the wrapper. Missing waits, unknown evidence,
+and an empty successful set reject synthesis. This works independently of
+Slim task controls and adds no child-job ledger.
 
 `event-subscription.ts` freezes the needed event types. `event-adapter.ts`
 passes raw events first and maps their `data` to the shared consumers' shapes:
@@ -108,7 +114,8 @@ passes raw events first and maps their `data` to the shared consumers' shapes:
 
 `session-presets.ts` persists resolved inference bundles, not permissions.
 `backgroundJobs.mode: "off"` defaults `sessionPresetRouting` off: no store,
-profile bridge, session RPC or executor wrapper. Only routing, the sidebar, or
+profile bridge, session RPC or preset executor wrapper. Council's join remains
+active when Council is configured. Only routing, the sidebar, or
 fallback with live config refresh or selected Marketplace agents need a profile
 seed. Otherwise fallback uses the finalized registry's chains. Foreign native
 targets do not receive Slim bindings or chains.

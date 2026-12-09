@@ -3,15 +3,17 @@
 Council seat assembly loads only when the council agent is present. OpenCode
 owns dispatch, execution, and completion delivery.
 
-- `index.ts` exposes `createCouncilSeatHook(input)`. The existing V2 bridge
-  supplies normalized delegation arguments. The finalized Council identity
-  predicate also accepts a renamed visible Council agent. The hook parses the last matching
-  `Seats:` line once and replaces it with ordered, labeled seat results.
-  Other calls and prompts without a matching line pass through unchanged.
-- `native.ts` checks each exact `ses_` reference against the calling parent
-  before reading its transcript. The parallel reads share one five-second
-  deadline. Shared host evidence helpers attribute terminal text to the newest
-  input before synthesis started. Failed or unverified reads produce
-  placeholders, not historical answers.
-- `index.test.ts` tests the hook with deterministic host and clock fixtures,
-  including the V2 bridge's argument normalization and writeback.
+- `index.ts` exposes `createCouncilSeatHook(input)` with the finalized Council
+  identity predicate and `prepare` for the native delegation wrapper. Preparation
+  requires a nonempty last `Seats:` line and replaces it with ordered verified
+  terminal results. Other calls pass through unchanged.
+- `native.ts` exposes `joinNativeSeats`: validates direct ownership of every
+  exact `ses_` reference, joins native session waits using the tool call's abort
+  signal, then re-reads shared current-round outcome and transcript evidence.
+  The synthesis cutoff is fixed before waiting. Unknown, newly busy, and newer
+  rounds reject; only terminal failed/empty replies become placeholders. One
+  local abort scope releases sibling waits/reads on every exit. Five-second
+  budgets bound ownership and evidence reads, never the discussion.
+- `index.test.ts` exercises the same preparation/executor interface with
+  deterministic host, clock, timer and wait fixtures: mixed/all-failed results,
+  cancellation, read failures, duplicate references and stale/newer rounds.

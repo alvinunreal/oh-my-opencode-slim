@@ -44,6 +44,7 @@ import {
 } from '../hooks/chat-headers';
 import { isCommandEnabled } from '../hooks/command-hook-utils';
 import { COUNCIL_INJECT_METADATA_KEY } from '../hooks/council-inject';
+import type { createCouncilSeatHook } from '../hooks/council-seats';
 import { GOAL_POINTER_METADATA_KEY } from '../hooks/deepwork-goal';
 import type { ForegroundFallbackManager } from '../hooks/foreground-fallback';
 import { PHASE_REMINDER_METADATA_KEY } from '../hooks/phase-reminder';
@@ -97,6 +98,7 @@ import {
   subagentArgsToV1,
   toolNameToV1,
   v1ArgsToSubagent,
+  wrapCouncilSubagent,
 } from './delegation';
 import { mapV2EventToV1 } from './event-adapter';
 import { buildV2EventSubscriptionTypes } from './event-subscription';
@@ -3720,12 +3722,20 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 };
               }) => string | undefined)
             | undefined;
+          const councilSeats = v1Hooks['v2.councilSeats'] as
+            | ReturnType<typeof createCouncilSeatHook>
+            | undefined;
+          const prepareCouncil = councilSeats?.prepare;
           const captures = presetRoutingEnabled
             ? new Map<string, SessionTeamAdmission>()
             : undefined;
           const captureKey = (parentID: string, callID: string) =>
             JSON.stringify([parentID, callID]);
           let nativePresetWrapperReady = false;
+          let councilWrapperReady = false;
+          disposers.push(() => {
+            councilWrapperReady = false;
+          });
           if (captures) disposers.push(() => captures.clear());
           const rememberCapture = (
             key: string,
@@ -3871,9 +3881,18 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             after,
             resolvePresetRouting,
           );
-          if (before) {
+          if (before || councilSeats) {
             const reg = await ctx.tool.hook('execute.before', async (event) => {
               try {
+                if (
+                  event.tool === DELEGATION_TOOL_V2 &&
+                  isRecord(event.input) &&
+                  typeof event.input.agent === 'string' &&
+                  councilSeats?.isCouncilAgent(event.input.agent) &&
+                  !councilWrapperReady
+                ) {
+                  throw new Error('Native Council seat wrapper unavailable');
+                }
                 await bridges.beforeBridge(event as never);
               } catch (err) {
                 captures?.delete(captureKey(event.sessionID, event.id));
@@ -3898,28 +3917,45 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             });
             disposers.push(() => reg.dispose());
           }
-          // Native delegation keeps session-frozen preset routing. Off leaves
-          // the host executor untouched.
-          if (before && presetRoutingEnabled) {
+          // The preset wrapper consumes admission before Council's native join;
+          // no call capture is retained while the discussion is still running.
+          if ((before && presetRoutingEnabled) || prepareCouncil) {
             try {
-              const { wrapSessionPresetSubagent } = await import(
-                './session-presets'
-              );
+              const wrapSessionPresetSubagent =
+                before && presetRoutingEnabled
+                  ? (await import('./session-presets'))
+                      .wrapSessionPresetSubagent
+                  : undefined;
               const presets = sessionPresets;
               const profiles = sessionProfileBridge;
-              if (!presets || !profiles)
+              if (wrapSessionPresetSubagent && (!presets || !profiles))
                 throw new Error('Session preset routing unavailable');
               const wrapped = new WeakSet<object>();
               const reg = await ctx.tool.transform((draft) => {
                 nativePresetWrapperReady = false;
+                councilWrapperReady = false;
                 try {
                   draft.update(DELEGATION_TOOL_V2, (tool) => {
-                    if (tool.execute && wrapped.has(tool.execute)) {
-                      nativePresetWrapperReady = true;
+                    if (!tool.execute) return;
+                    if (wrapped.has(tool.execute)) {
+                      nativePresetWrapperReady = Boolean(
+                        wrapSessionPresetSubagent,
+                      );
+                      councilWrapperReady = Boolean(prepareCouncil);
+                      return;
                     }
-                    if (tool.execute && !wrapped.has(tool.execute)) {
-                      const execute = wrapSessionPresetSubagent({
-                        execute: tool.execute,
+                    let execute = tool.execute;
+                    if (prepareCouncil) {
+                      execute = wrapCouncilSubagent({
+                        execute,
+                        prepare: prepareCouncil,
+                      });
+                    }
+                    // Preset admission must be consumed before Council's join,
+                    // so its capture is not retained for the whole discussion.
+                    if (wrapSessionPresetSubagent && presets && profiles) {
+                      execute = wrapSessionPresetSubagent({
+                        execute,
                         presets,
                         capture: captureTeam,
                         effectiveBinding: profiles.effectiveBinding,
@@ -3937,18 +3973,22 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                             record,
                           ),
                       });
-                      wrapped.add(execute);
-                      tool.execute = execute;
                       nativePresetWrapperReady = true;
                     }
+                    wrapped.add(execute);
+                    tool.execute = execute;
+                    councilWrapperReady = Boolean(prepareCouncil);
                   });
                 } catch (err) {
-                  log('[v2] preset wrapper failed', String(err));
+                  nativePresetWrapperReady = false;
+                  councilWrapperReady = false;
+                  log('[v2] delegation wrapper failed', String(err));
                 }
               });
               disposers.push(() => reg.dispose());
             } catch (err) {
               nativePresetWrapperReady = false;
+              councilWrapperReady = false;
               log('[v2] tool transform registration failed', String(err));
             }
           }
@@ -3958,6 +3998,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           });
         } catch (err) {
           log('[v2] tool.hook registration failed', String(err));
+          if (v1Hooks['v2.councilSeats']) throw err;
         }
 
         // ── Event stream ──

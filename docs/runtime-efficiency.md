@@ -69,7 +69,9 @@ hook, tool or utility barrels:
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
   removes its unusable wrapper agents. Each wrapper can omit its generated
   routing prompt without removing the tool.
-- Council seat assembly loads only when the Council agent is present.
+- Council seat assembly loads only when the Council agent is present. It wraps
+  the native `subagent` executor with a cancellable join over the exact seats;
+  the host still owns child creation, permissions, completion and recovery.
   Interview and Marketplace retain their gates, with one Interview owner per
   host.
 - Disabled Companion startup uses a small cleanup module. It still disposes

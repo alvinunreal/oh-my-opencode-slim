@@ -114,10 +114,10 @@ export function buildCouncilModeBlock(options: CouncilModeOptions): string {
     '## Council Mode',
     '',
     'When the conversation calls for multi-model consensus, run this procedure:',
-    '1. Include brief context in each seat prompt (seats receive only their prompt).',
-    `2. Ask these seats in parallel: ${seatNames.join(', ')} — one ${wording.tool}() call per seat, ${wording.agentParam}=<exact name>; seats use their preset models.`,
-    '3. Collect replies; retry empty seats once; mark missing seats; do not wait on stragglers.',
-    `4. Call ${wording.tool}(${wording.agentParam}='${synthesisAgent}', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line of returned ${wording.resumeParam}s>) — the harness attaches verified responses; do not paste them.`,
+    '1. Give each seat the question and relevant context.',
+    `2. Ask these seats in parallel: ${seatNames.join(', ')}; use their preset models.`,
+    `3. List every dispatched seat's returned ${wording.resumeParam} in one final 'Seats: <id, id>' line.`,
+    `4. Call ${wording.tool}(${wording.agentParam}='${synthesisAgent}', prompt=<question + that line>); the harness waits for all listed seats and attaches final replies.`,
   ].join('\n');
 }
 

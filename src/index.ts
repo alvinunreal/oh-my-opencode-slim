@@ -1760,6 +1760,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     },
     'v2.noteExternalPromptIntent': (sessionID: string, messageID: string) =>
       foregroundFallback?.observeExternalPromptIntent(sessionID, messageID),
+    // v2-only extension hook: join Council seats through the native executor's
+    // cancellable signal before the synthesizer is dispatched.
+    'v2.councilSeats': councilSeatHook,
 
     agent: agents,
 
@@ -2165,10 +2168,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         input as never,
         output as never,
       );
-      await councilSeatHook?.['tool.execute.before'](
-        input as never,
-        output as never,
-      );
       // Record a call only after all rejecting before-hooks have accepted it.
       // In particular, search-path-guard can reject grep/glob before the host
       // emits tool.execute.after; running the loop guard first would leave a
@@ -2510,6 +2509,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       sessionID: string,
       messageID: string,
     ) => void;
+    'v2.councilSeats'?: ReturnType<typeof createCouncilSeatHook>;
   };
 
   return hooks;
