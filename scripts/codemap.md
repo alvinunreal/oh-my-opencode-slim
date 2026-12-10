@@ -79,9 +79,10 @@ Maintain repository-level build, packaging, and release validation automation. G
   - Separates Node coverage runs (evaluated module/byte totals) from timing samples; timing reports CPU/heap/code stats.
   - Fails verify mode when the fully disabled baseline no longer loads strictly fewer package bytes than the cold-gated controls.
 - `verify-v2-native-lifecycle.ts`
-  - Packed-artifact, headless OpenCode 2.4.3 verification over a deterministic local model stub; the harness asserts that exact host version (`V2_LIFECYCLE_HOST` selects the binary). It captures provider output for native Orchestrator prompt overrides and verbatim text across alias delegation.
+  - Packed-artifact, headless OpenCode verification over a deterministic local model stub. The default pin is 2.4.3; `V2_LIFECYCLE_HOST` selects the binary and `V2_LIFECYCLE_HOST_VERSION` overrides the asserted version (e.g. 2.5.0). It captures provider output for native Orchestrator prompt overrides and verbatim text across alias delegation.
   - Covers default/native/off background child lifecycles, permission status/reply, restart recovery, explicit-managed startup rejection,
     and content-filter refusal continuation with host-owned per-period reports and no duplicate Slim completion.
+  - Council proof holds three provider responses, invokes synthesis early, and releases seats across native completion barriers. It checks no synthesis at 0/1/2 terminal seats, one complete synthesis at 3, all-unusable refusal, mixed success/failure, and parent cancellation without cancelling seats.
   - Invoked directly (`bun scripts/verify-v2-native-lifecycle.ts [--modes=...] [--restart=running] [--self-check]`); no package-script wrapper.
 - All scripts are executable boundary files (#!/usr/bin/env bun / Node), with explicit temp-dir lifecycle management
   and defensive cleanup via rmSync(..., { force: true, recursive: true }).

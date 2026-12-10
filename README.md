@@ -428,7 +428,7 @@ If any agent fails to respond, check your provider authentication and config fil
 ### 04. Council: The Chorus of Minds
 
 > [!NOTE]
-> Ask in your message, for example: `Run a council on these two architectures.` The first match for `council`, `@council`, `consensus`, `共识`, or another [trigger word](docs/council.md#quick-setup) adds the hidden seat names and dispatch procedure. Neither is part of the standing Orchestrator prompt. Set `disabled_hooks: ["council-inject"]` to skip that injection; Slim still assembles seat replies for synthesis.
+> Ask in your message, for example: `Run a council on these two architectures.` The first match for `council`, `@council`, `consensus`, `共识`, or another [trigger word](docs/council.md#quick-setup) adds the hidden seat names and dispatch procedure. Neither is part of the standing Orchestrator prompt. Set `disabled_hooks: ["council-inject"]` to skip that injection; Slim still waits for the listed seats to finish and assembles their verified final replies before synthesis.
 
 <table>
   <tr>

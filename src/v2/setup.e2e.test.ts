@@ -42,6 +42,7 @@ import { RuntimeConfig } from '../config/runtime';
 import { acquireMarketplaceLease } from '../marketplace/lease';
 import { MarketplaceStore } from '../marketplace/store';
 import { flushLoggerForTesting } from '../utils/logger';
+import { tick } from '../utils/test-timers';
 import { FRESH_DELEGATION_POLICY } from './fresh-delegation';
 import { compilePermissionPolicy } from './permissions';
 import { createV2Setup } from './setup';
@@ -2157,104 +2158,162 @@ describe('createV2Setup e2e', () => {
     }
   }, 20_000);
 
-  test('preset wrapper readiness arms on registry replay, not registration', async () => {
-    // The v2 registry replays transforms on the next read after a change,
-    // never at registration (the skills test below relies on the same
-    // contract). The wrapper must therefore land inside the replayed
-    // callback; a registration-time probe would always read not-ready and
-    // never admit a launch.
-    const { ctx, calls } = makeMockV2Context(projectDir);
-    const setupCtx = ctx as unknown as {
-      tool: {
-        transform: (
-          callback: (draft: unknown) => void,
-        ) => Promise<{ dispose: () => void }>;
+  const configureOffModeCouncil = () =>
+    Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        companion: { enabled: false },
+        backgroundJobs: { mode: 'off' },
+        sessionPresetRouting: false,
+        agents: { council: { displayName: 'judge' } },
+        council: { presets: { default: { alpha: { model: 'test/seat' } } } },
+      }),
+    );
+
+  test.each(['preset', 'Council off'] as const)(
+    '%s wrapper readiness arms on registry replay, not registration',
+    async (owner) => {
+      // The v2 registry replays transforms on the next read after a change,
+      // never at registration. Admission must observe a wrapped executor,
+      // including Council when both optional delegation features are off.
+      const council = owner === 'Council off';
+      if (council) await configureOffModeCouncil();
+      const {
+        ctx,
+        calls,
+        nativeSubagent: nativeTool,
+      } = makeMockV2Context(projectDir);
+      const setupCtx = ctx as unknown as {
+        tool: {
+          transform: (
+            callback: (draft: unknown) => void,
+          ) => Promise<{ dispose: () => void }>;
+        };
       };
-    };
-    let replay: ((draft: unknown) => void) | undefined;
-    setupCtx.tool.transform = async (callback) => {
-      replay = callback;
-      return { dispose: () => {} };
-    };
-    const nativeTool = {
-      description: 'Foreground (default) native wording',
-      execute: async () => ({}),
-    };
-    let toolPresent = true;
-    const draft = () => ({
-      update: (_id: string, fn: (tool: typeof nativeTool) => void) => {
-        if (toolPresent) fn(nativeTool);
-      },
-      get: (id: string) =>
-        id === 'subagent' && toolPresent ? nativeTool : undefined,
-    });
-    let callSeq = 0;
-    const sendLaunch = async () => {
-      const event = {
-        tool: 'subagent',
-        sessionID: 'ses_wrapper_parent',
-        agent: 'orchestrator',
-        messageID: 'msg_wrapper',
-        id: `call_wrapper_${++callSeq}`,
-        input: {
-          agent: 'fixer',
-          description: 'wrapper probe',
-          prompt: 'Work',
-        },
+      let replay: ((draft: unknown) => void) | undefined;
+      setupCtx.tool.transform = async (callback) => {
+        replay = callback;
+        return { dispose: () => {} };
       };
-      const hook = calls.toolBeforeCb;
-      if (!hook) throw new Error('tool:execute.before not captured');
-      await hook(event);
-      return event.input;
-    };
-
-    const cleanup = await createV2Setup()(ctx);
-    try {
-      // No native editor has replayed yet: admission fails closed rather
-      // than launching an unwrapped child without its durable snapshot.
-      expect(replay).toBeDefined();
-      await expect(sendLaunch()).rejects.toThrow('wrapper unavailable');
-
-      // (2) First replay lands the wrap: the same omitted-background call
-      // is admitted and stays free of any plugin-owned background field.
-      replay?.(draft());
-      const admitted = (await sendLaunch()) as Record<string, unknown>;
-      expect('background' in admitted).toBe(false);
-      // The wrap covers the executor only: the native description stays
-      // byte-unchanged.
-      expect(nativeTool.description).toBe(
-        'Foreground (default) native wording',
-      );
-
-      // (3) A later replay without the native tool resets readiness, and a
-      // subsequent replay with it re-arms (replays are idempotent).
-      toolPresent = false;
-      replay?.(draft());
-      await expect(sendLaunch()).rejects.toThrow('wrapper unavailable');
-      // No tool draft was available, so readiness stays closed without a
-      // misleading error log; a later replay with the tool re-arms it.
-      await flushLoggerForTesting();
-      expect(readPluginLog()).not.toContain('[v2] preset wrapper failed');
-      toolPresent = true;
-      replay?.(draft());
-      expect(
-        'background' in ((await sendLaunch()) as Record<string, unknown>),
-      ).toBe(false);
-
-      // (4) A throwing replay must not leave a stale readiness behind.
-      replay?.({
-        update: () => {
-          throw new Error('boom');
+      nativeTool.description = 'Foreground (default) native wording';
+      const execute = jest.fn(async (_input: unknown, _context: unknown) => ({
+        content: 'native result',
+      }));
+      nativeTool.execute = execute;
+      let toolPresent = true;
+      const draft = () => ({
+        update: (id: string, fn: (tool: typeof nativeTool) => void) => {
+          if (id === 'subagent' && toolPresent) fn(nativeTool);
         },
-        get: () => undefined,
+        get: (id: string) =>
+          id === 'subagent' && toolPresent ? nativeTool : undefined,
       });
-      await expect(sendLaunch()).rejects.toThrow('wrapper unavailable');
-      await flushLoggerForTesting();
-      expect(readPluginLog()).toContain('[v2] preset wrapper failed');
-    } finally {
-      await cleanup();
-    }
-  }, 20_000);
+      let callSeq = 0;
+      const sendLaunch = async (agent = council ? 'judge' : 'fixer') => {
+        const event = {
+          tool: 'subagent',
+          sessionID: 'ses_wrapper_parent',
+          agent: 'orchestrator',
+          messageID: 'msg_wrapper',
+          id: `call_wrapper_${++callSeq}`,
+          input: {
+            agent,
+            description: 'wrapper probe',
+            prompt: 'Work',
+          },
+        };
+        const hook = calls.toolBeforeCb;
+        if (!hook) throw new Error('tool:execute.before not captured');
+        await hook(event);
+        return event;
+      };
+      const refusal = council
+        ? 'Native Council seat wrapper unavailable'
+        : 'Native subagent session preset wrapper unavailable';
+
+      const cleanup = await createV2Setup()(ctx);
+      try {
+        expect(replay).toBeDefined();
+        await expect(sendLaunch()).rejects.toThrow(refusal);
+        expect(nativeTool.execute).toBe(execute);
+        if (council) {
+          expect(calls.agentDrafts.has('judge')).toBe(true);
+          await expect(sendLaunch('council')).rejects.toThrow(refusal);
+          // The Council fence does not block ordinary native delegation.
+          await expect(sendLaunch('fixer')).resolves.toMatchObject({
+            input: { agent: 'fixer', prompt: 'Work' },
+          });
+        }
+
+        replay?.(draft());
+        const wrappedExecute = nativeTool.execute;
+        expect(wrappedExecute).not.toBe(execute);
+        const admitted = await sendLaunch();
+        expect('background' in admitted.input).toBe(false);
+        expect(nativeTool.description).toBe(
+          'Foreground (default) native wording',
+        );
+
+        // Replaying the same draft must preserve the executor identity. A
+        // second preset wrapper would also consume one admission twice.
+        replay?.(draft());
+        expect(nativeTool.execute).toBe(wrappedExecute);
+        const context = {
+          sessionID: admitted.sessionID,
+          id: admitted.id,
+          signal: new AbortController().signal,
+          progress: async () => {},
+        };
+        if (council) {
+          // Reaching seat validation proves the ready path actually invokes
+          // preparation for the renamed target before native execution.
+          await expect(
+            nativeTool.execute(admitted.input, context),
+          ).rejects.toThrow('Council synthesis requires a final Seats: line');
+          expect(execute).not.toHaveBeenCalled();
+        } else {
+          expect(await nativeTool.execute(admitted.input, context)).toEqual({
+            content: 'native result',
+          });
+          expect(execute).toHaveBeenCalledTimes(1);
+        }
+
+        // A missing tool closes readiness without reporting a replay error.
+        toolPresent = false;
+        replay?.(draft());
+        await expect(sendLaunch()).rejects.toThrow(refusal);
+        if (council) await expect(sendLaunch('fixer')).resolves.toBeDefined();
+        await flushLoggerForTesting();
+        expect(readPluginLog()).not.toContain('[v2] delegation wrapper failed');
+        toolPresent = true;
+        replay?.(draft());
+        expect(nativeTool.execute).toBe(wrappedExecute);
+        expect('background' in (await sendLaunch()).input).toBe(false);
+
+        // A throwing replay must not leave stale readiness; the same
+        // executor can recover on a later successful replay.
+        replay?.({
+          update: () => {
+            throw new Error('boom');
+          },
+          get: () => undefined,
+        });
+        await expect(sendLaunch()).rejects.toThrow(refusal);
+        if (council) await expect(sendLaunch('fixer')).resolves.toBeDefined();
+        await flushLoggerForTesting();
+        expect(readPluginLog()).toContain('[v2] delegation wrapper failed');
+        replay?.(draft());
+        expect(nativeTool.execute).toBe(wrappedExecute);
+        expect('background' in (await sendLaunch()).input).toBe(false);
+      } finally {
+        await cleanup();
+      }
+      await expect(sendLaunch()).rejects.toThrow(
+        council ? refusal : /disposed|retired/,
+      );
+    },
+    20_000,
+  );
 
   test('preset wrapper registration disposes without leaving a stale admission path', async () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
@@ -2315,6 +2374,234 @@ describe('createV2Setup e2e', () => {
     expect(
       (rejected.input as Record<string, unknown>).background,
     ).toBeUndefined();
+  }, 20_000);
+
+  test('Council wrapper readiness refuses calls when tool transform registration rejects', async () => {
+    await configureOffModeCouncil();
+    const { ctx, calls, nativeSubagent } = makeMockV2Context(projectDir);
+    const execute = nativeSubagent.execute;
+    ctx.tool.transform = async () => {
+      throw new Error('tool transform rejected');
+    };
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const before = calls.toolBeforeCb;
+      if (!before) throw new Error('tool:execute.before not captured');
+      const event = {
+        tool: 'subagent',
+        sessionID: 'ses_registration_parent',
+        agent: 'orchestrator',
+        messageID: 'msg_registration',
+        id: 'call_registration',
+        input: { agent: 'judge', description: 'guard probe', prompt: 'Work' },
+      };
+      await expect(before(event)).rejects.toThrow(
+        'Native Council seat wrapper unavailable',
+      );
+      expect(nativeSubagent.execute).toBe(execute);
+      await expect(
+        before({
+          ...event,
+          id: 'call_registration_fixer',
+          input: { ...event.input, agent: 'fixer' },
+        }),
+      ).resolves.toBeUndefined();
+      await flushLoggerForTesting();
+      expect(readPluginLog()).toContain(
+        '[v2] tool transform registration failed',
+      );
+    } finally {
+      await cleanup();
+    }
+  }, 20_000);
+
+  test('Council wrapper readiness fails setup and unwinds when before hook registration rejects', async () => {
+    await configureOffModeCouncil();
+    const { ctx, calls, events } = makeMockV2Context(projectDir);
+    const baseHook = ctx.tool.hook.bind(ctx.tool);
+    const failure = new Error('Council before hook rejected');
+    ctx.tool.hook = async (name, callback) => {
+      if (name === 'execute.before') throw failure;
+      return baseHook(name, callback);
+    };
+
+    await expect(createV2Setup()(ctx)).rejects.toBe(failure);
+    expect(calls.toolBeforeCb).toBeUndefined();
+    expect(calls.disposed).toEqual(
+      expect.arrayContaining([
+        'mcp.transform',
+        'agent:1',
+        'tool.transform',
+        'skill.transform',
+        'session.hook:prompt',
+        'session.hook:context',
+        'session.hook:generate',
+        'session.hook:model.request',
+        'session.hook:compaction',
+      ]),
+    );
+    expect(calls.disposed.indexOf('session.hook:context')).toBeLessThan(
+      calls.disposed.indexOf('agent:1'),
+    );
+    expect(events.pulled()).toBe(0);
+    const skillCount = calls.skillAdds.length;
+    calls.rebuildSkills();
+    expect(calls.skillAdds).toHaveLength(skillCount);
+    await flushLoggerForTesting();
+    const log = readPluginLog();
+    expect(log).toContain('[v2] v1 dispose hook invoked (abort path)');
+    expect(log).not.toContain('[v2] abort-path disposer failed');
+    expect(log).not.toContain('[v2] v1 dispose failed (abort path)');
+  }, 20_000);
+
+  test('Council wrapper readiness prepares renamed calls through native wait with the executor signal', async () => {
+    await configureOffModeCouncil();
+    const { ctx, calls, nativeSubagent } = makeMockV2Context(projectDir);
+    const parentID = 'ses_prepared_parent';
+    const seatID = 'ses_prepared_alpha';
+    const get = jest.fn(
+      async (
+        { sessionID }: { sessionID: string },
+        _options?: { signal?: AbortSignal },
+      ) => ({
+        id: sessionID,
+        directory: projectDir,
+        ...(sessionID === seatID
+          ? {
+              parentID,
+              agent: 'councillor-alpha',
+              outcome: 'succeeded',
+              time: { idle: 90 },
+            }
+          : { agent: 'orchestrator' }),
+      }),
+    );
+    const context = jest.fn(
+      async (
+        _input: { sessionID: string },
+        _options?: { signal?: AbortSignal },
+      ) => [
+        {
+          id: 'seat-user',
+          type: 'user',
+          time: { created: 50 },
+          text: 'Review',
+        },
+        {
+          id: 'seat-answer',
+          type: 'assistant',
+          time: { created: 60, completed: 61 },
+          finish: 'stop',
+          content: [{ type: 'text', text: 'Verified seat answer.' }],
+        },
+        { id: 'seat-idle', type: 'idle', time: 90, outcome: 'succeeded' },
+      ],
+    );
+    let joined = Promise.withResolvers<void>();
+    let waitStarted = Promise.withResolvers<void>();
+    const wait = jest.fn(
+      async (
+        _input: { sessionID: string },
+        options?: { signal?: AbortSignal },
+      ) => {
+        const signal = options?.signal;
+        if (!signal) throw new Error('Council wait did not receive a signal');
+        signal.throwIfAborted();
+        waitStarted.resolve();
+        await new Promise<void>((resolve, reject) => {
+          joined.promise.then(resolve, reject);
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+    );
+    ctx.session.get = get;
+    ctx.session.context = context;
+    ctx.session.wait = wait;
+    const result = { content: 'native synthesis dispatched' };
+    const execute = jest.fn(
+      async (_input: unknown, _context: unknown) => result,
+    );
+    nativeSubagent.execute = execute;
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const before = calls.toolBeforeCb;
+      if (!before) throw new Error('tool:execute.before not captured');
+      const event = {
+        tool: 'subagent',
+        sessionID: parentID,
+        agent: 'orchestrator',
+        messageID: 'msg_prepared',
+        id: 'call_prepared',
+        input: {
+          agent: 'judge',
+          description: 'synthesize verified seats',
+          prompt: `Question?\nSeats: ${seatID}`,
+        },
+      };
+      await before(event);
+      const caller = new AbortController();
+      const executionContext = {
+        sessionID: parentID,
+        id: event.id,
+        signal: caller.signal,
+      };
+      const pending = nativeSubagent.execute(event.input, executionContext);
+      await waitStarted.promise;
+      await tick();
+      expect(execute).not.toHaveBeenCalled();
+      expect(context).not.toHaveBeenCalled();
+      expect(wait).toHaveBeenCalledTimes(1);
+      expect(wait.mock.calls[0]?.[0]).toEqual({ sessionID: seatID });
+      const readSignal = wait.mock.calls[0]?.[1]?.signal;
+      expect(readSignal).toBeInstanceOf(AbortSignal);
+      expect(readSignal?.aborted).toBe(false);
+      joined.resolve();
+      expect(await pending).toBe(result);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledWith(
+        {
+          ...event.input,
+          prompt:
+            'Question?\n\n## Seat: councillor-alpha\nVerified seat answer.',
+        },
+        executionContext,
+      );
+      expect(event.input.prompt).toBe(`Question?\nSeats: ${seatID}`);
+      expect(get.mock.calls).toEqual([
+        [{ sessionID: seatID }, { signal: readSignal }],
+        [{ sessionID: seatID }, { signal: readSignal }],
+      ]);
+      expect(context).toHaveBeenCalledTimes(1);
+      expect(context).toHaveBeenCalledWith(
+        { sessionID: seatID },
+        { signal: readSignal },
+      );
+      expect(caller.signal.aborted).toBe(false);
+
+      // Host cancellation must release the join and prevent a second dispatch.
+      joined = Promise.withResolvers<void>();
+      waitStarted = Promise.withResolvers<void>();
+      const canceledEvent = { ...event, id: 'call_prepared_canceled' };
+      await before(canceledEvent);
+      const canceled = new AbortController();
+      const cancelPending = nativeSubagent.execute(canceledEvent.input, {
+        sessionID: parentID,
+        id: canceledEvent.id,
+        signal: canceled.signal,
+      });
+      await waitStarted.promise;
+      const cancelReason = new Error('Council execution canceled');
+      canceled.abort(cancelReason);
+      await expect(cancelPending).rejects.toBe(cancelReason);
+      expect(wait.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(context).toHaveBeenCalledTimes(1);
+    } finally {
+      joined.resolve();
+      await cleanup();
+    }
   }, 20_000);
 
   describe('v2 host version floor', () => {

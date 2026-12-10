@@ -333,9 +333,15 @@ export interface V2Context {
       cb: (event: V2SessionContextEvent) => Promise<void>,
     ): Promise<V2Registration>;
     /** v2 session.get — SessionInfo by id (runtime-probed). */
-    get?(input: { sessionID: string }): Promise<unknown>;
+    get?(
+      input: { sessionID: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<unknown>;
     /** Wait for the session agent loop to become idle (runtime-probed). */
-    wait?(input: { sessionID: string }): Promise<void>;
+    wait?(
+      input: { sessionID: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<void>;
     /** v2 session.remove — DELETE /api/session/:id (runtime-probed). */
     remove?(input: { sessionID: string }): Promise<unknown>;
     /** v2.1 session.list — cursor-paginated listing (runtime-probed).
@@ -366,9 +372,10 @@ export interface V2Context {
       model: { id: string; providerID: string; variant?: string };
     }): Promise<unknown>;
     /** v2 session.context — active context, truncated by completed compaction. */
-    context?(input: {
-      sessionID: string;
-    }): Promise<Array<Record<string, unknown>>>;
+    context?(
+      input: { sessionID: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<Array<Record<string, unknown>>>;
     /** v2 session.messages — paginated projected messages (runtime-probed).
      * `order: 'desc'` + `limit` yields the LAST N items newest-first;
      * callers reverse for the v1 ascending shape. */

@@ -143,7 +143,9 @@ V2_LIFECYCLE_HOST="$(command -v opencode)" bun run verify:host-smoke
 
 CI uses the Bun version pinned in `packageManager`, `bun ci`, JUnit/LCOV reports,
 a non-blocking latest-Bun canary, package smoke for package-affecting PRs, and
-scheduled compatibility checks against OpenCode 2.4.3.
+scheduled compatibility checks against OpenCode 2.4.3. To verify another host,
+set both `V2_LIFECYCLE_HOST` and `V2_LIFECYCLE_HOST_VERSION` (for example,
+`V2_LIFECYCLE_HOST_VERSION=2.5.0`). The version assertion remains exact.
 
 Inspect `git status --short`, `git diff`, and `git log --oneline -10`. Stage only
 intended files. Commit/push release preparation before versioning.

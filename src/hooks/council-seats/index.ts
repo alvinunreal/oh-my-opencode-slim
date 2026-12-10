@@ -1,82 +1,96 @@
 import type { PluginInput } from '@opencode-ai/plugin';
 import { isRecord } from '../../utils/guards';
 import { log } from '../../utils/logger';
-import {
-  readNativeSeats,
-  type SeatEvidence,
-  type SeatReadOptions,
-} from './native';
+import { joinNativeSeats, type SeatReadOptions } from './native';
 
-const SEATS_LINE_PATTERN = /^Seats:\s*(.+)$/;
+const SEATS_LINE_PATTERN = /^Seats:[\t ]*(.*)$/;
 
-interface CouncilSeatHook {
-  'tool.execute.before': (
-    input: { tool: string; sessionID?: string; callID?: string },
-    output: { args?: unknown },
-  ) => Promise<void>;
+/** The verified seat set cannot supply synthesis evidence for this call. */
+class CouncilSeatsUnavailableError extends Error {}
+
+/** A delegated Council call must carry the refs its results belong to. */
+export class CouncilSeatsRequiredError extends Error {}
+
+/** One host call's mutable input and cancellation context. */
+interface CouncilSeatPreparationContext {
+  readonly sessionID: string;
+  readonly signal: AbortSignal;
 }
 
-/** Assemble only the council calls already normalized by the V2 bridge. */
+type CouncilSeatPreparation = (
+  input: unknown,
+  context: CouncilSeatPreparationContext,
+) => Promise<unknown>;
+
+export interface CouncilSeatHookOptions extends SeatReadOptions {
+  isCouncilAgent?: (name: string) => boolean;
+}
+
+/**
+ * Prepare a delegated Council call: join every referenced seat through the
+ * native execution wait, then replace the `Seats:` line with verified final
+ * evidence. Any pending or unknown seat rejects the call before synthesis;
+ * the native executor still owns permissions, child creation, and delivery.
+ */
 export function createCouncilSeatHook(
   input: PluginInput,
-  options?: SeatReadOptions & { isCouncilAgent?: (name: string) => boolean },
-): CouncilSeatHook {
-  return {
-    'tool.execute.before': async (call, output) => {
-      if (typeof call?.tool !== 'string' || call.tool.toLowerCase() !== 'task')
-        return;
-      const sessionID = call.sessionID;
-      if (typeof sessionID !== 'string' || sessionID.trim() === '') return;
-      const args = output?.args;
-      if (!isRecord(args) || Array.isArray(args)) return;
-      const agent = args.subagent_type;
-      if (
-        typeof agent !== 'string' ||
-        !(options?.isCouncilAgent?.(agent.trim()) ?? agent.trim() === 'council')
-      )
-        return;
-      if (typeof args.prompt !== 'string') return;
+  options: CouncilSeatHookOptions = {},
+) {
+  const isCouncilAgent = (name: string) =>
+    options.isCouncilAgent?.(name.trim()) ?? name.trim() === 'council';
+  const prepare: CouncilSeatPreparation = async (raw, context) => {
+    if (!isRecord(raw)) return raw;
+    const agent = raw.agent;
+    if (typeof agent !== 'string' || !isCouncilAgent(agent)) return raw;
+    if (typeof raw.prompt !== 'string') return raw;
 
-      // The last matching line wins over a roster quoted in the question.
-      const lines = args.prompt.split('\n');
-      for (let index = lines.length - 1; index >= 0; index--) {
-        const match = SEATS_LINE_PATTERN.exec(lines[index]);
-        if (!match) continue;
-        const refs = match[1]
-          .split(',')
-          .map((ref) => ref.trim())
-          .filter((ref) => ref !== '');
-        let results: SeatEvidence[] = [];
-        if (refs.length > 0) {
-          try {
-            results = await readNativeSeats(input, sessionID, refs, options);
-          } catch (error) {
-            log('[council-seats] seat resolver failed; using placeholders', {
-              parentSessionID: sessionID,
-              seats: refs.length,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            results = refs.map(() => ({ reason: 'resolver error' }));
-          }
-        }
-        const sections = results.map((result, seatIndex) => {
-          const label = result.label ?? refs[seatIndex];
-          const body =
-            'text' in result ? result.text : `[no response — ${result.reason}]`;
-          return `## Seat: ${label}\n${body}`;
-        });
-        lines.splice(index, 1);
-        const kept = lines.join('\n').replace(/\n+$/, '');
-        const assembled = `${kept}\n\n${refs.length ? sections.join('\n\n') : '[no seat references were provided]'}`;
-        if (assembled === args.prompt) return;
-        args.prompt = assembled;
-        log('[council-seats] seat assembly applied', {
-          parentSessionID: sessionID,
-          seats: refs.length,
-          promptLength: assembled.length,
-        });
-        return;
+    // The last matching line wins over a roster quoted in the question.
+    const lines = raw.prompt.split('\n');
+    for (let index = lines.length - 1; index >= 0; index--) {
+      const match = SEATS_LINE_PATTERN.exec(lines[index]);
+      if (!match) continue;
+      const refs = match[1]
+        .split(',')
+        .map((ref) => ref.trim())
+        .filter((ref) => ref !== '');
+      if (refs.length === 0) {
+        throw new CouncilSeatsRequiredError(
+          'Council synthesis requires at least one seat reference',
+        );
       }
-    },
+
+      const results = await joinNativeSeats(
+        input,
+        context.sessionID,
+        refs,
+        context.signal,
+        options,
+      );
+      if (!results.some((result) => 'text' in result)) {
+        throw new CouncilSeatsUnavailableError(
+          'No Council seat produced a usable final reply',
+        );
+      }
+      const sections = results.map((result) => {
+        const label = result.label;
+        const body =
+          'text' in result ? result.text : `[no response — ${result.reason}]`;
+        return `## Seat: ${label}\n${body}`;
+      });
+      lines.splice(index, 1);
+      const kept = lines.join('\n').replace(/\n+$/, '');
+      const prompt = `${kept}\n\n${sections.join('\n\n')}`;
+      context.signal.throwIfAborted();
+      log('[council-seats] seat assembly applied', {
+        parentSessionID: context.sessionID,
+        seats: refs.length,
+        promptLength: prompt.length,
+      });
+      return { ...raw, prompt };
+    }
+    throw new CouncilSeatsRequiredError(
+      'Council synthesis requires a final Seats: line',
+    );
   };
+  return { isCouncilAgent, prepare };
 }

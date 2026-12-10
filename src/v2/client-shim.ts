@@ -51,6 +51,8 @@ export interface ExperimentalV2 {
   };
   /** Raw `ctx.session` reference for task_report; both get+synthetic required. */
   readonly session?: Pick<V2Context['session'], 'get' | 'synthetic'>;
+  /** Native single-session idle wait for Council's seat join. */
+  readonly wait?: V2Context['session']['wait'];
 }
 
 /** Directory from the host-reported location; cwd on hosts without
@@ -405,8 +407,13 @@ export function buildPluginInput(
       // signal, so a degraded stub here would fake verification ability.
       ...(s.get
         ? {
-            get: async (args: Record<string, unknown>) => ({
-              data: await s.get?.({ sessionID: sessionIDOf(args) }),
+            get: async (
+              args: Record<string, unknown> & { signal?: AbortSignal },
+            ) => ({
+              data: await s.get?.(
+                { sessionID: sessionIDOf(args) },
+                args.signal ? { signal: args.signal } : undefined,
+              ),
             }),
           }
         : {}),
@@ -423,7 +430,9 @@ export function buildPluginInput(
       // unavailable transcript is not mistaken for an empty one.
       ...(s.context
         ? {
-            messages: async (args: Record<string, unknown>) => {
+            messages: async (
+              args: Record<string, unknown> & { signal?: AbortSignal },
+            ) => {
               const context = s.context;
               if (!context) {
                 throw new Error('[v2] session.context is unavailable');
@@ -464,9 +473,10 @@ export function buildPluginInput(
                 if ('next' in page) preserved.next = page.next;
                 return preserved;
               }
-              const raw = await context({
-                sessionID: sessionIDOf(args),
-              });
+              const raw = await context(
+                { sessionID: sessionIDOf(args) },
+                args.signal ? { signal: args.signal } : undefined,
+              );
               if (!Array.isArray(raw) || !raw.every(isRecord)) {
                 throw new Error('[v2] session.context did not return an array');
               }
@@ -799,10 +809,11 @@ export function buildPluginInput(
     worktree: directory,
     experimental_workspace: { register() {} },
     $: typeof Bun !== 'undefined' ? Bun.$ : undefined,
-    ...(extras?.modelDomain || switchModel || nativeReportSession
+    ...(extras?.modelDomain || switchModel || nativeReportSession || s.wait
       ? {
           experimental_v2: {
             ...(extras?.modelDomain ? { modelDomain: extras.modelDomain } : {}),
+            ...(s.wait ? { wait: s.wait.bind(s) } : {}),
             ...(switchModel
               ? {
                   switchModel: (sessionID: string, model: V2GenerateModelRef) =>
