@@ -16,7 +16,7 @@ The companion system consists of two main components following a **Producer-Cons
   - Uses a stable per-project manager identity within each OpenCode process so multiple project scopes coexist instead of overwriting one `proc_<pid>` row
   - Reads one machine-wide attachment record per companion-enabled TUI process; stale records use PID plus start-time identity on Linux and PID-only liveness elsewhere
   - A Desktop-service host (`app.name === 'desktop'`, `opencode-cli serve --service` under the Electron app) runs no TUI process, so each project manager writes its own per-directory record (`<pid>-<sha256(cwd)[:12]>.json`) instead; the record shape, liveness rules and disposal semantics match the TUI record (#1993)
-  - Keeps each project row only while that project's TUI has a live attachment
+  - Keeps each project row only while that project has a live TUI or Desktop-service attachment
   - Prunes rows whose owning OpenCode process is dead on state writes
   - Drops its project row after eight consecutive unattached poll ticks
   - Reconciles the singleton binary on the preset poll tick; one spawn attempt is made per attachment-PID set and retried only after all attachments detach or a new TUI PID appears
