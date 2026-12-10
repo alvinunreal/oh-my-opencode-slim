@@ -1895,6 +1895,107 @@ describe('v2 tui preset plugin', () => {
       }
     }, 20_000);
 
+    test('sidebar titleStyle and boldAgentNames follow project switches', async () => {
+      writeUserConfig({
+        ...makeConfig(),
+        autoUpdate: false,
+        multiplexer: { type: 'none' },
+      });
+      fs.mkdirSync(path.join(projectDir, '.opencode'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          sidebar: { titleStyle: 'plain', boldAgentNames: true },
+        }),
+      );
+      const otherProject = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'omos-tui2-style-proj2-'),
+      );
+      fs.mkdirSync(path.join(otherProject, '.opencode'), { recursive: true });
+      fs.writeFileSync(
+        path.join(otherProject, '.opencode', 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          sidebar: { titleStyle: 'badge', boldAgentNames: false },
+        }),
+      );
+      process.env.XDG_DATA_HOME = path.join(configHome, 'switch-style-data');
+      process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '10';
+      for (const dir of [projectDir, otherProject]) {
+        recordTuiAgentModels(
+          {
+            agentModels: { explorer: 'anthropic/claude-haiku' },
+            agentColors: { explorer: '#cc3388' },
+          },
+          dir,
+        );
+      }
+      const [directory, setDirectory] = createSignal(projectDir);
+      const stub = makeSetupCtx();
+      Object.defineProperty(stub.ctx, 'location', {
+        get: () => ({ directory: directory() }),
+      });
+      const badgeBg = RGBA.fromInts(70, 90, 210).toInts();
+      let cleanup: (() => void) | undefined;
+      let screen: Awaited<ReturnType<typeof testRender>> | undefined;
+      try {
+        cleanup = (await tui2Plugin.setup(
+          stub.ctx as unknown as V2TuiPluginContext,
+        )) as (() => void) | undefined;
+        const sidebar = stub.slotClaims.find(
+          (slot) => slot.append === 'sidebar.content',
+        );
+        if (!sidebar?.render) throw new Error('Sidebar slot missing');
+        screen = await testRender(() => sidebar.render?.() as never, {
+          width: 80,
+          height: 24,
+        });
+        await screen.renderOnce();
+        const readStyles = () => {
+          const spans =
+            screen?.captureSpans().lines.flatMap((line) => line.spans) ?? [];
+          const title = spans.find((span) => span.text.includes('OMO-Slim'));
+          const agent = spans.find((span) => span.text.includes('explorer'));
+          return {
+            titleBg: title?.bg.toInts(),
+            titleBold: ((title?.attributes ?? 0) & TextAttributes.BOLD) !== 0,
+            agentBold: ((agent?.attributes ?? 0) & TextAttributes.BOLD) !== 0,
+          };
+        };
+
+        // First project: plain bold title and bold agent names.
+        const initial = readStyles();
+        expect(initial.titleBold).toBe(true);
+        expect(initial.titleBg).not.toEqual(badgeBg);
+        expect(initial.agentBold).toBe(true);
+
+        // Switch to second project: badge title and non-bold agent names.
+        setDirectory(otherProject);
+        await waitFor(() => {
+          const s = readStyles();
+          return !s.titleBold && !s.agentBold;
+        }, 2_000);
+        const switched = readStyles();
+        expect(switched.titleBold).toBe(false);
+        expect(switched.titleBg).toEqual(badgeBg);
+        expect(switched.agentBold).toBe(false);
+
+        // Switch back to first project: plain bold title and bold agent names return.
+        setDirectory(projectDir);
+        await waitFor(() => {
+          const s = readStyles();
+          return s.titleBold && s.agentBold;
+        }, 2_000);
+        const switchedBack = readStyles();
+        expect(switchedBack.titleBold).toBe(true);
+        expect(switchedBack.titleBg).not.toEqual(badgeBg);
+        expect(switchedBack.agentBold).toBe(true);
+      } finally {
+        cleanup?.();
+        screen?.renderer.destroy();
+        fs.rmSync(otherProject, { recursive: true, force: true });
+      }
+    }, 20_000);
+
     test('disabling preset while idle repaints the row and stops binding reads', async () => {
       writeUserConfig({
         ...makeConfig(),

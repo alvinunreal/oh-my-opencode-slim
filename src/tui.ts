@@ -2571,6 +2571,8 @@ function createSidebarRuntime(
       showHiddenAgents,
       agentNameColor,
       modelColor,
+      titleStyle,
+      boldAgentNames,
       multiplexerType,
       presetName,
     } = configStateOfGates(gatesRead.gates));
