@@ -824,6 +824,8 @@ describe('PluginConfigSchema sidebar', () => {
       { agentNameColor: '#f5a742', modelColor: 'muted' },
       { enabled: false, agentNameColor: 'text', modelColor: 'agent' },
       { agentNameColor: 'primary', modelColor: 'info' },
+      { titleStyle: 'badge', boldAgentNames: false },
+      { titleStyle: 'plain', boldAgentNames: true },
     ];
     for (const sidebar of cases) {
       const parsed = PluginConfigSchema.safeParse({ sidebar });
@@ -834,6 +836,8 @@ describe('PluginConfigSchema sidebar', () => {
     for (const bad of [
       { agentNameColor: '#fff' },
       { modelColor: 'magenta' },
+      { titleStyle: 'minimal' },
+      { boldAgentNames: 'yes' },
       { unknownKey: true },
     ]) {
       expect(PluginConfigSchema.safeParse({ sidebar: bad }).success).toBe(

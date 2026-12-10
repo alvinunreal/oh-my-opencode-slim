@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { RGBA } from '@opentui/core';
+import { RGBA, TextAttributes } from '@opentui/core';
 import { createElement, insert, setProp, testRender } from '@opentui/solid';
 import { createSignal } from 'solid-js';
 import sidebarFrameGolden from './sidebar-frame-golden.json';
@@ -4606,6 +4606,89 @@ describe('sidebar model display names', () => {
         name: hex('#cc3388'),
         model: hex('#ffffff'),
       });
+    },
+  );
+
+  test.each([true, false])(
+    'renderSidebar supports plain titleStyle and boldAgentNames with compactSidebar=%s',
+    async (compactSidebar) => {
+      const snapshot = createSnapshot({
+        agentModels: { explorer: 'anthropic/claude-haiku' },
+        agentColors: { explorer: '#cc3388' },
+      });
+      const hex = (v: string) => RGBA.fromHex(v).toInts();
+      const renderStyle = async (
+        style?: Parameters<typeof renderSidebar>[13],
+      ) => {
+        const setup = await testRender(
+          () =>
+            renderSidebar(
+              snapshot,
+              'test',
+              rowTheme,
+              false,
+              compactSidebar,
+              () => 0,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              false,
+              undefined,
+              style,
+            ) as never,
+          { width: 60, height: 24 },
+        );
+        try {
+          await setup.renderOnce();
+          const spans = setup
+            .captureSpans()
+            .lines.flatMap((line) => line.spans);
+          const find = (needle: string) =>
+            spans.find((span) => span.text.includes(needle));
+          const title = find('OMO-Slim');
+          const agent = find('explorer');
+          const model = find('claude-haiku');
+          const headerLine =
+            setup
+              .captureCharFrame()
+              .split('\n')
+              .find((line) => line.includes('OMO-Slim')) ?? '';
+          return {
+            titleFg: title?.fg.toInts(),
+            titleBg: title?.bg.toInts(),
+            titleBold: ((title?.attributes ?? 0) & TextAttributes.BOLD) !== 0,
+            agentFg: agent?.fg.toInts(),
+            agentBold: ((agent?.attributes ?? 0) & TextAttributes.BOLD) !== 0,
+            modelBold: ((model?.attributes ?? 0) & TextAttributes.BOLD) !== 0,
+            headerLine,
+          };
+        } finally {
+          setup.renderer.destroy();
+        }
+      };
+
+      const accentBg = hex(rowTheme.accent as string);
+      const stock = await renderStyle();
+      expect(stock.titleBg).toEqual(accentBg);
+      expect(stock.titleBold).toBe(false);
+      expect(stock.agentFg).toEqual(hex('#cc3388'));
+      expect(stock.agentBold).toBe(false);
+      expect(stock.modelBold).toBe(false);
+
+      const plainBold = await renderStyle({
+        titleStyle: 'plain',
+        boldAgentNames: true,
+      });
+      expect(plainBold.titleFg).toEqual(hex('#ffffff'));
+      expect(plainBold.titleBg).not.toEqual(accentBg);
+      expect(plainBold.titleBold).toBe(true);
+      expect(plainBold.agentFg).toEqual(hex('#cc3388'));
+      expect(plainBold.agentBold).toBe(true);
+      expect(plainBold.modelBold).toBe(false);
+      // Preserves title right padding and version alignment.
+      expect(plainBold.headerLine).toBe(stock.headerLine);
     },
   );
 

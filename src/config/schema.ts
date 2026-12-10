@@ -67,6 +67,12 @@ const SidebarColorSchema = z.union([
 
 export type SidebarColor = z.infer<typeof SidebarColorSchema>;
 
+const SIDEBAR_TITLE_STYLES = ['badge', 'plain'] as const;
+
+const SidebarTitleStyleSchema = z.enum(SIDEBAR_TITLE_STYLES);
+
+export type SidebarTitleStyle = z.infer<typeof SidebarTitleStyleSchema>;
+
 const SidebarConfigSchema = z
   .object({
     enabled: z
@@ -81,6 +87,15 @@ const SidebarConfigSchema = z
     modelColor: SidebarColorSchema.optional().describe(
       'Override color for model labels in the OMOS TUI sidebar (both compact rows and expanded model detail rows) independently of agent names. Accepts #RRGGBB, "agent" (follow each agent\'s resolved color), "text", "muted", or a theme token (primary, secondary, accent, success, warning, error, info). Unset keeps each agent\'s resolved color.',
     ),
+    titleStyle: SidebarTitleStyleSchema.optional().describe(
+      'Presentation of the "OMO-Slim" header title in the OMOS TUI sidebar. "badge" (default) renders the title inside an accent-colored badge with contrasting text; "plain" renders it in bold using the normal theme text color without a background.',
+    ),
+    boldAgentNames: z
+      .boolean()
+      .optional()
+      .describe(
+        'Render agent-name labels in bold in the OMOS TUI sidebar while preserving their resolved role or agentNameColor foreground color. Defaults to false.',
+      ),
   })
   .strict();
 
@@ -911,7 +926,7 @@ const RawPluginConfigSchema = z
       .union([z.boolean(), SidebarConfigSchema])
       .optional()
       .describe(
-        'Master switch or styling options for the OMOS TUI sidebar surface (the agent list it renders and its state file). Pass false (or { enabled: false }) to never register or render the sidebar and write no sidebar state; the other OMOS TUI surfaces (/preset, /killall, /subagent, update notice) are unaffected, and the native host sidebar is untouched. Pass an object with agentNameColor and/or modelColor to style sidebar agent names and model labels independently. Defaults to true.',
+        'Master switch or styling options for the OMOS TUI sidebar surface (the agent list it renders and its state file). Pass false (or { enabled: false }) to never register or render the sidebar and write no sidebar state; the other OMOS TUI surfaces (/preset, /killall, /subagent, update notice) are unaffected, and the native host sidebar is untouched. Pass an object with agentNameColor, modelColor, titleStyle, and/or boldAgentNames to customize sidebar colors and text emphasis. Defaults to true.',
       ),
     liveConfigRefresh: z
       .boolean()

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { RGBA } from '@opentui/core';
+import { RGBA, TextAttributes } from '@opentui/core';
 import { testRender } from '@opentui/solid';
 import { createSignal } from 'solid-js';
 import type { PluginConfig } from '../config';
@@ -2350,6 +2350,38 @@ describe('v2 tui preset plugin', () => {
           expect(style('gpt-5-mini')).toEqual(first.toInts());
           expect(style('explorer')).toEqual(hex('#cc3388'));
           expect(style('claude-haiku')).toEqual(hex('#cc3388'));
+
+          // titleStyle: 'plain' and boldAgentNames: true update live on v2:
+          const spanOf = (needle: string) =>
+            screen
+              ?.captureSpans()
+              .lines.flatMap((line) => line.spans)
+              .find((span) => span.text.includes(needle));
+          const isBold = (needle: string) =>
+            ((spanOf(needle)?.attributes ?? 0) & TextAttributes.BOLD) !== 0;
+
+          expect(isBold('OMO-Slim')).toBe(false);
+          expect(isBold('Oracle')).toBe(false);
+          writeUserConfig({
+            ...makeConfig(),
+            compactSidebar,
+            sidebar: { titleStyle: 'plain', boldAgentNames: true },
+          });
+          expect(await notifyConfigChanged(projectDir, 'test')).toEqual({
+            ok: true,
+          });
+          await waitFor(async () => {
+            await screen?.renderOnce();
+            return isBold('OMO-Slim') && isBold('Oracle');
+          });
+          expect(spanOf('OMO-Slim')?.fg.toInts()).toEqual(hex('#f0f0f0'));
+          expect(spanOf('OMO-Slim')?.bg.b).not.toBeCloseTo(210 / 255);
+          expect(isBold('OMO-Slim')).toBe(true);
+          expect(isBold('Oracle')).toBe(true);
+          expect(isBold('explorer')).toBe(true);
+          expect(spanOf('explorer')?.fg.toInts()).toEqual(hex('#cc3388'));
+          expect(isBold('gpt-5-mini')).toBe(false);
+          expect(isBold('claude-haiku')).toBe(false);
         } finally {
           cleanup?.();
           screen?.renderer.destroy();

@@ -251,18 +251,27 @@ describe('TUI feature gates', () => {
     expect(readTuiGates(env.projectDir).gates.showHiddenAgents).toBe(false);
   });
 
-  test('sidebar object config exposes agentNameColor, modelColor, and enabled gate', () => {
+  test('sidebar object config exposes agentNameColor, modelColor, titleStyle, boldAgentNames, and enabled gate', () => {
     writeUserConfig({});
     expect(readTuiGates(env.projectDir).gates.agentNameColor).toBeUndefined();
     expect(readTuiGates(env.projectDir).gates.modelColor).toBeUndefined();
+    expect(readTuiGates(env.projectDir).gates.titleStyle).toBeUndefined();
+    expect(readTuiGates(env.projectDir).gates.boldAgentNames).toBeUndefined();
 
     writeUserConfig({
-      sidebar: { agentNameColor: '#f5a742', modelColor: 'muted' },
+      sidebar: {
+        agentNameColor: '#f5a742',
+        modelColor: 'muted',
+        titleStyle: 'plain',
+        boldAgentNames: true,
+      },
     });
     const styled = readTuiGates(env.projectDir).gates;
     expect(styled.sidebarEnabled).toBe(true);
     expect(styled.agentNameColor).toBe('#f5a742');
     expect(styled.modelColor).toBe('muted');
+    expect(styled.titleStyle).toBe('plain');
+    expect(styled.boldAgentNames).toBe(true);
 
     writeUserConfig({
       sidebar: { enabled: false, agentNameColor: '#f5a742' },

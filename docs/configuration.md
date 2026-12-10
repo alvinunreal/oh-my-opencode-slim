@@ -121,7 +121,7 @@ active, or as an explicit veto against a nearer layer enabling that feature.
 | `replaceBuiltinSubagents` | `true` | Hide undeclared native `general`/`explore`; `false` keeps their host configuration |
 | `freshForIndependentWork` | `false` | Native v2 `subagent` guidance: omit `sessionID` for a new deliverable, investigation, or verification scope; keep it for same-deliverable follow-ups and explicit resumes |
 | `tui` | `true` | Enable all Slim TUI surfaces and server-side sidebar recording |
-| `sidebar` | `true` | Sidebar switch (`boolean`) or object `{ enabled?, agentNameColor?, modelColor? }` for independent sidebar-local colors; other TUI features remain enabled when off |
+| `sidebar` | `true` | Sidebar switch (`boolean`) or object `{ enabled?, agentNameColor?, modelColor?, titleStyle?, boldAgentNames? }` for sidebar-local colors and emphasis; other TUI features remain enabled when off |
 | `compactSidebar` | `true` | Compact rather than expanded sidebar layout |
 | `sidebarShowHiddenAgents` | `false` | Show Council internals as sidebar rows; registration and native agent visibility are unchanged |
 | `liveConfigRefresh` | `true` | Watch configuration candidates for inference-profile refresh; no watcher is created without a consumer |
@@ -297,14 +297,20 @@ color tokens such as `info` or `primary`. The v2 plugin API does not expose the
 legacy design setting (`experimental.new-designs: false`), so automatic shades
 may differ from native colors in that mode.
 
-To style sidebar agent names and model labels independently without changing
-OpenCode's prompt status line, set `sidebar` to an object with
-`agentNameColor` and/or `modelColor` (e.g.
-`{ "agentNameColor": "#f5a742", "modelColor": "muted" }`). Each field accepts
-`#RRGGBB`, `"agent"` (default: follow each agent's resolved color), `"text"`,
-`"muted"`, or a theme token (`primary`, `secondary`, `accent`, `success`,
-`warning`, `error`, `info`). Omitting a field keeps the agent's color for that
-surface.
+To style sidebar agent names, model labels, and header emphasis independently
+without changing OpenCode's prompt status line, set `sidebar` to an object:
+
+- `agentNameColor` / `modelColor`: e.g.
+  `{ "agentNameColor": "#f5a742", "modelColor": "muted" }`. Each field accepts
+  `#RRGGBB`, `"agent"` (default: follow each agent's resolved color), `"text"`,
+  `"muted"`, or a theme token (`primary`, `secondary`, `accent`, `success`,
+  `warning`, `error`, `info`). Omitting a field keeps the agent's color for that
+  surface.
+- `titleStyle`: `"badge"` (default, accent background with contrasting text) or
+  `"plain"` (bold `OMO-Slim` title in the theme's normal text color with no
+  background).
+- `boldAgentNames`: `true` to render sidebar agent names in bold while keeping
+  their resolved color; defaults to `false`.
 
 ## Prompt Overriding
 

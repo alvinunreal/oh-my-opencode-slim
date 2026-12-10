@@ -1,5 +1,10 @@
 import { fileURLToPath } from 'node:url';
-import { type ColorInput, parseColor, RGBA } from '@opentui/core';
+import {
+  type ColorInput,
+  parseColor,
+  RGBA,
+  TextAttributes,
+} from '@opentui/core';
 import type { JSX } from '@opentui/solid';
 import { createElement, insert, setProp } from '@opentui/solid';
 import { createSignal } from 'solid-js';
@@ -9,7 +14,11 @@ import {
   PLUGIN_ID,
   SUBAGENT_NAMES,
 } from './config/constants';
-import type { MultiplexerType, SidebarColor } from './config/schema';
+import type {
+  MultiplexerType,
+  SidebarColor,
+  SidebarTitleStyle,
+} from './config/schema';
 import { isCommandEnabled } from './hooks/command-hook-utils';
 import {
   createOnceGate,
@@ -1158,9 +1167,11 @@ function agentColor(color: string | undefined, theme: AgentRowTheme): unknown {
   );
 }
 
-interface SidebarColorOverrides {
+interface SidebarStyleOverrides {
   agentNameColor?: SidebarColor;
   modelColor?: SidebarColor;
+  titleStyle?: SidebarTitleStyle;
+  boldAgentNames?: boolean;
 }
 
 /**
@@ -1372,6 +1383,7 @@ interface AgentRowOptions {
   label: string;
   color: unknown;
   modelColor: unknown;
+  boldLabel?: boolean;
   model: string;
   modelName?: string;
   variant?: string;
@@ -1390,6 +1402,7 @@ interface AgentRowOptions {
 function agentHeaderCells({
   label,
   color,
+  boldLabel,
   active,
   now,
   theme,
@@ -1403,6 +1416,7 @@ function agentHeaderCells({
     text(
       {
         fg: color,
+        ...(boldLabel ? { attributes: TextAttributes.BOLD } : {}),
         wrapMode: 'none',
         truncate: true,
         flexShrink: 1,
@@ -1803,7 +1817,7 @@ export function renderSidebar(
   /** `sidebarShowHiddenAgents`: include internal Council agents as rows. */
   showHiddenAgents = false,
   registry?: RemoteAgentRegistry,
-  sidebarColors?: SidebarColorOverrides,
+  sidebarStyle?: SidebarStyleOverrides,
 ): JSX.Element {
   // Session observations and saved teams are candidates, not authority for
   // roster membership. Reconcile only after both have projected their rows.
@@ -1849,6 +1863,7 @@ export function renderSidebar(
       : getSidebarReusableTargets(snapshot, visibleRootID);
   const expandedAgents = interaction?.expandedAgents() ?? new Set<string>();
   const sidebarOpen = interaction?.isOpen() ?? true;
+  const plainTitle = sidebarStyle?.titleStyle === 'plain';
   const header = box(
     {
       width: '100%',
@@ -1859,18 +1874,25 @@ export function renderSidebar(
     [
       box({ flexDirection: 'row', alignItems: 'center' }, [
         text({ fg: theme.text, width: 2 }, [sidebarOpen ? '▼ ' : '▶ ']),
-        box({ paddingRight: 1, backgroundColor: theme.accent }, [
-          text(
-            {
-              fg: getContrastForeground(
-                theme.accent,
-                theme.text,
-                theme.background,
-              ),
-            },
-            ['OMO-Slim'],
-          ),
-        ]),
+        box(
+          plainTitle
+            ? { paddingRight: 1 }
+            : { paddingRight: 1, backgroundColor: theme.accent },
+          [
+            text(
+              plainTitle
+                ? { fg: theme.text, attributes: TextAttributes.BOLD }
+                : {
+                    fg: getContrastForeground(
+                      theme.accent,
+                      theme.text,
+                      theme.background,
+                    ),
+                  },
+              ['OMO-Slim'],
+            ),
+          ],
+        ),
       ]),
       text({ fg: theme.textMuted }, [`v${version}`]),
     ],
@@ -1959,15 +1981,16 @@ export function renderSidebar(
             const rowOptions: AgentRowOptions = {
               label: displayName || agentName,
               color: resolveSidebarSurfaceColor(
-                sidebarColors?.agentNameColor,
+                sidebarStyle?.agentNameColor,
                 resolvedAgentColor,
                 theme,
               ),
               modelColor: resolveSidebarSurfaceColor(
-                sidebarColors?.modelColor,
+                sidebarStyle?.modelColor,
                 resolvedAgentColor,
                 theme,
               ),
+              ...(sidebarStyle?.boldAgentNames ? { boldLabel: true } : {}),
               model,
               modelName: modelNames?.get(model),
               variant,
@@ -2437,6 +2460,8 @@ function createSidebarRuntime(
     showHiddenAgents,
     agentNameColor,
     modelColor,
+    titleStyle,
+    boldAgentNames,
     multiplexerType,
     presetName,
   } = configStateOfGates(gatesRead.gates);
@@ -2471,6 +2496,8 @@ function createSidebarRuntime(
         showHiddenAgents,
         ...(agentNameColor !== undefined ? { agentNameColor } : {}),
         ...(modelColor !== undefined ? { modelColor } : {}),
+        ...(titleStyle !== undefined ? { titleStyle } : {}),
+        ...(boldAgentNames !== undefined ? { boldAgentNames } : {}),
         multiplexerType,
         presetName,
       },
@@ -2487,6 +2514,8 @@ function createSidebarRuntime(
       next.showHiddenAgents !== showHiddenAgents ||
       next.agentNameColor !== agentNameColor ||
       next.modelColor !== modelColor ||
+      next.titleStyle !== titleStyle ||
+      next.boldAgentNames !== boldAgentNames ||
       next.multiplexerType !== multiplexerType ||
       next.presetName !== presetName ||
       nextPresetEnabled !== presetEnabled;
@@ -2496,6 +2525,8 @@ function createSidebarRuntime(
       showHiddenAgents = next.showHiddenAgents;
       agentNameColor = next.agentNameColor;
       modelColor = next.modelColor;
+      titleStyle = next.titleStyle;
+      boldAgentNames = next.boldAgentNames;
       multiplexerType = next.multiplexerType;
       presetName = next.presetName;
       presetEnabled = nextPresetEnabled;
@@ -2819,8 +2850,11 @@ function createSidebarRuntime(
             registry?.directory === adapter.getDirectory()
               ? registry.registry
               : undefined,
-            agentNameColor !== undefined || modelColor !== undefined
-              ? { agentNameColor, modelColor }
+            agentNameColor !== undefined ||
+              modelColor !== undefined ||
+              titleStyle !== undefined ||
+              boldAgentNames !== undefined
+              ? { agentNameColor, modelColor, titleStyle, boldAgentNames }
               : undefined,
           );
         }),
