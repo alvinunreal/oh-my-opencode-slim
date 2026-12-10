@@ -31,6 +31,7 @@ import {
   parsePidFile,
 } from '../utils/pid-file-lock';
 import {
+  attachDesktopServiceProcess,
   isDirectoryAttached,
   liveTuiAttachments,
   type TuiAttachment,
@@ -737,6 +738,13 @@ export class CompanionManager {
    * in so the first refresh does not duplicate that initialization load.
    */
   private pendingInitialSnapshot?: PluginConfigSnapshot;
+  /**
+   * Disposer for the desktop-service attachment record this manager wrote
+   * in onLoad (`hostAppName === 'desktop'` only); null otherwise. Released
+   * in onExit/disposeForReplacement so a stale record never outlives its
+   * server process.
+   */
+  private desktopServiceDetach: (() => void) | null = null;
 
   constructor(
     sessionId: string,
@@ -744,6 +752,7 @@ export class CompanionManager {
     config?: CompanionConfig,
     private readonly hostFlavor?: string,
     initialSnapshot?: PluginConfigSnapshot,
+    private readonly hostAppName?: string,
   ) {
     this.id = sessionId;
     this.cwd = cwd;
@@ -1080,9 +1089,33 @@ export class CompanionManager {
     // the native (session_id, attention_seq) key cannot be reused.
     this.restoreAttentionState();
     this.registerActiveManager();
+    this.attachDesktopService();
     this.refreshPresetState();
     this.startPresetPoller();
     this.flush();
+  }
+
+  /**
+   * Desktop-only hosts (`opencode-cli serve --service` under the Electron
+   * app) run no TUI process, so no `tui-attach/<pid>.json` record ever
+   * appears and the Companion never spawns (#1993). When the host reports
+   * `app.name === 'desktop'`, this manager writes its own per-directory
+   * attachment record so the existing spawn/publish gates see a live
+   * attachment. Every other host keeps today's behavior: an exact match
+   * fails closed for CI, `opencode run`, plain `serve` and the terminal TUI
+   * (whose host reports `app.name === 'opencode'`).
+   */
+  private attachDesktopService(): void {
+    if (this.hostAppName !== 'desktop') return;
+    if (this.desktopServiceDetach !== null) return;
+    this.desktopServiceDetach = attachDesktopServiceProcess(this.cwd);
+  }
+
+  private releaseDesktopServiceAttachment(): void {
+    if (this.desktopServiceDetach === null) return;
+    const detach = this.desktopServiceDetach;
+    this.desktopServiceDetach = null;
+    detach();
   }
 
   /**
@@ -1105,6 +1138,7 @@ export class CompanionManager {
 
   private disposeForReplacement(): void {
     this.retired = true;
+    this.releaseDesktopServiceAttachment();
     if (this.presetPoller) {
       clearInterval(this.presetPoller);
       this.presetPoller = null;
@@ -1272,6 +1306,7 @@ export class CompanionManager {
   onExit(): boolean {
     if (this.retired) return true;
     this.retired = true;
+    this.releaseDesktopServiceAttachment();
     if (this.presetPoller) {
       clearInterval(this.presetPoller);
       this.presetPoller = null;

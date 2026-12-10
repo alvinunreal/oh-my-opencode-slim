@@ -894,12 +894,18 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       const { CompanionManager, companionSessionIdForDirectory } = await import(
         './companion/manager'
       );
+      // Host app identity threaded from the v2 setup (`ctx.app.name`);
+      // undefined on hosts that do not report one (v1 entry, reduced hosts).
+      const hostAppName = (
+        ctx as Parameters<Plugin>[0] & { hostAppName?: string }
+      ).hostAppName;
       companionManager = new CompanionManager(
         companionSessionIdForDirectory(ctx.directory),
         ctx.directory,
         runtime.companion,
         hostFlavor,
         startupConfigSnapshot,
+        hostAppName,
       );
     }
     const nativeControlNames = ['task_cancel', 'task_status', 'task_reply'];

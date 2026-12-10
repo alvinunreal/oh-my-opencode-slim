@@ -24,6 +24,11 @@ import { acquirePidFileLock } from '../utils/pid-file-lock';
 import { createTimerHarness } from '../utils/test-timers';
 import { mapV2EventToV1 } from '../v2/event-adapter';
 import {
+  attachDesktopServiceProcess,
+  isDirectoryAttached,
+  liveTuiAttachments,
+} from './attachments';
+import {
   CompanionManager,
   companionSessionIdForDirectory,
   rememberKnownCompanionProject,
@@ -357,6 +362,75 @@ describe('CompanionManager', () => {
     expect(readState().sessions).toContainEqual(
       expect.objectContaining({ session_id: 'headless' }),
     );
+  });
+
+  it('attaches the desktop service host so the Companion spawns with no TUI', () => {
+    const m = new CompanionManager(
+      'desktop-service',
+      '/desktop-project',
+      { enabled: true },
+      undefined,
+      undefined,
+      'desktop',
+    );
+    managers.push(m);
+    const internal = m as unknown as { spawnIfAvailable: () => boolean };
+    let spawnAttempts = 0;
+    internal.spawnIfAvailable = () => {
+      spawnAttempts += 1;
+      return true;
+    };
+
+    // No TUI attachment exists: the desktop service host must attach itself.
+    m.onLoad();
+    expect(spawnAttempts).toBe(0);
+    expect(readState().sessions).toContainEqual(
+      expect.objectContaining({ session_id: 'desktop-service' }),
+    );
+
+    reconcile(m);
+    expect(spawnAttempts).toBe(1);
+  });
+
+  it('does not attach a non-desktop host', () => {
+    const m = new CompanionManager(
+      'non-desktop',
+      '/non-desktop-project',
+      { enabled: true },
+      undefined,
+      undefined,
+      'opencode',
+    );
+    managers.push(m);
+    const internal = m as unknown as { spawnIfAvailable: () => boolean };
+    let spawnAttempts = 0;
+    internal.spawnIfAvailable = () => {
+      spawnAttempts += 1;
+      return true;
+    };
+
+    m.onLoad();
+    expect(spawnAttempts).toBe(0);
+    expect(readState().sessions).toEqual([]);
+    reconcile(m);
+    expect(spawnAttempts).toBe(0);
+  });
+
+  it('attaches two desktop-service directories under one server pid', () => {
+    const detachA = attachDesktopServiceProcess('/desktop-a');
+    const detachB = attachDesktopServiceProcess('/desktop-b');
+    try {
+      const attachments = liveTuiAttachments();
+      expect(attachments).not.toBeNull();
+      expect(isDirectoryAttached(attachments ?? [], '/desktop-a')).toBe(true);
+      expect(isDirectoryAttached(attachments ?? [], '/desktop-b')).toBe(true);
+      detachA();
+      const remaining = liveTuiAttachments();
+      expect(isDirectoryAttached(remaining ?? [], '/desktop-a')).toBe(false);
+      expect(isDirectoryAttached(remaining ?? [], '/desktop-b')).toBe(true);
+    } finally {
+      detachB();
+    }
   });
 
   it('only spawns from the attached project manager', () => {

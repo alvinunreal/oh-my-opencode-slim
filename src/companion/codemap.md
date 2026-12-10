@@ -15,6 +15,7 @@ The companion system consists of two main components following a **Producer-Cons
   - Maintains state in a JSON file at `~/.local/share/opencode/storage/oh-my-opencode-slim/companion-state.json`
   - Uses a stable per-project manager identity within each OpenCode process so multiple project scopes coexist instead of overwriting one `proc_<pid>` row
   - Reads one machine-wide attachment record per companion-enabled TUI process; stale records use PID plus start-time identity on Linux and PID-only liveness elsewhere
+  - A Desktop-service host (`app.name === 'desktop'`, `opencode-cli serve --service` under the Electron app) runs no TUI process, so each project manager writes its own per-directory record (`<pid>-<sha256(cwd)[:12]>.json`) instead; the record shape, liveness rules and disposal semantics match the TUI record (#1993)
   - Keeps each project row only while that project's TUI has a live attachment
   - Prunes rows whose owning OpenCode process is dead on state writes
   - Drops its project row after eight consecutive unattached poll ticks
@@ -94,6 +95,7 @@ TUI plugin → per-process attachment → CompanionManager poll
 
 2. **TUI attachment**
    - Only the loaded OMOS TUI plugin with its `tui` gate enabled attaches; headless serve/run and ACP/editor clients do not
+   - Exception: a Desktop-service host attaches per directory from the server plugin itself (see the design note above); the attachment is released when its manager exits or is replaced
    - A companion-enabled TUI writes `<storage>/oh-my-opencode-slim/tui-attach/<pid>.json` on load
    - V2 writes the record before awaited setup work to minimize a reload gap
    - Dispose best-effort deletes only that TUI process's record

@@ -801,6 +801,10 @@ export function buildPluginInput(
   return {
     client,
     hostFlavor: 'v2',
+    // Host app identity (`'desktop'` under the Electron app's background
+    // service, `'opencode'` for the terminal TUI). The Companion uses it to
+    // attach the desktop service host, which runs no TUI process (#1993).
+    hostAppName: ctx.app?.name,
     project: {
       id: ctx.location?.project?.id ?? 'global',
       directory,
