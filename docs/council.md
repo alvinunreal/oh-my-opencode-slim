@@ -43,19 +43,17 @@ the needed context into each seat prompt. Councillors do have read-only
 codebase tools (read/glob/grep and friends); that boundary is enforced by
 permission config, never by prompt text.
 
-Once every councillor has responded (or the primary's bounded wait on
-a silent seat expires — see [Failure behavior](#failure-behavior)), the
-primary calls the council agent with the question plus a final
-`Seats: <id, id>` line listing the session IDs the seat dispatches returned;
-the harness resolves those IDs and attaches the full stored responses
-before the call runs, so the primary never re-types the seat text
-itself. The
-council agent itself waits for no one: it has no tools and starts from
-whatever its context carries.
+After dispatching the seats, the primary calls the council agent with
+the question plus a final `Seats: <id, id>` line listing every returned
+session ID. The harness waits on those exact native child executions, then
+attaches each seat's verified final response before the synthesizer runs.
+The council agent receives the verified context directly and has no tools.
 
-> The seat hook reads each child session and its transcript from the host. It
-> only attaches answers attributable to a seat's newest prompt before synthesis
-> started (see [What you see](#what-you-see)).
+> The seat hook verifies each exact `ses_` reference against the calling
+> parent before waiting. It attaches only terminal answers from rounds older
+> than the synthesis call (see [What you see](#what-you-see)). Cancelling the
+> parent call cancels the join; it does not cancel the already-dispatched
+> seats.
 
 ### Who dispatches whom
 
@@ -255,8 +253,8 @@ When `model` is an array, the councillor walks the chain in order:
 ```
 
 Entries are `provider/model` strings or `{ "id", "variant" }` objects. The
-councillor tries eligible entries in order as failures occur. The primary
-retries an empty seat once.
+councillor tries eligible entries in order as failures occur. Terminal empty
+replies are marked as unusable; they are not retried by Council assembly.
 
 ---
 
@@ -361,17 +359,20 @@ still dispatchable by name). The OMO-Slim sidebar also hides `council`,
 `councillor`, and every `councillor-<seat>` row by default; set
 `sidebarShowHiddenAgents: true` to render those rows. As they complete,
 their responses stream into
-the panes. Once all councillors have responded (or failed), the
-primary calls the council agent with a `Seats: <id, id>` line of the
-dispatch-returned session IDs, and
-the harness attaches the collected responses to that call; the council
-agent synthesizes the report.
+the panes. The primary calls the council agent with a `Seats: <id, id>`
+line of the dispatch-returned session IDs. The harness waits for those native
+executions to settle, then attaches the collected terminal responses to that
+single call; the council agent synthesizes the report.
 
 The resolver reads host sessions in both `native` and `off` modes. Only exact
-`ses_` IDs belonging to the calling parent resolve. A seat still working on
-its latest prompt reports `[no response — still running]`. Unreadable sessions
-and prompts admitted at or after synthesis started get a `[no response — …]`
-placeholder instead of historical text.
+`ses_` IDs belonging to the calling parent resolve. A seat that is still
+working after its native wait resolves, an unreadable session, or a prompt
+admitted at or after the synthesis call prevents synthesis. A verified
+terminal failure or empty reply is marked alongside successful seats. When
+no seat has usable text, the call errors without creating a synthesizer.
+
+The join covers the listed references. It cannot discover an omitted seat or
+deduplicate a later independent synthesis call with the same references.
 
 ### Output
 
@@ -391,9 +392,13 @@ default report headings to a replacement prompt.
 
 | Scenario | Behavior |
 |----------|----------|
-| Some councillors fail | Synthesize from the successful ones; failed seats are marked in the report |
-| All councillors fail | The report lists every seat as failed; there is no synthesized answer to present |
-| Empty seat response | Retried once, then marked as failed if still empty |
+| Some councillors fail | After every seat settles, synthesize from the successful ones; failed seats are marked in the report |
+| All councillors fail | The harness returns an error before creating the synthesizer; there is no synthesized answer |
+| Empty seat response | Marked as failed; a call with no usable reply does not start synthesis |
+| Seat still running | The native join waits for completion; no early synthesis or placeholder fallback |
+| Seat state unreadable | The call errors before synthesis; unknown evidence is never treated as a failed seat |
+| Missing `Seats:` line | The call errors before synthesis; the dispatched references must be listed |
+| Parent call cancelled | The join stops; no synthesizer child is created from that call |
 
 ---
 

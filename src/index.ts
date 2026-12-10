@@ -1778,6 +1778,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     },
     'v2.noteExternalPromptIntent': (sessionID: string, messageID: string) =>
       foregroundFallback?.observeExternalPromptIntent(sessionID, messageID),
+    // v2-only extension hook: join Council seats through the native executor's
+    // cancellable signal before the synthesizer is dispatched.
+    'v2.councilSeats': councilSeatHook,
 
     agent: agents,
 
@@ -2169,7 +2172,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       applyPatch ||
       absolutePathRescue ||
       searchPathGuard ||
-      councilSeatHook ||
       toolLoopGuard
         ? async (input, output) => {
             // P0 cold gating: a guard constructed only when its disabled_hooks
@@ -2187,10 +2189,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               output as never,
             );
             await searchPathGuard?.['tool.execute.before'](
-              input as never,
-              output as never,
-            );
-            await councilSeatHook?.['tool.execute.before'](
               input as never,
               output as never,
             );
@@ -2570,6 +2568,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       sessionID: string,
       messageID: string,
     ) => void;
+    'v2.councilSeats'?: ReturnType<typeof createCouncilSeatHook>;
   };
 
   return hooks;

@@ -81,7 +81,7 @@ async function runRecovery(mode: string) {
       } else {
         setSgCliPath(initialPath);
       }
-      const result = await runSg({ pattern: 'foo($A)', lang: 'javascript', paths: [sourcePath] },
+      const result = await runSg({ pattern: 'foo($A)', lang: 'javascript', cwd: process.cwd(), paths: [sourcePath] },
         mode === 'regression' ? {} : {
           spawn: (...args) => {
             if (++attempts > 4) throw new Error('REGRESSION_SENTINEL: stopped fifth spawn');

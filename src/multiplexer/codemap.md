@@ -34,7 +34,8 @@ multiplexer-specific command translation.
     `REX_BLOCK`, no focus change requested, native cwd and label; every child
     splits the parent, no agent-area/equalization/sweep. See [map](rex/codemap.md).
   - `KittyMultiplexer`: `kitten @` CLI, parent-window anchoring from
-    `KITTY_WINDOW_ID`, `--next-to=id:<parent>`, layout via
+    `KITTY_WINDOW_ID`, `--next-to=id:<parent>` (one-time unsupported-option
+    fallback to parent-tab placement on older clients), layout via
     `goto-layout --match=window_id:<id>`
   - `WeztermMultiplexer`: `wezterm cli split-pane --pane-id <anchor>` from
     `WEZTERM_PANE`, layout approximated through split order, focus handed
@@ -308,6 +309,9 @@ has no cwd flag (the split inherits the anchor's working directory).
 - The parent window's tab is the anchor: `--next-to=id:<parent>` for
   placement, `goto-layout --match=window_id:<parent>` for the mapped layout;
   the active tab is never modified.
+- Older clients that reject `--next-to` before returning a window ID get one
+  retry without it. The adapter caches that limitation; fallback placement is
+  relative to the parent tab's active window rather than the parent itself.
 
 ### WezTerm Implementation
 

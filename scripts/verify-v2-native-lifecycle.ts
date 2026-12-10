@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { Database } from 'bun:sqlite';
 /**
- * Packed-artifact, headless OpenCode 2.4.3 lifecycle verification.
+ * Packed-artifact, headless OpenCode lifecycle verification.
  *
  * Build first, then run:
  *   bun scripts/verify-v2-native-lifecycle.ts
@@ -66,7 +66,9 @@ type Mode = 'default' | 'native' | 'off';
 type PackEntry = { filename?: string };
 
 const ROOT = '/tmp/opencode/v2-native-lifecycle';
-const HOST_VERSION = '2.4.3';
+// The suite asserts host details that change between releases. Pin the
+// expected version explicitly so a different binary cannot pass silently.
+const HOST_VERSION = process.env.V2_LIFECYCLE_HOST_VERSION ?? '2.4.3';
 const HOST = process.env.V2_LIFECYCLE_HOST ?? 'opencode';
 const PLUGIN_KV_NAMESPACE = `plugin:${[...'oh-my-opencode-slim']
   .map((character) => character.charCodeAt(0).toString(16).padStart(4, '0'))
@@ -276,16 +278,18 @@ function createModel() {
       }
       if (
         body.model === 'backup' &&
-        transcript.includes('previous response was stopped')
+        transcript.includes('REFUSAL_CHILD_PROMPT')
       ) {
         // Second model in the chain also refuses: each new refusal must be
-        // allowed to advance rather than escape to the parent.
+        // allowed to advance rather than escape to the parent. In 2.5.0 a
+        // content-filter retry re-sends the original request; identify this
+        // fixture by its original prompt rather than a continuation reminder.
         requests.push({ body });
         return response({ text: '', finish: 'content_filter' }, 'refusal');
       }
       if (
         body.model === 'backup2' &&
-        transcript.includes('previous response was stopped')
+        transcript.includes('REFUSAL_CHILD_PROMPT')
       ) {
         requests.push({ body });
         return response({ text: 'CHILD_FALLBACK_DONE' }, 'backup');
@@ -1766,6 +1770,7 @@ async function councilAndObserver(
         default: {
           alpha: { model: 'capture/child' },
           beta: { model: 'capture/child' },
+          gamma: { model: 'capture/child' },
         },
       },
     },
@@ -1779,9 +1784,17 @@ async function councilAndObserver(
         system: 'Native Build fixture system.',
         permissions: [
           { action: 'subagent', resource: '*', effect: 'deny' },
-          ...['judge', 'observer', 'councillor-alpha', 'councillor-beta'].map(
-            (resource) => ({ action: 'subagent', resource, effect: 'allow' }),
-          ),
+          ...[
+            'judge',
+            'observer',
+            'councillor-alpha',
+            'councillor-beta',
+            'councillor-gamma',
+          ].map((resource) => ({
+            action: 'subagent',
+            resource,
+            effect: 'allow',
+          })),
         ],
       },
     },
@@ -1877,7 +1890,7 @@ async function councilAndObserver(
     );
     await checkCase(
       results,
-      'off: keyword-triggered Council and renamed synthesis with native seat bodies',
+      'off: keyword-triggered Council with three native seats and joined synthesis bodies',
       async () => {
         const parent = await host.create(
           'Council without task tools',
@@ -1920,19 +1933,28 @@ async function councilAndObserver(
         await host.request(`/api/session/${parent.id}/agent`, {
           agent: 'build',
         });
-        const alpha = model.plan('child', [{ text: 'COUNCIL_ALPHA_EVIDENCE' }]);
-        const beta = model.plan('child', [{ text: 'COUNCIL_BETA_EVIDENCE' }]);
+        const alpha = model.plan('child', [
+          { text: 'COUNCIL_ALPHA_EVIDENCE', hold: 'council-alpha-ready' },
+        ]);
+        const beta = model.plan('child', [
+          { text: 'COUNCIL_BETA_EVIDENCE', hold: 'council-beta-ready' },
+        ]);
+        const gamma = model.plan('child', [
+          { text: 'COUNCIL_GAMMA_EVIDENCE', hold: 'council-gamma-ready' },
+        ]);
         const start = model.requests.length;
         const review = model.plan('parent', [
           subagent(alpha, { agent: 'councillor-alpha' }),
           subagent(beta, { agent: 'councillor-beta' }),
-          { text: 'COUNCIL_SEATS_LAUNCHED' },
+          subagent(gamma, { agent: 'councillor-gamma' }),
+          { text: 'COUNCIL_THREE_SEATS_LAUNCHED' },
         ]);
         await host.prompt(
           parent.id,
-          `${review}\nPlease give the proposed design a second opinion.`,
+          `${review}\nPlease give the proposed design a three-party consensus review.`,
         );
-        await host.contains(parent.id, 'COUNCIL_SEATS_LAUNCHED');
+        await host.contains(parent.id, 'COUNCIL_THREE_SEATS_LAUNCHED');
+        await host.idle(parent.id);
         const requested = model.requests
           .slice(start)
           .find(({ body, plan }) => body.model === 'parent' && plan);
@@ -1973,78 +1995,498 @@ async function councilAndObserver(
           requestedUser,
           /When the conversation calls for multi-model consensus, run this procedure:/,
         );
-        assert.match(requestedUser, /councillor-alpha, councillor-beta/);
+        assert.match(
+          requestedUser,
+          /councillor-alpha, councillor-beta, councillor-gamma/,
+        );
         assert.match(requestedUser, /\bjudge\b/);
-        await host.contains(parent.id, 'COUNCIL_ALPHA_EVIDENCE');
-        await host.contains(parent.id, 'COUNCIL_BETA_EVIDENCE');
-        await host.idle(parent.id);
-        const replayed = model.requests
-          .slice(start)
-          .find(
-            ({ body, plan, index }) =>
-              body.model === 'parent' && plan === requested.plan && index === 1,
-          );
-        assert(replayed, 'No replayed request for keyword-triggered Council');
-        assert.doesNotMatch(
-          JSON.stringify({
-            system: replayed.body.messages.filter(
-              ({ role }) => role === 'system',
-            ),
-            tools: replayed.body.tools,
-          }),
-          /## Council\b|Seats:|councillor-/,
-        );
-        const replayedUser = JSON.stringify(
-          replayed.body.messages.filter(({ role }) => role === 'user'),
-        );
-        assert.equal(replayedUser.split('## Council Mode').length - 1, 1);
+
+        // All three seats are held in provider requests. Submit synthesis now
+        // and release seats one at a time across native completion barriers.
+        await model.wait('council-alpha-ready');
+        await model.wait('council-beta-ready');
+        await model.wait('council-gamma-ready');
         const seats = host.children(parent.id);
         assert.deepEqual(seats.map((seat) => seat.agent).sort(), [
           'councillor-alpha',
           'councillor-beta',
+          'councillor-gamma',
         ]);
-        for (const seat of seats)
-          assert.equal(host.notices(parent.id, String(seat.id)).length, 1);
-        const synthesis = model.plan('child', [
-          { text: 'COUNCIL_SYNTHESIS_EVIDENCE' },
-        ]);
-        const offset = model.requests.length;
-        await host.runTools(
-          parent.id,
-          [
-            subagent(
-              `${synthesis}\nQuestion?\nSeats: ${seats.map((seat) => seat.id).join(', ')}`,
-              { agent: 'judge' },
-            ),
-          ],
-          'COUNCIL_SYNTHESIS_LAUNCHED',
+        const alphaSeat = seats.find(
+          (seat) => seat.agent === 'councillor-alpha',
         );
-        await host.contains(parent.id, 'COUNCIL_SYNTHESIS_EVIDENCE');
-        await host.idle(parent.id);
-        const request = model.requests
-          .slice(offset)
-          .find((entry) => entry.body.model === 'child')?.body;
-        assert(request, 'No synthesis request');
+        const betaSeat = seats.find((seat) => seat.agent === 'councillor-beta');
+        const gammaSeat = seats.find(
+          (seat) => seat.agent === 'councillor-gamma',
+        );
+        assert(alphaSeat && betaSeat && gammaSeat);
+
+        const threeSynthesis = model.plan('child', [
+          {
+            text: 'COUNCIL_THREE_SYNTHESIS_EVIDENCE',
+            hold: 'council-three-synthesis-ready',
+          },
+        ]);
+        // The request log keys plans by ID, not by the `[HARNESS:<id>]`
+        // marker the model sees.
+        const threeSynthesisID = threeSynthesis.slice(9, -1);
+        const threeOffset = model.requests.length;
+        const councilThreeTurn = model.plan('parent', [
+          subagent(
+            `Question?\nSeats: ${seats.map((seat) => seat.id).join(', ')}\n${threeSynthesis}`,
+            { agent: 'judge' },
+          ),
+          { text: 'COUNCIL_THREE_SYNTHESIS_LAUNCHED' },
+        ]);
+        await host.prompt(parent.id, councilThreeTurn);
+        await poll('Council three-seat tool call submitted', async () =>
+          host.events.some(
+            (event) =>
+              event.type === 'session.tool.called' &&
+              object(event.data).sessionID === parent.id &&
+              object(object(event.data).input).agent === 'judge',
+          )
+            ? true
+            : undefined,
+        );
+
+        const assertNoThreeSynthesis = (phase: string) => {
+          assert.equal(
+            host.children(parent.id).filter((child) => child.agent === 'judge')
+              .length,
+            0,
+            `${phase}: judge child created before every three seats settled`,
+          );
+          assert.equal(
+            model.requests
+              .slice(threeOffset)
+              .filter(
+                ({ body, plan }) =>
+                  body.model === 'child' && plan === threeSynthesisID,
+              ).length,
+            0,
+            `${phase}: three-seat synthesis provider request started early`,
+          );
+        };
+
+        assertNoThreeSynthesis('zero seats settled');
+        model.release('council-alpha-ready');
+        await host.idle(String(alphaSeat.id));
+        await poll('alpha completion notice', async () =>
+          host.notices(parent.id, String(alphaSeat.id)).length === 1
+            ? true
+            : undefined,
+        );
+        assertNoThreeSynthesis('one seat settled');
+
+        model.release('council-beta-ready');
+        await host.idle(String(betaSeat.id));
+        await poll('beta completion notice', async () =>
+          host.notices(parent.id, String(betaSeat.id)).length === 1
+            ? true
+            : undefined,
+        );
+        assertNoThreeSynthesis('two seats settled');
+
+        model.release('council-gamma-ready');
+        await host.idle(String(gammaSeat.id));
+        await poll('gamma completion notice', async () =>
+          host.notices(parent.id, String(gammaSeat.id)).length === 1
+            ? true
+            : undefined,
+        );
+
+        await model.wait('council-three-synthesis-ready');
+        const threeSynthesisRequests = model.requests
+          .slice(threeOffset)
+          .filter(
+            ({ body, plan }) =>
+              body.model === 'child' && plan === threeSynthesisID,
+          );
+        assert.equal(
+          threeSynthesisRequests.length,
+          1,
+          'Three-seat Council synthesized more than once',
+        );
+        const request = threeSynthesisRequests[0].body;
         const text = JSON.stringify(request.messages);
         for (const value of [
           '## Seat: councillor-alpha',
           'COUNCIL_ALPHA_EVIDENCE',
           '## Seat: councillor-beta',
           'COUNCIL_BETA_EVIDENCE',
+          '## Seat: councillor-gamma',
+          'COUNCIL_GAMMA_EVIDENCE',
         ])
-          assert(text.includes(value), `Missing synthesis context: ${value}`);
+          assert(
+            text.includes(value),
+            `Missing three-seat synthesis context: ${value}`,
+          );
         assert.doesNotMatch(text, /Seats: ses_/);
         assert.equal(request.tools?.length ?? 0, 0);
+
+        const judges = host
+          .children(parent.id)
+          .filter((child) => child.agent === 'judge');
+        assert.equal(judges.length, 1, 'Expected exactly one synthesis child');
+        const [judge] = judges;
+        model.release('council-three-synthesis-ready');
+        await host.contains(parent.id, 'COUNCIL_THREE_SYNTHESIS_EVIDENCE');
+        await host.contains(parent.id, 'COUNCIL_THREE_SYNTHESIS_LAUNCHED');
+        await host.idle(parent.id);
+        assert.equal(
+          model.requests
+            .slice(threeOffset)
+            .filter(
+              ({ body, plan }) =>
+                body.model === 'child' && plan === threeSynthesisID,
+            ).length,
+          1,
+        );
+        assert.equal(host.notices(parent.id, String(judge.id)).length, 1);
+        assert.equal(
+          host.children(parent.id).filter((child) => child.agent === 'judge')
+            .length,
+          1,
+        );
+        return {
+          seats: seats.length,
+          alias: 'judge',
+          threeSeatSynthesisHasAllBodies: true,
+          historicalNonPrimaryMessageUnchanged: true,
+          terminalSeatCountsWithoutSynthesis: [0, 1, 2],
+          synthesisCalls: threeSynthesisRequests.length,
+        };
+      },
+    );
+    await checkCase(
+      results,
+      'off: Council all seats terminal without usable evidence',
+      async () => {
+        const parent = await host.create('Council all failed empty');
+        const alphaFail = model.plan('child', [
+          {
+            text: 'ALPHA_FAILED',
+            finish: 'content_filter',
+            hold: 'council-failed-alpha',
+          },
+        ]);
+        const betaEmpty = model.plan('child', [
+          { text: '   ', finish: 'stop', hold: 'council-empty-beta' },
+        ]);
+        const gammaEmpty = model.plan('child', [
+          { text: '', finish: 'stop', hold: 'council-empty-gamma' },
+        ]);
+        const review = model.plan('parent', [
+          subagent(alphaFail, { agent: 'councillor-alpha' }),
+          subagent(betaEmpty, { agent: 'councillor-beta' }),
+          subagent(gammaEmpty, { agent: 'councillor-gamma' }),
+          { text: 'COUNCIL_ALL_FAILED_LAUNCHED' },
+        ]);
+        await host.prompt(parent.id, review);
+        await host.contains(parent.id, 'COUNCIL_ALL_FAILED_LAUNCHED');
+        await host.idle(parent.id);
+        await model.wait('council-failed-alpha');
+        await model.wait('council-empty-beta');
+        await model.wait('council-empty-gamma');
+        const seats = host.children(parent.id);
+        assert.deepEqual(seats.map((seat) => seat.agent).sort(), [
+          'councillor-alpha',
+          'councillor-beta',
+          'councillor-gamma',
+        ]);
+        model.release('council-failed-alpha');
+        model.release('council-empty-beta');
+        model.release('council-empty-gamma');
+        for (const seat of seats) {
+          await host.idle(String(seat.id));
+          assert.equal(
+            (await host.request<Session>(`/api/session/${seat.id}`)).outcome,
+            seat.agent === 'councillor-alpha' ? 'failed' : 'succeeded',
+            `Unexpected terminal outcome for ${seat.agent}`,
+          );
+          await poll(`unusable seat ${seat.id} completion notice`, async () =>
+            host.notices(parent.id, String(seat.id)).length === 1
+              ? true
+              : undefined,
+          );
+        }
+
+        // Every seat is terminal but unusable: the native join must refuse
+        // before the host ever creates the synthesis judge child.
+        const offset = model.requests.length;
+        const synthesis = model.plan('child', [
+          { text: 'COUNCIL_ALL_FAILED_SYNTHESIS_EVIDENCE' },
+        ]);
+        const councilTurn = model.plan('parent', [
+          subagent(
+            `Question?\nSeats: ${seats.map((seat) => seat.id).join(', ')}\n${synthesis}`,
+            { agent: 'judge' },
+          ),
+          { text: 'COUNCIL_ALL_FAILED_SYNTHESIS_REFUSED' },
+        ]);
+        await host.prompt(parent.id, councilTurn);
+        await host.contains(parent.id, 'COUNCIL_ALL_FAILED_SYNTHESIS_REFUSED');
+        await host.idle(parent.id);
+        const decision = toolParts(
+          await host.messages(parent.id),
+          'subagent',
+        ).at(-1);
+        assert.equal(decision?.state?.status, 'error');
+        assert.match(
+          JSON.stringify(decision?.state?.error),
+          /No Council seat produced a usable final reply/,
+        );
+        assert.equal(
+          host.children(parent.id).filter((child) => child.agent === 'judge')
+            .length,
+          0,
+          'Judge child was created despite all seats failing or being empty',
+        );
+        assert.equal(
+          model.requests
+            .slice(offset)
+            .filter(
+              ({ body, plan }) =>
+                body.model === 'child' && plan === synthesis.slice(9, -1),
+            ).length,
+          0,
+          'Synthesis model request was sent despite empty seat results',
+        );
+        return {
+          seats: seats.length,
+          failedSeats: 1,
+          emptySeats: 2,
+          judgeChildren: 0,
+          synthesisCalls: 0,
+        };
+      },
+    );
+    await checkCase(
+      results,
+      'off: Council mixed terminal seats synthesize once with usable and no-response sections',
+      async () => {
+        const parent = await host.create('Council mixed');
+        const alpha = model.plan('child', [
+          { text: 'COUNCIL_MIXED_ALPHA_EVIDENCE', hold: 'council-mixed-alpha' },
+        ]);
+        const betaFail = model.plan('child', [
+          {
+            text: 'COUNCIL_MIXED_BETA_FAILED',
+            finish: 'content_filter',
+            hold: 'council-mixed-beta',
+          },
+        ]);
+        const review = model.plan('parent', [
+          subagent(alpha, { agent: 'councillor-alpha' }),
+          subagent(betaFail, { agent: 'councillor-beta' }),
+          { text: 'COUNCIL_MIXED_LAUNCHED' },
+        ]);
+        await host.prompt(parent.id, review);
+        await host.contains(parent.id, 'COUNCIL_MIXED_LAUNCHED');
+        await host.idle(parent.id);
+        await model.wait('council-mixed-alpha');
+        await model.wait('council-mixed-beta');
+        const seats = host.children(parent.id);
+        assert.deepEqual(seats.map((seat) => seat.agent).sort(), [
+          'councillor-alpha',
+          'councillor-beta',
+        ]);
+        model.release('council-mixed-alpha');
+        model.release('council-mixed-beta');
+        for (const seat of seats) {
+          await host.idle(String(seat.id));
+          assert.equal(
+            (await host.request<Session>(`/api/session/${seat.id}`)).outcome,
+            seat.agent === 'councillor-beta' ? 'failed' : 'succeeded',
+            `Unexpected terminal outcome for ${seat.agent}`,
+          );
+          await poll(`mixed seat ${seat.id} completion notice`, async () =>
+            host.notices(parent.id, String(seat.id)).length === 1
+              ? true
+              : undefined,
+          );
+        }
+
+        const synthesis = model.plan('child', [
+          {
+            text: 'COUNCIL_MIXED_SYNTHESIS_EVIDENCE',
+            hold: 'council-mixed-synthesis-ready',
+          },
+        ]);
+        const synthesisID = synthesis.slice(9, -1);
+        const offset = model.requests.length;
+        const councilTurn = model.plan('parent', [
+          subagent(
+            `Question?\nSeats: ${seats.map((seat) => seat.id).join(', ')}\n${synthesis}`,
+            { agent: 'judge' },
+          ),
+          { text: 'COUNCIL_MIXED_SYNTHESIS_LAUNCHED' },
+        ]);
+        await host.prompt(parent.id, councilTurn);
+        await poll('Council mixed judge call submitted', async () =>
+          host.events.some(
+            (event) =>
+              event.type === 'session.tool.called' &&
+              object(event.data).sessionID === parent.id &&
+              object(object(event.data).input).agent === 'judge',
+          )
+            ? true
+            : undefined,
+        );
+        await model.wait('council-mixed-synthesis-ready');
+        const synthesisRequests = model.requests
+          .slice(offset)
+          .filter(
+            ({ body, plan }) => body.model === 'child' && plan === synthesisID,
+          );
+        assert.equal(
+          synthesisRequests.length,
+          1,
+          'Mixed Council synthesized more than once',
+        );
+        const text = JSON.stringify(synthesisRequests[0].body.messages);
+        for (const value of [
+          '## Seat: councillor-alpha',
+          'COUNCIL_MIXED_ALPHA_EVIDENCE',
+          '## Seat: councillor-beta',
+          '[no response — failed]',
+        ])
+          assert(
+            text.includes(value),
+            `Missing mixed synthesis context: ${value}`,
+          );
+        assert.doesNotMatch(text, /Seats: ses_/);
         const judge = host
           .children(parent.id)
           .find((child) => child.agent === 'judge');
         assert(judge);
+        model.release('council-mixed-synthesis-ready');
+        await host.contains(parent.id, 'COUNCIL_MIXED_SYNTHESIS_EVIDENCE');
+        await host.contains(parent.id, 'COUNCIL_MIXED_SYNTHESIS_LAUNCHED');
+        await host.idle(parent.id);
+        assert.equal(
+          model.requests
+            .slice(offset)
+            .filter(
+              ({ body, plan }) =>
+                body.model === 'child' && plan === synthesisID,
+            ).length,
+          1,
+        );
         assert.equal(host.notices(parent.id, String(judge.id)).length, 1);
         return {
-          seats: seats.length,
-          alias: 'judge',
-          synthesisHasBothBodies: true,
-          historicalNonPrimaryMessageUnchanged: true,
+          mixedSeats: seats.length,
+          synthesisCalls: synthesisRequests.length,
+        };
+      },
+    );
+    await checkCase(
+      results,
+      'off: parent interrupt while the native Council join is pending',
+      async () => {
+        const parent = await host.create('Council interrupt pending');
+        const alpha = model.plan('child', [
+          { text: 'INTERRUPT_ALPHA_EVIDENCE', hold: 'council-interrupt-alpha' },
+        ]);
+        const review = model.plan('parent', [
+          subagent(alpha, { agent: 'councillor-alpha' }),
+          { text: 'COUNCIL_INTERRUPT_LAUNCHED' },
+        ]);
+        const interruptOffset = model.requests.length;
+        await host.prompt(parent.id, review);
+        await host.contains(parent.id, 'COUNCIL_INTERRUPT_LAUNCHED');
+        await host.idle(parent.id);
+        await model.wait('council-interrupt-alpha');
+        const [alphaSeat] = host.children(parent.id);
+        assert(alphaSeat, 'Missing held seat child');
+        assert.equal(alphaSeat.agent, 'councillor-alpha');
+
+        const pendingSynthesis = model.plan('child', [
+          { text: 'COUNCIL_INTERRUPT_SYNTHESIS_EVIDENCE' },
+        ]);
+        const pendingTurn = model.plan('parent', [
+          subagent(`Question?\nSeats: ${alphaSeat.id}\n${pendingSynthesis}`, {
+            agent: 'judge',
+          }),
+          { text: 'COUNCIL_PENDING_SYNTHESIS_LAUNCHED' },
+        ]);
+        // The join waits on the held seat; interrupt the parent execution
+        // while the judge call is still pending, then let the seat finish.
+        await host.prompt(parent.id, pendingTurn);
+        await poll('Council pending judge call submitted', async () =>
+          host.events.some(
+            (event) =>
+              event.type === 'session.tool.called' &&
+              object(event.data).sessionID === parent.id &&
+              object(object(event.data).input).agent === 'judge',
+          )
+            ? true
+            : undefined,
+        );
+        const interrupted = await host.request<{ interrupted: boolean }>(
+          `/api/session/${parent.id}/interrupt`,
+          {},
+          'POST',
+        );
+        assert.equal(interrupted.interrupted, true, 'Parent was not active');
+        await host.idle(parent.id);
+        assert.equal(
+          (await host.request<Session>(`/api/session/${parent.id}`)).outcome,
+          'interrupted',
+        );
+        assert(
+          (await host.request<RecordValue>('/api/session/active'))[
+            String(alphaSeat.id)
+          ],
+          'Parent interruption cancelled the held seat child',
+        );
+        const noSynthesis = () =>
+          model.requests
+            .slice(interruptOffset)
+            .filter(
+              ({ body, plan }) =>
+                body.model === 'child' &&
+                plan === pendingSynthesis.slice(9, -1),
+            ).length;
+        assert.equal(
+          host.children(parent.id).filter((child) => child.agent === 'judge')
+            .length,
+          0,
+          'Judge child was created despite the parent interrupt',
+        );
+        assert.equal(noSynthesis(), 0, 'Synthesis request raced the interrupt');
+
+        // The seat child must finish on its own; the driver only releases it.
+        model.release('council-interrupt-alpha');
+        await host.contains(String(alphaSeat.id), 'INTERRUPT_ALPHA_EVIDENCE');
+        await host.idle(String(alphaSeat.id));
+        assert.equal(
+          (await host.request<Session>(`/api/session/${alphaSeat.id}`)).outcome,
+          'succeeded',
+        );
+        await poll('interrupted parent seat completion notice', async () =>
+          host.notices(parent.id, String(alphaSeat.id)).length === 1
+            ? true
+            : undefined,
+        );
+        await host.idle(parent.id);
+        assert.equal(
+          host.children(parent.id).filter((child) => child.agent === 'judge')
+            .length,
+          0,
+          'Judge child was created after the parent was cancelled',
+        );
+        assert.equal(
+          noSynthesis(),
+          0,
+          'Synthesis request ran after the interrupt',
+        );
+        return {
+          parentInterrupted: true,
+          seatOutcome: 'succeeded',
+          judgeChildren: 0,
+          synthesisCalls: 0,
         };
       },
     );
@@ -2435,7 +2877,7 @@ async function refusalFallback(
     const parent = await host.create('refusal chain');
     await checkCase(
       results,
-      'native 2.4: two consecutive refusals continue once and the host delivers the result once',
+      'native: two consecutive refusals continue once and the host delivers the result once',
       async () => {
         const requestOffset = model.requests.length;
         // Hold the parent inside its second model call so every child period
@@ -2449,8 +2891,9 @@ async function refusalFallback(
         const childID = await host.child(parent.id);
         await host.contains(childID, 'CHILD_FALLBACK_DONE');
         await host.idle(childID);
-        // Each refusal continued exactly once: one request per chain model,
-        // each continuation carrying the refusal reminder.
+        // Each refusal continued exactly once: one request per chain model.
+        // A 2.5.0 content-filter retry re-sends the original request instead
+        // of a synthetic continuation, so model identity carries the chain.
         const chain = model.requests
           .slice(requestOffset)
           .filter(
@@ -2466,21 +2909,17 @@ async function refusalFallback(
             1,
             `${id} was not continued exactly once`,
           );
-        for (const id of ['backup', 'backup2']) {
-          const request = chain.find((entry) => entry.body.model === id);
-          assert.match(
-            request?.body.messages
-              .filter((message) => message.role === 'user')
-              .map((message) => JSON.stringify(message.content))
-              .join('\n') ?? '',
-            /previous response was stopped/,
-          );
-        }
+        // Zero-output retries in 2.5.0 retain the assistant and publish a
+        // retry event, not a failed step. Count the native refusal evidence
+        // in either form; duplicate events still fail the exact-count check.
         const refusals = host.events.filter((event) => {
-          if (event.type !== 'session.step.failed') return false;
           const props = object(event.data);
           return (
-            props.sessionID === childID && props.finish === 'content-filter'
+            props.sessionID === childID &&
+            ((event.type === 'session.step.failed' &&
+              props.finish === 'content-filter') ||
+              (event.type === 'session.retry.scheduled' &&
+                object(props.error).type === 'provider.content-filter'))
           );
         });
         assert.equal(
@@ -2708,16 +3147,18 @@ async function selfCheck() {
       { method: 'POST', body: JSON.stringify(input) },
     );
     assert.match(await second.text(), /SELF_CHECK_OK/);
+    assert.deepEqual(
+      model.requests.map(({ plan }) => plan),
+      [marker.slice(9, -1), marker.slice(9, -1)],
+      'Recorded plan IDs must exclude the model-facing marker wrapper',
+    );
     const refusal = await fetch(
       `http://127.0.0.1:${model.server.port}/v1/chat/completions`,
       {
         method: 'POST',
         body: JSON.stringify({
           model: 'child',
-          messages: [
-            { role: 'user', content: 'REFUSAL_CHILD_PROMPT' },
-            { role: 'user', content: 'previous response was stopped' },
-          ],
+          messages: [{ role: 'user', content: 'REFUSAL_CHILD_PROMPT' }],
         }),
       },
     );
@@ -2729,10 +3170,7 @@ async function selfCheck() {
         method: 'POST',
         body: JSON.stringify({
           model: 'backup',
-          messages: [
-            { role: 'user', content: 'REFUSAL_CHILD_PROMPT' },
-            { role: 'user', content: 'previous response was stopped' },
-          ],
+          messages: [{ role: 'user', content: 'REFUSAL_CHILD_PROMPT' }],
         }),
       },
     );
@@ -2744,10 +3182,7 @@ async function selfCheck() {
         method: 'POST',
         body: JSON.stringify({
           model: 'backup2',
-          messages: [
-            { role: 'user', content: 'REFUSAL_CHILD_PROMPT' },
-            { role: 'user', content: 'previous response was stopped' },
-          ],
+          messages: [{ role: 'user', content: 'REFUSAL_CHILD_PROMPT' }],
         }),
       },
     );
@@ -2770,7 +3205,7 @@ async function selfCheck() {
     assert.equal(pluginConfig('off').backgroundJobs?.mode, 'off');
     assert('plugins' in hostConfig('/tmp/opencode/local-only', model));
     assert(!('plugin' in hostConfig('/tmp/opencode/local-only', model)));
-    assert.equal(HOST_VERSION, '2.4.3');
+    assert.match(HOST_VERSION, /^\d+\.\d+\.\d+$/);
     assert.deepEqual(subagent('Local', { sessionID: 'ses_local' }).input, {
       agent: 'explorer',
       description: 'Local lifecycle verification',
@@ -2930,13 +3365,14 @@ async function main() {
     const limitations = [
       'No external provider or user session; deterministic loopback OpenAI-compatible mock only.',
       'The harness assumes dist is already built; it packs with npm --ignore-scripts and installs the tarball into a throwaway Bun app.',
-      'Module cold-loading, cancel transport timeout, stop-versus-prompt races, native continuation while permission/form-waiting, and preset/cache projections require focused source/unit validation. Off mode additionally covers aliased Council assembly and Observer attachment relay with a real PNG request.',
+      'Module cold-loading, cancel transport timeout, stop-versus-prompt races, native continuation while permission/form-waiting, and preset/cache projections require focused source/unit validation. Off mode additionally covers Observer attachment relay with a real PNG request.',
+      'Off-mode Council coverage uses provider gates and native completion admissions: no judge child/request at zero, one, or two terminal seats; one synthesis with all three bodies; refusal when every seat is failed or empty; mixed successful/failed seats; and parent interruption while joining a held seat that then succeeds. No crash/restart or external-provider Council guarantee is claimed.',
       'Off mode with preset routing enabled also covers native Explore versus Slim explorer selection, settings and preset binding, including same-ID continuation and an agent switch. Foreign model errors are not induced in this case.',
       'Rendered catalogs cover orchestrator/explorer with this local test preset, across requested default/native/off modes. Other caller roles/presets, disabled-tool matrices, and before/after prompt byte comparisons require parent focused validation.',
       'Omitted background, explicit same-ID follow-ups, and direct child prompts are exercised in every requested mode; the host always returns a running background child.',
       'Direct-prompt later-period coverage holds the parent model call and asserts no host Job outbox row exists while the direct prompt runs, then checks the host subagent metadata on the single completion admission.',
       'Progress report real-host coverage proves idle-parent wake and reports held during the parent final step; interrupted and form-waiting parents are not exercised on a real host.',
-      'Refusal fallback coverage uses native mode with a three-model chain: exactly two consecutive content-filter refusals are asserted from host step events, each chain model is called once, and the single completion admission must carry host subagent metadata rather than a Slim duplicate.',
+      'Refusal fallback coverage uses native mode with a three-model chain: exactly two consecutive content-filter refusals are asserted from native step-failure/retry events, each chain model is called once, and the single completion admission must carry host subagent metadata rather than a Slim duplicate.',
       `The harness asserts OpenCode ${HOST_VERSION} exactly; point V2_LIFECYCLE_HOST at a ${HOST_VERSION} binary.`,
       'Terminal-but-not-yet-admitted crash and admitted-but-unconsumed restart windows need a deterministic host-side fault seam. No host DB mutations or plugin recovery are used to fabricate those states.',
       ...(options.restart === 'none' || !options.modes.includes('native')

@@ -77,9 +77,12 @@ from the dropdown. Project scope offers **Inherit**. When a remembered project
 has no active OpenCode instance, a live TypeScript CompanionManager relays its
 request to the registered directory; Rust never writes OMO config or JSONC.
 Its last observed preset catalog may be stale, and the interface indicates
-this. Nonexistent/unregistered folders and invalid configurations reject writes
-and return feedback. A remembered project can be edited only while at least one
-OpenCode instance is available to relay its request.
+this. Inaccessible remembered folders and invalid configurations reject writes
+and return feedback on their remembered row. An unregistered target has no row
+and publishes no feedback. A remembered project can be edited only while at
+least one OpenCode instance is available to relay its request. A relayed result is
+published on the edited project's own row, so a live project never displays
+another project's success or error message.
 
 Project scope is the safe default for desktop use with multiple projects open.
 It always writes the current project's `.opencode` layer, creating the
@@ -108,6 +111,13 @@ not misreported as success. Request execution is fenced by request ID: once a
 request has been applied, a stale queue entry left by an acknowledgement write
 failure is only re-acknowledged, never re-applied. The completion ID is also
 recovered from shared state across a plugin restart when persistence succeeded.
+For a remembered project, the relay publishes target feedback and acknowledges
+the request in one state update. A plugin reload in the same process can finish
+that update without repeating the edit. If the selected preset, local pin, or
+inheritance source changes before publication, the menu drops the old success
+message even when the preset name stays the same. If the target configuration
+becomes unreadable or unsupported, the menu keeps the last readable selection
+without showing success. In either case the request is acknowledged.
 
 The same compact menu also exposes project-folder actions without an OpenCode
 host dependency: **Open** launches the exact session `cwd` in the platform file

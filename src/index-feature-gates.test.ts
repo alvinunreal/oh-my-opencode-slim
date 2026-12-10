@@ -94,6 +94,7 @@ describe('plugin feature gates through exported hooks', () => {
       directory: projectDir,
       worktree: projectDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
+      experimental_v2: { wait: async () => {} },
       ...(hostFlavor ? { hostFlavor } : {}),
     } as never);
 
@@ -166,14 +167,16 @@ describe('plugin feature gates through exported hooks', () => {
           injectsProcedure,
         );
         const prompt = 'Review the design\nSeats: ses_seat';
-        const output = { args: { subagent_type: 'council', prompt } };
-        await hooks['tool.execute.before']?.(
-          { tool: 'task', sessionID: 'ses_parent', callID: 'call-council' },
-          output,
-        );
-        expect(readSession).toHaveBeenCalledTimes(1);
+        const prepared = (await hooks['v2.councilSeats']?.prepare(
+          { agent: 'council', prompt },
+          {
+            sessionID: 'ses_parent',
+            signal: new AbortController().signal,
+          },
+        )) as { prompt: string };
+        expect(readSession).toHaveBeenCalledTimes(2);
         expect(readMessages).toHaveBeenCalledTimes(1);
-        expect(output.args.prompt).toBe(
+        expect(prepared.prompt).toBe(
           'Review the design\n\n## Seat: councillor-red\nSeat answer.\n  Indented detail.',
         );
       } finally {

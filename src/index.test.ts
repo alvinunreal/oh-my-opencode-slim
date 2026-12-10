@@ -2558,6 +2558,7 @@ describe('plugin config model inheritance', () => {
       directory: configDir,
       worktree: configDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
+      experimental_v2: { wait: async () => {} },
       hostFlavor,
     } as never);
   }
@@ -3059,28 +3060,26 @@ describe('plugin config model inheritance', () => {
       await hooks.config?.({
         agent: { council: { displayName: 'HostJudge' } },
       });
-      const prompt = 'Question?\nSeats: earl-1';
-      for (const [name, expected] of [
-        [
-          'HostJudge',
-          'Question?\n\n## Seat: earl-1\n[no response — unresolved ref]',
-        ],
-        ['PluginJudge', prompt],
-        [
-          'council',
-          'Question?\n\n## Seat: earl-1\n[no response — unresolved ref]',
-        ],
-      ]) {
-        const output = { args: { subagent_type: name, prompt } };
-        await hooks['tool.execute.before']?.(
+      const prompt = 'Question without refs';
+      for (const [name, recognized] of [
+        ['HostJudge', true],
+        ['PluginJudge', false],
+        ['council', true],
+      ] as const) {
+        const prepared = hooks['v2.councilSeats']?.prepare(
+          { agent: name, prompt },
           {
-            tool: 'task',
             sessionID: 'ses_parent',
-            callID: `call_${name}`,
+            signal: new AbortController().signal,
           },
-          output,
         );
-        expect(output.args.prompt).toBe(expected);
+        if (!recognized) {
+          expect(await prepared).toEqual({ agent: name, prompt });
+          continue;
+        }
+        await expect(prepared).rejects.toThrow(
+          'Council synthesis requires a final Seats: line',
+        );
       }
     } finally {
       await hooks.dispose?.();

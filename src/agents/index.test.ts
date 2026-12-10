@@ -2912,7 +2912,7 @@ describe('createAgents with malformed disabled_tools', () => {
   });
 });
 
-describe('observer dispatch instruction injection', () => {
+describe('visual read instruction injection', () => {
   test('v2 denies nested delegation when observer is disabled', () => {
     const config: PluginConfig = {
       disabled_agents: ['observer'],
@@ -2937,24 +2937,44 @@ describe('observer dispatch instruction injection', () => {
     expect(councillor?.config.permission).toMatchObject({ task: 'deny' });
   });
 
-  test('advisory prompts gain the dispatch line with observer enabled', () => {
-    const guidance =
-      "Read visual files directly when you can. If you can't view one or need help, send @observer the path and goal.";
-    const enabled = createAgents(runtimeFor({ disabled_agents: [] }, 'v2'), {
-      hostFlavor: 'v2',
-    });
-    const oracleOn = enabled.find((a) => a.name === 'oracle');
-    expect(oracleOn?.config.prompt).toContain(guidance);
-
-    const disabledSet = createAgents(
-      runtimeFor({ disabled_agents: ['observer'] }, 'v2'),
+  test('keeps direct visual reads without overriding delegation permissions', () => {
+    const guidance = 'Read visual files directly when you can.';
+    const config: PluginConfig = {
+      council: councilConfig(),
+      agents: { explorer: { permission: { task: 'deny' } } },
+    };
+    const enabled = createAgents(
+      runtimeFor({ ...config, disabled_agents: [] }, 'v2'),
       { hostFlavor: 'v2' },
     );
-    const oracleOff = disabledSet.find((a) => a.name === 'oracle');
-    expect(oracleOff?.config.prompt).not.toContain(guidance);
+    const disabledSet = createAgents(
+      runtimeFor({ ...config, disabled_agents: ['observer'] }, 'v2'),
+      { hostFlavor: 'v2' },
+    );
+    for (const name of ['explorer', 'oracle', 'designer', 'councillor-alpha']) {
+      const prompt = enabled.find((agent) => agent.name === name)?.config
+        .prompt;
+      const promptOff = disabledSet.find((agent) => agent.name === name)?.config
+        .prompt;
+      expect(promptOff).not.toContain(guidance);
+      expect(prompt).toContain(`${guidance}\n\n${TASK_REJECTION_INSTRUCTION}`);
+      expect(prompt?.replace(`\n\n${guidance}`, '')).toBe(promptOff);
+      expect(`${prompt}\n${promptOff}`).not.toContain('send @observer');
+    }
+    expect(permissionsOf(enabled, 'explorer').task).toBe('deny');
+    expect(permissionsOf(disabledSet, 'explorer').task).toBe('deny');
+    for (const name of ['oracle', 'designer', 'councillor-alpha']) {
+      expect(permissionsOf(enabled, name).task).toEqual({
+        '*': 'deny',
+        observer: 'allow',
+      });
+    }
     // Non-advisory roles never gain the line.
-    const fixer = enabled.find((a) => a.name === 'fixer');
-    expect(fixer?.config.prompt).not.toContain(guidance);
+    for (const name of ['orchestrator', 'fixer', 'observer', 'council']) {
+      expect(
+        enabled.find((agent) => agent.name === name)?.config.prompt,
+      ).not.toContain(guidance);
+    }
   });
 });
 

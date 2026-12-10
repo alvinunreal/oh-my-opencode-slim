@@ -1887,8 +1887,6 @@ export function renderSidebar(
       flexDirection: 'column',
       border: BORDER,
       borderColor: theme.borderActive,
-      paddingTop: 1,
-      paddingBottom: 1,
       paddingRight: 1,
     },
     [

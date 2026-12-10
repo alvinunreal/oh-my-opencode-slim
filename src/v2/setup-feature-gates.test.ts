@@ -22,6 +22,7 @@ import * as path from 'node:path';
 import * as agentFactory from '../agents';
 import { CUSTOM_SKILLS } from '../cli/custom-skills-registry';
 import { DISABLED_HOOKS_VALUES } from '../config/schema';
+import { MarketplaceStore } from '../marketplace/store';
 import * as configWatch from './config-watch';
 import { sessionPresetRpc } from './preset-rpc';
 import { createV2Setup } from './setup';
@@ -46,6 +47,7 @@ function makeCtx(
   const skillCallbacks = new Set<(draft: unknown) => void>();
   const contextHooks: Array<(event: never) => Promise<void>> = [];
   const promptHooks: Array<(event: never) => Promise<void>> = [];
+  const retryHooks: Array<(event: never) => Promise<void>> = [];
   const toolAdds: string[] = [];
   const eventTypes: string[][] = [];
   const storageCalls = { get: 0, set: 0, remove: 0, scan: 0 };
@@ -177,6 +179,7 @@ function makeCtx(
         hooks.push(`session:${name}`);
         if (name === 'context') contextHooks.push(cb);
         if (name === 'prompt') promptHooks.push(cb);
+        if (name === 'retry') retryHooks.push(cb);
         return reg(`session.hook:${name}`);
       },
     },
@@ -235,6 +238,7 @@ function makeCtx(
     hooks,
     contextHooks,
     promptHooks,
+    retryHooks,
     toolAdds,
     eventTypes,
     storageCalls,
@@ -551,6 +555,117 @@ describe('v2 setup feature gates', () => {
       inferenceViews.mockRestore();
     }
   }, 20_000);
+
+  test.each(['built-in', 'selected Marketplace'] as const)(
+    'off with static fallback retries the %s chain',
+    async (source) => {
+      const marketplace = source === 'selected Marketplace';
+      const agent = marketplace ? 'market-agent' : 'orchestrator';
+      const models = ['test/primary', { id: 'test/backup', variant: 'high' }];
+      if (marketplace) {
+        new MarketplaceStore({ pluginVersion: '3.0.2' }).install({
+          manifest: {
+            schemaVersion: 2,
+            id: 'team/market',
+            version: '1.0.0',
+            displayName: 'Marketplace fixture',
+            description: 'Static fallback regression',
+            agentName: 'market-agent',
+            prompt: 'Marketplace prompt',
+            skills: [],
+            mcps: [],
+            tools: ['read'],
+            author: { name: 'Test author' },
+            tags: [],
+            license: 'MIT',
+            compatibility: { plugin: '>=1.0.0' },
+            model: {
+              source: 'explicit',
+              candidates: models,
+            },
+            routing: {
+              description: 'Marketplace lane',
+              when: 'Marketplace task',
+              keywords: ['marketplace'],
+            },
+          },
+        } as never);
+      }
+      await writeProjectConfig({
+        companion: { enabled: false },
+        backgroundJobs: { mode: 'off' },
+        tui: false,
+        liveConfigRefresh: false,
+        fallback: { enabled: true, maxRetries: 0, retryDelayMs: 0 },
+        agents: {
+          [agent]: marketplace
+            ? { model: 'test/primary', displayName: 'MarketVisible' }
+            : { model: models },
+        },
+        ...(marketplace
+          ? {
+              preset: 'market',
+              presets: {
+                market: { marketplace: { agents: ['team/market'] } },
+              },
+            }
+          : {}),
+      });
+      const { ctx, promptHooks, retryHooks } = makeCtx(projectDir);
+      if (marketplace) {
+        ctx.session.update = async () => ({});
+        ctx.session.get = async () => ({
+          id: 'ses_static_fallback',
+          parentID: 'ses_parent',
+          directory: projectDir,
+          agent,
+        });
+      }
+      const switches: Array<{ sessionID: string; model: unknown }> = [];
+      ctx.session.switchModel = async (input) => {
+        switches.push(input);
+      };
+      const inferenceViews = spyOn(agentFactory, 'createAgentInferenceViews');
+      let cleanup: (() => Promise<void>) | undefined;
+      try {
+        cleanup = await createV2Setup()(ctx);
+        const prompt = promptHooks[0];
+        const retry = retryHooks[0];
+        if (!prompt || !retry)
+          throw new Error('prompt/retry hook not captured');
+        await prompt({
+          sessionID: 'ses_static_fallback',
+          messageID: 'msg_static_fallback',
+          prompt: { text: 'hello' },
+        } as never);
+        const event = {
+          sessionID: 'ses_static_fallback',
+          agent,
+          model: { providerID: 'test', id: 'primary' },
+          error: {
+            type: 'provider.rate-limit',
+            status: 429,
+            message: 'rate limit',
+          },
+          decision: { retry: false },
+        };
+        await retry(event as never);
+        expect(switches).toEqual([
+          {
+            sessionID: 'ses_static_fallback',
+            model: { providerID: 'test', id: 'backup', variant: 'high' },
+          },
+        ]);
+        expect(event.decision).toEqual({ retry: true, delay: 0 });
+        // Static retry consumes the registered chain, including its variant.
+        if (!marketplace) expect(inferenceViews).toHaveBeenCalledTimes(0);
+      } finally {
+        inferenceViews.mockRestore();
+        await cleanup?.();
+      }
+    },
+    20_000,
+  );
 
   test('a sidebar consumer keeps the profile seed', async () => {
     await writeProjectConfig({

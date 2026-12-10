@@ -43,6 +43,7 @@ import {
   isCopilotProvider,
 } from '../hooks/chat-headers';
 import { isCommandEnabled } from '../hooks/command-hook-utils';
+import type { createCouncilSeatHook } from '../hooks/council-seats';
 import type { ForegroundFallbackManager } from '../hooks/foreground-fallback';
 import {
   COUNCIL_INJECT_METADATA_KEY,
@@ -96,6 +97,7 @@ import {
   subagentArgsToV1,
   toolNameToV1,
   v1ArgsToSubagent,
+  wrapCouncilSubagent,
 } from './delegation';
 import { mapV2EventToV1 } from './event-adapter';
 import { buildV2EventSubscriptionTypes } from './event-subscription';
@@ -123,6 +125,8 @@ import type {
 } from './session-presets';
 import {
   createSessionSubmit,
+  MARKER_PREFIX,
+  type MarkerMatch,
   replayMarkerExpansions,
   type V1CommandBeforeHook,
   type V2CommandSubmit,
@@ -149,24 +153,20 @@ export function wrapCommandMarker(name: string, args: string): string {
   return `<omos-cmd-command data-name="${name}">${args}</omos-cmd-command>`;
 }
 
-// Whole-text anchored: v2 writes the marker as the entire submitted prompt,
-// so whole-text anchoring is the contract. A user-typed embedded marker must
-// not hijack dispatch in the merged session context hook.
-const COMMAND_MARKER_PATTERN =
-  /^\s*<omos-cmd-command\s+data-name="([\w.-]+)">([\s\S]*?)<\/omos-cmd-command>\s*$/;
-
-export interface ParsedCommandMarker {
-  name: string;
-  args: string;
-}
+// v2 writes the marker as the entire submitted prompt, so it must end the
+// text and only MARKER_PREFIX annotations may precede it. A user-typed
+// embedded marker must not hijack dispatch in the merged context hook.
+const COMMAND_MARKER_PATTERN = new RegExp(
+  String.raw`${MARKER_PREFIX}<omos-cmd-command\s+data-name="([\w.-]+)">([\s\S]*?)<\/omos-cmd-command>\s*$`,
+  'u',
+);
 
 /** Parse the generic command marker from a message text, if present. */
-export function parseCommandMarker(
-  text: string,
-): ParsedCommandMarker | undefined {
+export function parseCommandMarker(text: string): MarkerMatch | undefined {
   const match = text.match(COMMAND_MARKER_PATTERN);
   if (!match) return undefined;
-  return { name: match[1], args: match[2] };
+  const [, prefix, name, args] = match;
+  return { name, args, ...(prefix.trim() ? { prefix } : {}) };
 }
 
 /** Register one v1 synth command on a v2 command draft. Uses `add` when
@@ -1160,6 +1160,100 @@ async function readFinalizedAgentPermissions(
       effect: rule.effect,
     };
   });
+}
+
+function isPermissionEffect(
+  value: unknown,
+): value is V2PermissionRule['effect'] {
+  return value === 'allow' || value === 'ask' || value === 'deny';
+}
+
+function parseOpenCodePermissionRules(raw: unknown): V2PermissionRule[] {
+  if (isPermissionEffect(raw)) {
+    return [{ action: '*', resource: '*', effect: raw }];
+  }
+  if (Array.isArray(raw)) {
+    return raw.flatMap((entry) =>
+      isRecord(entry) &&
+      typeof entry.action === 'string' &&
+      typeof entry.resource === 'string' &&
+      isPermissionEffect(entry.effect)
+        ? [
+            {
+              action: entry.action,
+              resource: entry.resource,
+              effect: entry.effect,
+            },
+          ]
+        : [],
+    );
+  }
+  if (!isRecord(raw)) return [];
+  const rules: V2PermissionRule[] = [];
+  for (const [tool, value] of Object.entries(raw)) {
+    if (isPermissionEffect(value)) {
+      for (const target of v1PermKeyToV2(tool)) {
+        rules.push({ ...target, effect: value });
+      }
+    } else if (isRecord(value)) {
+      for (const [resource, effect] of Object.entries(value)) {
+        if (!isPermissionEffect(effect)) continue;
+        for (const target of v1PermKeyToV2(tool)) {
+          rules.push({ action: target.action, resource, effect });
+        }
+      }
+    }
+  }
+  return rules;
+}
+
+function readHostConfigPermissionContext(
+  directory: string,
+  agent: string,
+  identities: Readonly<Record<string, string>>,
+): {
+  globalRules: V2PermissionRule[];
+  perAgentRules: V2PermissionRule[];
+} {
+  try {
+    const merged = loadMergedOpenCodeConfig(directory);
+    const globalRules = [
+      ...parseOpenCodePermissionRules(merged.permission),
+      ...parseOpenCodePermissionRules(merged.permissions),
+    ];
+    if (globalRules.length === 0) {
+      return { globalRules: [], perAgentRules: [] };
+    }
+    // Canonical agent rules come before display-alias rules so the visible
+    // agent's own override wins under last-match-wins without leaking back
+    // onto the canonical identity.
+    const candidateNames: string[] = [];
+    for (const [canonical, display] of Object.entries(identities)) {
+      if (
+        display === agent &&
+        canonical !== agent &&
+        !candidateNames.includes(canonical)
+      ) {
+        candidateNames.push(canonical);
+      }
+    }
+    if (!candidateNames.includes(agent)) candidateNames.push(agent);
+    const perAgentRules: V2PermissionRule[] = [];
+    for (const section of [merged.agent, merged.agents]) {
+      if (!isRecord(section)) continue;
+      for (const name of candidateNames) {
+        const entry = section[name];
+        if (!isRecord(entry)) continue;
+        perAgentRules.push(
+          ...parseOpenCodePermissionRules(entry.permission),
+          ...parseOpenCodePermissionRules(entry.permissions),
+        );
+      }
+    }
+    return { globalRules, perAgentRules };
+  } catch {
+    return { globalRules: [], perAgentRules: [] };
+  }
 }
 
 /** Finalized host agent inventory, in native default-first order. */
@@ -2767,10 +2861,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // swapped here and projected to the sidebar through the existing
       // tui-state writer. Failure is honest: no swap, one logged cause.
       //
-      // Only consumers that read a runtime profile pay for the seed:
-      // session-preset routing, the sidebar projection, or the native retry
-      // fallback. Otherwise every agent keeps its startup-registered static
-      // settings, including request options and `inheritModelFrom`.
+      // Static fallback uses finalized chains; keep refreshing for active
+      // Marketplace candidates and live config without seeding unused views.
       let currentProfiles: V2AgentRuntimeProfiles = {};
       let registeredProfiles: V2AgentRuntimeProfiles = {};
       // Host model catalog cache for stale-pin invalidation (issue #1689).
@@ -2782,7 +2874,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const runtimeProfilesNeeded =
         presetRoutingEnabled ||
         sidebarEnabled ||
-        typeof v1Hooks['v2.session.retry'] === 'function';
+        ((liveRefreshEnabled || registryBridge.hasSelectedMarketplaceAgents) &&
+          typeof v1Hooks['v2.session.retry'] === 'function');
       const factoryRefreshProfiles = v1Hooks['v2.refreshProfiles'] as
         | ((options?: {
             allowInvalidFallback?: boolean;
@@ -2931,9 +3024,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             );
           }
         } else {
-          log(
-            '[v2] runtime profiles not seeded: no preset, sidebar or retry consumer',
-          );
+          log('[v2] runtime profiles not seeded: no active profile consumer');
         }
       } catch (err) {
         log('[v2] config watcher registration failed', String(err));
@@ -3005,6 +3096,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     directory,
                     schemaFor(def),
                     ctx.permission,
+                    name === 'ast_grep_search' || name === 'ast_grep_replace'
+                      ? ctx.session
+                      : undefined,
                   ),
                 );
               } catch (err) {
@@ -3662,12 +3756,20 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 };
               }) => string | undefined)
             | undefined;
+          const councilSeats = v1Hooks['v2.councilSeats'] as
+            | ReturnType<typeof createCouncilSeatHook>
+            | undefined;
+          const prepareCouncil = councilSeats?.prepare;
           const captures = presetRoutingEnabled
             ? new Map<string, SessionTeamAdmission>()
             : undefined;
           const captureKey = (parentID: string, callID: string) =>
             JSON.stringify([parentID, callID]);
           let nativePresetWrapperReady = false;
+          let councilWrapperReady = false;
+          disposers.push(() => {
+            councilWrapperReady = false;
+          });
           if (captures) disposers.push(() => captures.clear());
           const rememberCapture = (
             key: string,
@@ -3813,9 +3915,18 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             after,
             resolvePresetRouting,
           );
-          if (before) {
+          if (before || councilSeats) {
             const reg = await ctx.tool.hook('execute.before', async (event) => {
               try {
+                if (
+                  event.tool === DELEGATION_TOOL_V2 &&
+                  isRecord(event.input) &&
+                  typeof event.input.agent === 'string' &&
+                  councilSeats?.isCouncilAgent(event.input.agent) &&
+                  !councilWrapperReady
+                ) {
+                  throw new Error('Native Council seat wrapper unavailable');
+                }
                 await bridges.beforeBridge(event as never);
               } catch (err) {
                 captures?.delete(captureKey(event.sessionID, event.id));
@@ -3840,28 +3951,45 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             });
             disposers.push(() => reg.dispose());
           }
-          // Native delegation keeps session-frozen preset routing. Off leaves
-          // the host executor untouched.
-          if (before && presetRoutingEnabled) {
+          // The preset wrapper consumes admission before Council's native join;
+          // no call capture is retained while the discussion is still running.
+          if ((before && presetRoutingEnabled) || prepareCouncil) {
             try {
-              const { wrapSessionPresetSubagent } = await import(
-                './session-presets'
-              );
+              const wrapSessionPresetSubagent =
+                before && presetRoutingEnabled
+                  ? (await import('./session-presets'))
+                      .wrapSessionPresetSubagent
+                  : undefined;
               const presets = sessionPresets;
               const profiles = sessionProfileBridge;
-              if (!presets || !profiles)
+              if (wrapSessionPresetSubagent && (!presets || !profiles))
                 throw new Error('Session preset routing unavailable');
               const wrapped = new WeakSet<object>();
               const reg = await ctx.tool.transform((draft) => {
                 nativePresetWrapperReady = false;
+                councilWrapperReady = false;
                 try {
                   draft.update(DELEGATION_TOOL_V2, (tool) => {
-                    if (tool.execute && wrapped.has(tool.execute)) {
-                      nativePresetWrapperReady = true;
+                    if (!tool.execute) return;
+                    if (wrapped.has(tool.execute)) {
+                      nativePresetWrapperReady = Boolean(
+                        wrapSessionPresetSubagent,
+                      );
+                      councilWrapperReady = Boolean(prepareCouncil);
+                      return;
                     }
-                    if (tool.execute && !wrapped.has(tool.execute)) {
-                      const execute = wrapSessionPresetSubagent({
-                        execute: tool.execute,
+                    let execute = tool.execute;
+                    if (prepareCouncil) {
+                      execute = wrapCouncilSubagent({
+                        execute,
+                        prepare: prepareCouncil,
+                      });
+                    }
+                    // Preset admission must be consumed before Council's join,
+                    // so its capture is not retained for the whole discussion.
+                    if (wrapSessionPresetSubagent && presets && profiles) {
+                      execute = wrapSessionPresetSubagent({
+                        execute,
                         presets,
                         capture: captureTeam,
                         effectiveBinding: profiles.effectiveBinding,
@@ -3879,18 +4007,22 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                             record,
                           ),
                       });
-                      wrapped.add(execute);
-                      tool.execute = execute;
                       nativePresetWrapperReady = true;
                     }
+                    wrapped.add(execute);
+                    tool.execute = execute;
+                    councilWrapperReady = Boolean(prepareCouncil);
                   });
                 } catch (err) {
-                  log('[v2] preset wrapper failed', String(err));
+                  nativePresetWrapperReady = false;
+                  councilWrapperReady = false;
+                  log('[v2] delegation wrapper failed', String(err));
                 }
               });
               disposers.push(() => reg.dispose());
             } catch (err) {
               nativePresetWrapperReady = false;
+              councilWrapperReady = false;
               log('[v2] tool transform registration failed', String(err));
             }
           }
@@ -3900,6 +4032,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           });
         } catch (err) {
           log('[v2] tool.hook registration failed', String(err));
+          if (v1Hooks['v2.councilSeats']) throw err;
         }
 
         // ── Event stream ──
@@ -3934,7 +4067,17 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       agent,
                     );
                     if (finalized) {
-                      return registry.compileChildPermissions(agent, finalized);
+                      const hostPermissionContext =
+                        readHostConfigPermissionContext(
+                          directory,
+                          agent,
+                          registry.identities,
+                        );
+                      return registry.compileChildPermissions(
+                        agent,
+                        finalized,
+                        hostPermissionContext,
+                      );
                     }
                   } catch (err) {
                     log(

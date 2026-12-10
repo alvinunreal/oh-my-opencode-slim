@@ -281,6 +281,149 @@ describe('KittyMultiplexer', () => {
     expect(result).toEqual({ success: false, error: 'hard' });
   });
 
+  test('spawnPane retries without --next-to when kitten rejects --next-to', async () => {
+    crossSpawnMock.mockImplementation((command: string[]) => {
+      if (command[0] === 'which' && command[1] === 'kitten') {
+        return createSpawnResult(0, '/usr/bin/kitten\n');
+      }
+      if (command.includes('launch')) {
+        if (command.some((arg) => arg.startsWith('--next-to='))) {
+          return createSpawnResult(1, '', 'Error: Unknown option: --next-to\n');
+        }
+        return createSpawnResult(0, '42\n');
+      }
+      return createSpawnResult();
+    });
+    const { KittyMultiplexer } = await importFreshKitty();
+    const kitty = new KittyMultiplexer();
+
+    const result = await kitty.spawnPane(
+      'session-1',
+      'First worker',
+      'http://localhost:4096',
+      '/repo',
+    );
+
+    expect(result).toEqual({ success: true, paneId: '42' });
+
+    const launches = kittyCommands().filter((command) =>
+      command.includes('launch'),
+    );
+    expect(launches).toHaveLength(2);
+    expect(launches[0]).toContain(`--next-to=id:${PARENT_WINDOW_ID}`);
+    expect(launches[1]).not.toContain(`--next-to=id:${PARENT_WINDOW_ID}`);
+    expect(launches[1]).toContain(`--match=window_id:${PARENT_WINDOW_ID}`);
+    expect(launches[1]).toContain('--location=after');
+    expect(launches[1]).toContain('--keep-focus');
+
+    // Subsequent spawns skip --next-to immediately without another failed launch.
+    crossSpawnMock.mockClear();
+    const second = await kitty.spawnPane(
+      'session-2',
+      'Second worker',
+      'http://localhost:4096',
+      '/repo',
+    );
+
+    expect(second).toEqual({ success: true, paneId: '42' });
+    const secondLaunches = kittyCommands().filter((command) =>
+      command.includes('launch'),
+    );
+    expect(secondLaunches).toHaveLength(1);
+    expect(secondLaunches[0]).not.toContain(`--next-to=id:${PARENT_WINDOW_ID}`);
+    expect(secondLaunches[0]).toContain(
+      `--match=window_id:${PARENT_WINDOW_ID}`,
+    );
+  });
+
+  test('spawnPane does not retry without --next-to on unrelated launch errors', async () => {
+    crossSpawnMock.mockImplementation((command: string[]) => {
+      if (command[0] === 'which' && command[1] === 'kitten') {
+        return createSpawnResult(0, '/usr/bin/kitten\n');
+      }
+      if (command.includes('launch')) {
+        return createSpawnResult(1, '', 'Error: Unknown option: --bogus\n');
+      }
+      return createSpawnResult();
+    });
+    const { KittyMultiplexer } = await importFreshKitty();
+    const kitty = new KittyMultiplexer();
+
+    const result = await kitty.spawnPane(
+      'session-1',
+      'First worker',
+      'http://localhost:4096',
+      '/repo',
+    );
+
+    expect(result).toEqual({ success: false, error: 'hard' });
+    const launches = kittyCommands().filter((command) =>
+      command.includes('launch'),
+    );
+    expect(launches).toHaveLength(1);
+  });
+
+  test('spawnPane returns hard failure when fallback launch without --next-to also fails', async () => {
+    crossSpawnMock.mockImplementation((command: string[]) => {
+      if (command[0] === 'which' && command[1] === 'kitten') {
+        return createSpawnResult(0, '/usr/bin/kitten\n');
+      }
+      if (command.includes('launch')) {
+        if (command.some((arg) => arg.startsWith('--next-to='))) {
+          return createSpawnResult(1, '', 'Error: Unknown option: --next-to\n');
+        }
+        return createSpawnResult(1, '', 'No matching tab');
+      }
+      return createSpawnResult();
+    });
+    const { KittyMultiplexer } = await importFreshKitty();
+    const kitty = new KittyMultiplexer();
+
+    const result = await kitty.spawnPane(
+      'session-1',
+      'First worker',
+      'http://localhost:4096',
+      '/repo',
+    );
+
+    expect(result).toEqual({ success: false, error: 'hard' });
+    const launches = kittyCommands().filter((command) =>
+      command.includes('launch'),
+    );
+    expect(launches).toHaveLength(2);
+  });
+
+  test('spawnPane does not retry without --next-to if stdout already returned a window id', async () => {
+    crossSpawnMock.mockImplementation((command: string[]) => {
+      if (command[0] === 'which' && command[1] === 'kitten') {
+        return createSpawnResult(0, '/usr/bin/kitten\n');
+      }
+      if (command.includes('launch')) {
+        return createSpawnResult(
+          1,
+          '99\n',
+          'Error: Unknown option: --next-to\n',
+        );
+      }
+      return createSpawnResult();
+    });
+    const { KittyMultiplexer } = await importFreshKitty();
+    const kitty = new KittyMultiplexer();
+
+    const result = await kitty.spawnPane(
+      'session-1',
+      'First worker',
+      'http://localhost:4096',
+      '/repo',
+    );
+
+    expect(result).toEqual({ success: false, error: 'hard' });
+    const launches = kittyCommands().filter((command) =>
+      command.includes('launch'),
+    );
+    expect(launches).toHaveLength(1);
+  });
+
   test('closePane issues send-key then close-window by window id', async () => {
     const { KittyMultiplexer } = await importFreshKitty();
     const kitty = new KittyMultiplexer();

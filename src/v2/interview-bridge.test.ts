@@ -316,6 +316,43 @@ describe('v2 interview bridge', () => {
     bridge.dispose();
   });
 
+  test('expands interview and implement markers behind an annotation', async () => {
+    for (const [name, marker] of [
+      ['interview', markerText('idea')],
+      ['implement', '<omos-implement-command>idea</omos-implement-command>'],
+    ]) {
+      const bridge = createV2InterviewBridge(createContext());
+      const handler = mock(async (_input: any, output: any) => {
+        output.parts.push({ type: 'text', text: 'expanded' });
+      });
+      bridge.service.handleCommandExecuteBefore = handler;
+      const message = {
+        id: `tagged-${name}`,
+        role: 'user',
+        content: [{ type: 'text', text: `§1232§ ${marker}` }],
+      };
+
+      await bridge.handleContext({
+        sessionID: 'ses_tagged',
+        agent: 'orchestrator',
+        model: {},
+        system: [],
+        tools: {},
+        messages: [message],
+      });
+
+      expect(handler.mock.calls[0]?.[0]).toEqual({
+        command: name,
+        sessionID: 'ses_tagged',
+        arguments: 'idea',
+      });
+      expect(message.content).toEqual([
+        { type: 'text', text: '§1232§ expanded' },
+      ]);
+      bridge.dispose();
+    }
+  });
+
   test('embedded interview markers are not dispatched (whole-text anchor)', async () => {
     const synthetic = mock(async () => ({}));
     const bridge = createV2InterviewBridge(createContext({ synthetic }), {

@@ -258,10 +258,10 @@ Use the lightest workflow: verify direct work; reconcile every writer before fin
 ## Council Mode
 
 When the conversation calls for multi-model consensus, run this procedure:
-1. Include brief context in each seat prompt (seats receive only their prompt).
-2. Ask these seats in parallel: councillor-a, councillor-b — one subagent() call per seat, agent=<exact name>; seats use their preset models.
-3. Collect replies; retry empty seats once; mark missing seats; do not wait on stragglers.
-4. Call subagent(agent='council', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line of returned sessionIDs>) — the harness attaches verified responses; do not paste them.
+1. Give each seat the question and relevant context.
+2. Ask these seats in parallel: councillor-a, councillor-b; use their preset models.
+3. List every dispatched seat's returned sessionID in one final 'Seats: <id, id>' line.
+4. Call subagent(agent='council', prompt=<question + that line>); the harness waits for all listed seats and attaches final replies.
 </system-reminder>"
 ,
         "type": "text",
