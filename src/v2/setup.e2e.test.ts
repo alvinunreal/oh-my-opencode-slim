@@ -2427,6 +2427,7 @@ describe('createV2Setup e2e', () => {
 
     await expect(createV2Setup()(ctx)).rejects.toBe(failure);
     expect(calls.toolBeforeCb).toBeUndefined();
+    expect(calls.hooks).not.toContain('session:generate');
     expect(calls.disposed).toEqual(
       expect.arrayContaining([
         'mcp.transform',
@@ -2435,7 +2436,6 @@ describe('createV2Setup e2e', () => {
         'skill.transform',
         'session.hook:prompt',
         'session.hook:context',
-        'session.hook:generate',
         'session.hook:model.request',
         'session.hook:compaction',
       ]),
