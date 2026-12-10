@@ -57,10 +57,11 @@ import {
   type MessageTransformView,
   resolveView,
 } from '../message-transform-view';
+import { GOAL_POINTER_METADATA_KEY } from '../prompt-tags';
 import type { MessagePart, MessageWithParts } from '../types';
 import { BACKGROUND_JOB_BOARD_METADATA_KEY } from '../volatile-message';
 
-export const GOAL_POINTER_METADATA_KEY = 'oh-my-opencode-slim.deepworkGoal';
+export { GOAL_POINTER_METADATA_KEY } from '../prompt-tags';
 
 /** Bound on the mtime cache (FIFO eviction), mirroring the prompt bridge. */
 const MAX_TRACKED_HEADS = 256;

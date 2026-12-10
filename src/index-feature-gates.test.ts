@@ -152,10 +152,17 @@ describe('plugin feature gates through exported hooks', () => {
             parts: [{ type: 'text', text: 'run a council on this design' }],
           },
         ];
-        await hooks['experimental.chat.messages.transform']?.(
-          {} as never,
-          { messages } as never,
-        );
+        await (
+          hooks['experimental.chat.messages.transform'] as
+            | ((
+                input: never,
+                output: never,
+                hints: { isCouncilCaller: (agent: string) => boolean },
+              ) => Promise<void>)
+            | undefined
+        )?.({} as never, { messages } as never, {
+          isCouncilCaller: (agent) => agent === 'orchestrator',
+        });
         expect(JSON.stringify(messages).includes('## Council Mode')).toBe(
           injectsProcedure,
         );

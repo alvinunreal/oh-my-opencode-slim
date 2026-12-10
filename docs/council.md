@@ -33,22 +33,21 @@ synthesizes their outputs into one answer.
 
 Each councillor in a preset is registered as a dynamic subagent named
 `councillor-<name>` (e.g. `councillor-alpha`, `councillor-beta`), each
-with its own configured model. The orchestrator dispatches all councillors
+with its own configured model. The primary agent dispatches all councillors
 in parallel via the host's native `subagent()` tool at depth 1, and each
 councillor appears as its own TUI pane.
 
 A seat session receives only the prompt it is dispatched with — nothing else
-from the parent conversation — so the orchestrator embeds a brief summary of
+from the parent conversation, so the primary embeds a brief summary of
 the needed context into each seat prompt. Councillors do have read-only
 codebase tools (read/glob/grep and friends); that boundary is enforced by
 permission config, never by prompt text.
 
-After dispatching the seats, the orchestrator calls the council agent with
+After dispatching the seats, the primary calls the council agent with
 the question plus a final `Seats: <id, id>` line listing every returned
 session ID. The harness waits on those exact native child executions, then
 attaches each seat's verified final response before the synthesizer runs.
-The orchestrator never re-types the seat text, and the council agent itself
-waits for no one: it has no tools and starts from the verified context.
+The council agent receives the verified context directly and has no tools.
 
 > The seat hook verifies each exact `ses_` reference against the calling
 > parent before waiting. It attaches only terminal answers from rounds older
@@ -58,15 +57,15 @@ waits for no one: it has no tools and starts from the verified context.
 
 ### Who dispatches whom
 
-The **orchestrator** dispatches all councillor seats and the council
+The **primary agent** dispatches all councillor seats and the council
 synthesizer — the council agent itself dispatches nobody (it has no tools):
 
 ```text
-User / Orchestrator
+User / Primary agent
         |
         +--> subagent(): councillor-alpha (configured model)   } dispatched
         +--> subagent(): councillor-beta  (configured model)   } in parallel
-        +--> subagent(): councillor-gamma (configured model)   } by the orchestrator
+        +--> subagent(): councillor-gamma (configured model)   } by the primary
         |
         v
 subagent(agent='council', prompt=<question + 'Seats: <id, id>' line>)
@@ -135,11 +134,17 @@ Add a council model and at least one council preset to your plugin config:
 
 Ask for a council in your message. Council Mode is **keyword-triggered**:
 `council-inject` attaches the procedure and exact seat names to the first
-matching Orchestrator user message in retained history. There is no standing
-seat list in the Orchestrator prompt. Later matches reuse the same block.
+matching user message attributed to a visible primary in the host's agent
+catalog. Slim Orchestrator is optional; OpenCode Build or a custom primary can
+use the same workflow. Native permissions still authorize every delegation,
+including dispatch to hidden seats. The seat list is not in the standing
+prompt; later matches reuse the first block.
 The matcher skips fenced and inline code and does not trigger on slash
 commands. An incidental or negated mention can also attach the procedure;
 the hook does not dispatch agents.
+
+If the native agent catalog lookup fails, the Council request stops before
+inference. Retry the request after the host recovers; no plugin reload is needed.
 
 - **English**: `council` / `@council`, `councillor`, `consensus`,
   `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
@@ -332,7 +337,7 @@ prompt** (not the user prompt):
 
 ### Invocation
 
-Use a [trigger keyword](#quick-setup) in an Orchestrator message:
+Use a [trigger keyword](#quick-setup) in a message to the primary agent:
 
 ```text
 Should we use a job queue or an outbox pattern here? Get a council's opinion.
@@ -354,7 +359,7 @@ still dispatchable by name). The OMO-Slim sidebar also hides `council`,
 `councillor`, and every `councillor-<seat>` row by default; set
 `sidebarShowHiddenAgents: true` to render those rows. As they complete,
 their responses stream into
-the panes. The orchestrator calls the council agent with a `Seats: <id, id>`
+the panes. The primary calls the council agent with a `Seats: <id, id>`
 line of the dispatch-returned session IDs. The harness waits for those native
 executions to settle, then attaches the collected terminal responses to that
 single call; the council agent synthesizes the report.

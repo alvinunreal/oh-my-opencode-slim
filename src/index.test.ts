@@ -3023,10 +3023,16 @@ describe('plugin config model inheritance', () => {
         ],
       };
       try {
-        await hooks['experimental.chat.messages.transform']?.(
-          {},
-          transcript as never,
-        );
+        const transform = hooks['experimental.chat.messages.transform'] as
+          | ((
+              input: object,
+              output: typeof transcript,
+              hints: { isCouncilCaller: (agent: string) => boolean },
+            ) => Promise<void>)
+          | undefined;
+        await transform?.({}, transcript, {
+          isCouncilCaller: (agent) => agent === 'orchestrator',
+        });
         const injected = transcript.messages[0].parts.find((part) =>
           isTaggedPart(part as never, COUNCIL_INJECT_METADATA_KEY),
         );

@@ -755,10 +755,14 @@ class Host {
     );
     return text ? data<T>(JSON.parse(text)) : (undefined as T);
   }
-  async create(title: string, parentID?: string) {
+  async create(
+    title: string,
+    parentID?: string,
+    agent: string | null = parentID ? 'explorer' : 'orchestrator',
+  ) {
     return this.request<Session>('/api/session', {
       title,
-      agent: parentID ? 'explorer' : 'orchestrator',
+      ...(agent === null ? {} : { agent }),
       model: { providerID: 'capture', id: parentID ? 'child' : 'parent' },
       ...(parentID
         ? { parentID }
@@ -1743,13 +1747,20 @@ async function councilAndObserver(
   const host = new Host(root, model);
   const config: RecordValue = {
     ...pluginConfig('off'),
-    disabled_agents: ['explorer', 'designer', 'fixer'],
+    disabled_agents: [
+      'orchestrator',
+      'explorer',
+      'oracle',
+      'designer',
+      'fixer',
+      'councillor',
+    ],
+    replaceBuiltinSubagents: false,
     disabled_hooks: pluginConfig('off').disabled_hooks.filter(
       (name) => name !== 'council-inject',
     ),
     image_routing: 'auto',
     agents: {
-      orchestrator: { skills: [] },
       observer: { skills: [] },
       council: { displayName: 'judge', skills: [] },
       councillor: { skills: [] },
@@ -1764,11 +1775,14 @@ async function councilAndObserver(
       },
     },
   };
+  const createParent = (title: string) => host.create(title, undefined, null);
   await host.configure(installed, 'off', config);
   const nativeConfig = {
     ...hostConfig(installed, model),
+    default_agent: 'build',
     agents: {
-      orchestrator: {
+      build: {
+        system: 'Native Build fixture system.',
         permissions: [
           { action: 'subagent', resource: '*', effect: 'deny' },
           ...[
@@ -1800,18 +1814,42 @@ async function councilAndObserver(
     await host.start();
     await checkCase(
       results,
-      'off: native delegation permissions filter the roster and enforce denial',
+      'off: native Build owns the default, system and delegation permissions',
       async () => {
-        const parent = await host.create('Native delegation policy');
+        const agents = await poll('Council and Observer catalog', async () => {
+          const list = await host.request<Array<{ id: string }>>('/api/agent');
+          return list.some(({ id }) => id === 'judge') &&
+            list.some(({ id }) => id === 'observer')
+            ? list
+            : undefined;
+        });
+        assert(
+          !agents.some(({ id }) => id === 'orchestrator'),
+          'Disabled Slim primary is still registered',
+        );
+        assert.equal(agents[0]?.id, 'build');
+        assert(
+          !agents.some(({ id }) =>
+            [
+              'orchestrator',
+              'councillor',
+              'oracle',
+              'explorer',
+              'designer',
+              'fixer',
+            ].includes(id),
+          ),
+        );
+        const parent = await createParent('Native delegation policy');
         const offset = model.requests.length;
         const messages = await host.runTools(
           parent.id,
-          [subagent('Must not execute', { agent: 'oracle' })],
+          [subagent('Must not execute', { agent: 'general' })],
           'DENIED_DELEGATION_FINISHED',
         );
         const [denied] = toolParts(messages, 'subagent');
         assert.equal(denied?.state?.status, 'error');
-        assert.equal(denied?.state?.input?.agent, 'oracle');
+        assert.equal(denied?.state?.input?.agent, 'general');
         assert.equal(object(denied?.state?.error).type, 'permission.rejected');
         assert.equal(host.children(parent.id).length, 0);
         const request = model.requests
@@ -1825,13 +1863,23 @@ async function councilAndObserver(
         assert.match(description, /Available subagents:/);
         assert.match(description, /\n- observer: .*full file path/);
         assert.match(description, /\n- judge: /);
-        assert.doesNotMatch(description, /\n- (oracle|councillor-[^:]+): /);
+        assert.doesNotMatch(
+          description,
+          /\n- (general|explore|councillor-[^:]+): /,
+        );
         const system = JSON.stringify(
           request.messages.filter(({ role }) => role === 'system'),
         );
+        assert.equal(
+          system.split('Native Build fixture system.').length - 1,
+          1,
+        );
+        assert.doesNotMatch(system, /Orchestrator plans, delegates/);
         assert.doesNotMatch(system, /<Agents>/);
         assert.doesNotMatch(system, /## Council\b|Seats:|councillor-/);
         return {
+          nativeBuildDefault: true,
+          slimPrimaryAbsent: true,
           nativeRosterUsesDescriptions: true,
           deniedAgentCannotSpawn: true,
         };
@@ -1841,7 +1889,7 @@ async function councilAndObserver(
       results,
       'off: keyword-triggered Council with three native seats and joined synthesis bodies',
       async () => {
-        const parent = await host.create('Council without task tools');
+        const parent = await createParent('Council without task tools');
         const before = model.requests.length;
         const plain = model.plan('parent', [{ text: 'PLAIN_TURN_FINISHED' }]);
         await host.prompt(parent.id, `${plain}\nReview the proposed design.`);
@@ -1855,6 +1903,29 @@ async function councilAndObserver(
           JSON.stringify(untriggered.body),
           /## Council\b|Seats:|councillor-/,
         );
+        await host.request(`/api/session/${parent.id}/agent`, {
+          agent: 'general',
+        });
+        const nonPrimary = model.plan('parent', [
+          { text: 'NON_PRIMARY_TURN_FINISHED' },
+        ]);
+        await host.prompt(
+          parent.id,
+          `${nonPrimary}\nAn earlier request for a second opinion.`,
+        );
+        await host.contains(parent.id, 'NON_PRIMARY_TURN_FINISHED');
+        await host.idle(parent.id);
+        const nonPrimaryTurn = model.requests.find(
+          ({ plan }) => `[HARNESS:${plan}]` === nonPrimary,
+        );
+        assert(nonPrimaryTurn);
+        assert.doesNotMatch(
+          JSON.stringify(nonPrimaryTurn.body),
+          /## Council Mode/,
+        );
+        await host.request(`/api/session/${parent.id}/agent`, {
+          agent: 'build',
+        });
         const alpha = model.plan('child', [
           { text: 'COUNCIL_ALPHA_EVIDENCE', hold: 'council-alpha-ready' },
         ]);
@@ -1897,6 +1968,22 @@ async function councilAndObserver(
           requested.body.messages.filter(({ role }) => role === 'user'),
         );
         assert.equal(requestedUser.split('## Council Mode').length - 1, 1);
+        const userRequests = requested.body.messages.filter(
+          ({ role }) => role === 'user',
+        );
+        const oldRequest = userRequests.find((message) =>
+          JSON.stringify(message).includes(nonPrimary),
+        );
+        const newRequest = userRequests.find((message) =>
+          JSON.stringify(message).includes(review),
+        );
+        assert.deepEqual(
+          oldRequest,
+          nonPrimaryTurn.body.messages.find((message) =>
+            JSON.stringify(message).includes(nonPrimary),
+          ),
+        );
+        assert.match(JSON.stringify(newRequest), /## Council Mode/);
         assert.match(
           requestedUser,
           /When the conversation calls for multi-model consensus, run this procedure:/,
@@ -2059,6 +2146,7 @@ async function councilAndObserver(
           seats: seats.length,
           alias: 'judge',
           threeSeatSynthesisHasAllBodies: true,
+          historicalNonPrimaryMessageUnchanged: true,
           terminalSeatCountsWithoutSynthesis: [0, 1, 2],
           synthesisCalls: threeSynthesisRequests.length,
         };
@@ -2068,7 +2156,7 @@ async function councilAndObserver(
       results,
       'off: Council all seats terminal without usable evidence',
       async () => {
-        const parent = await host.create('Council all failed empty');
+        const parent = await createParent('Council all failed empty');
         const alphaFail = model.plan('child', [
           {
             text: 'ALPHA_FAILED',
@@ -2171,7 +2259,7 @@ async function councilAndObserver(
       results,
       'off: Council mixed terminal seats synthesize once with usable and no-response sections',
       async () => {
-        const parent = await host.create('Council mixed');
+        const parent = await createParent('Council mixed');
         const alpha = model.plan('child', [
           { text: 'COUNCIL_MIXED_ALPHA_EVIDENCE', hold: 'council-mixed-alpha' },
         ]);
@@ -2290,7 +2378,7 @@ async function councilAndObserver(
       results,
       'off: parent interrupt while the native Council join is pending',
       async () => {
-        const parent = await host.create('Council interrupt pending');
+        const parent = await createParent('Council interrupt pending');
         const alpha = model.plan('child', [
           { text: 'INTERRUPT_ALPHA_EVIDENCE', hold: 'council-interrupt-alpha' },
         ]);
@@ -2397,9 +2485,54 @@ async function councilAndObserver(
     );
     await checkCase(
       results,
+      'off: batched native inputs preserve the Council prefix on replay',
+      async () => {
+        const parent = await createParent('Council batched input');
+        const trigger = 'Get a second opinion on this design.';
+        await host.prompt(parent.id, trigger, {
+          delivery: 'steer',
+          resume: false,
+        });
+        const start = model.requests.length;
+        const first = model.plan('parent', [{ text: 'COUNCIL_BATCH_FIRST' }]);
+        await host.prompt(parent.id, `${first}\nInclude this follow-up.`, {
+          delivery: 'steer',
+        });
+        await host.contains(parent.id, 'COUNCIL_BATCH_FIRST');
+        await host.idle(parent.id);
+        const initial = model.requests
+          .slice(start)
+          .find(({ plan }) => `[HARNESS:${plan}]` === first);
+        assert(initial);
+        const input = initial.body.messages.filter(
+          ({ role }) => role === 'user',
+        );
+        assert.equal(input.length, 2);
+        assert.match(JSON.stringify(input[0]), /## Council Mode/);
+        assert.doesNotMatch(JSON.stringify(input[1]), /## Council Mode/);
+
+        const next = model.plan('parent', [{ text: 'COUNCIL_BATCH_REPLAYED' }]);
+        await host.prompt(parent.id, `${next}\nProceed.`);
+        await host.contains(parent.id, 'COUNCIL_BATCH_REPLAYED');
+        await host.idle(parent.id);
+        const replay = model.requests
+          .slice(start)
+          .find(({ plan }) => `[HARNESS:${plan}]` === next);
+        assert(replay);
+        assert.deepEqual(
+          replay.body.messages
+            .filter(({ role }) => role === 'user')
+            .slice(0, 2),
+          input,
+        );
+        return { promotedUserMessages: input.length, prefixUnchanged: true };
+      },
+    );
+    await checkCase(
+      results,
       'off: auto attachment relay and Observer native image read',
       async () => {
-        const parent = await host.create('Observer without task tools');
+        const parent = await createParent('Observer without task tools');
         // Valid 64x64 PNG, independent of any cloned source checkout.
         const image =
           'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATUlEQVR42u3PQQkAAAgAseuf0TBG8C0MVmBNvZaAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAwGUBYffAxH86nSMAAAAASUVORK5CYII=';

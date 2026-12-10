@@ -69,11 +69,13 @@ shares native command-marker submission between command and Interview paths.
   for supported request kinds when `chat-headers` is enabled.
 - `context` replays command markers, applies active message transforms and sets
   inference options. Native identity or stored `agent-switched` markers provide
-  user attribution; agent aliases do not rewrite user text.
-- `generate` reuses inference options without replaying message transforms.
+  user attribution. Council checks historical caller IDs against the native
+  primary catalog on demand. Agent aliases do not rewrite user text.
+- `generate` is only registered for inference options and does not replay
+  message transforms.
   The host owns system construction and serialization in both hooks. Slim does
   not append another Orchestrator prompt or flatten native system parts.
-- `compaction` strips Slim-tagged reminders without discarding native replay
+- With tagged injectors enabled, `compaction` strips their reminders without discarding native replay
   metadata or results. Council follows the host checkpoint template instead of
   its normal report format. When tagged content is present, the context bridge
   copies the last eligible part for one ephemeral cache hint, skipping volatile

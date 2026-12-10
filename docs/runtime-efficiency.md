@@ -69,6 +69,15 @@ hook, tool or utility barrels:
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
   removes its unusable wrapper agents. Each wrapper can omit its generated
   routing prompt without removing the tool.
+- The image relay loads only for `image_routing: "auto"`. Phase reminders
+  require the Slim Orchestrator. Deepwork goal and Council injections load
+  only when enabled.
+- Without consumers, Slim skips the associated message and tool work.
+  `generate` applies request options and does no work if the finalized agent
+  roster needs none; `compaction` is registered for tagged
+  injections, and `prompt` for admission and child permissions. With no
+  bundled skills to register or legacy disk copies to clean up, Slim skips its
+  skill transform.
 - Council seat assembly loads only when the Council agent is present. It wraps
   the native `subagent` executor with a cancellable join over the exact seats;
   the host still owns child creation, permissions, completion and recovery.

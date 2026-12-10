@@ -254,6 +254,9 @@ Closer settings override matching fields. Prompt files and the optional
 following OpenCode's directory discovery. See
 [Configuration](docs/configuration.md#config-files) for precedence and trust boundaries.
 
+To use Council and Observer without Slim's primary agent or optional runtime
+features, see [Minimal Setup](docs/configuration.md#minimal-setup).
+
 > [!TIP]
 > **Treat these presets as starting points, not recipes.** Models change fast
 > and presets go stale quickly. Build your own from the models you actually

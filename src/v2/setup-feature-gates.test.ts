@@ -20,6 +20,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as agentFactory from '../agents';
+import { CUSTOM_SKILLS } from '../cli/custom-skills-registry';
+import { DISABLED_HOOKS_VALUES } from '../config/schema';
 import { MarketplaceStore } from '../marketplace/store';
 import * as configWatch from './config-watch';
 import { sessionPresetRpc } from './preset-rpc';
@@ -232,6 +234,7 @@ function makeCtx(
     toolUpdates,
     beforeHooks,
     subagentTools,
+    skillCallbacks,
     hooks,
     contextHooks,
     promptHooks,
@@ -712,6 +715,119 @@ describe('v2 setup feature gates', () => {
       ]);
     } finally {
       await cleanup();
+    }
+  }, 20_000);
+
+  test.each([false, true])(
+    'minimal setup with image relay %s keeps only consumed request hooks',
+    async (auto) => {
+      await writeProjectConfig({
+        backgroundJobs: { mode: 'off' },
+        tui: false,
+        marketplace: { enabled: false },
+        interview: { enabled: false },
+        disabled_agents: [
+          'orchestrator',
+          'explorer',
+          'oracle',
+          'designer',
+          'fixer',
+        ],
+        disabled_hooks: DISABLED_HOOKS_VALUES,
+        disabled_commands: ['deepwork', 'reflect'],
+        disabled_skills: CUSTOM_SKILLS.map(({ name }) => name),
+        image_routing: auto ? 'auto' : 'direct',
+      });
+      const { ctx, hooks, skillCallbacks } = makeCtx(projectDir);
+      const cleanup = await createV2Setup()(ctx);
+      try {
+        expect(hooks.filter((hook) => hook.startsWith('session:'))).toEqual(
+          auto ? ['session:prompt', 'session:context'] : ['session:prompt'],
+        );
+        expect(hooks).not.toContain('tool:execute.before');
+        expect(hooks).not.toContain('tool:execute.after');
+        expect(skillCallbacks.size).toBe(0);
+      } finally {
+        await cleanup();
+      }
+    },
+    20_000,
+  );
+
+  test('Council recovers from a catalog failure without sending an unshaped request', async () => {
+    await writeProjectConfig({
+      backgroundJobs: { mode: 'off' },
+      tui: false,
+      marketplace: { enabled: false },
+      interview: { enabled: false },
+      disabled_agents: ['orchestrator', 'observer'],
+      disabled_hooks: DISABLED_HOOKS_VALUES.filter(
+        (name) => name !== 'council-inject',
+      ),
+      disabled_commands: ['deepwork', 'reflect'],
+      council: { presets: { default: { alpha: { model: 'test/seat' } } } },
+    });
+    const { ctx, contextHooks } = makeCtx(projectDir);
+    const list = spyOn(ctx.agent, 'list')
+      .mockRejectedValueOnce(new Error('temporary host catalog failure'))
+      .mockResolvedValue({ data: [{ id: 'build', mode: 'primary' }] });
+    ctx.session.update = async () => ({});
+    const inputs: string[] = [];
+    const messageID = (index: number) => `msg_catalog_${index}`;
+    ctx.session.context = async () =>
+      inputs.map((text, index) => ({
+        id: messageID(index),
+        type: 'user',
+        text,
+      }));
+
+    const request = () => ({
+      sessionID: 'ses_catalog_recovery',
+      agent: 'build',
+      model: {},
+      system: [],
+      tools: {},
+      messages: inputs.map((text, index) => ({
+        id: messageID(index),
+        role: 'user',
+        content: [{ type: 'text', text }],
+      })),
+    });
+
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const context = contextHooks[0];
+      if (!context) throw new Error('session:context hook not captured');
+      inputs.push('Review the design.');
+      await context(request() as never);
+      expect(list).not.toHaveBeenCalled();
+
+      inputs.push('Get a second opinion.', 'Ask the council.');
+      const failed = request();
+      await expect(context(failed as never)).rejects.toThrow(
+        'Council agent catalog unavailable',
+      );
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(failed.messages.every(({ content }) => content.length === 1)).toBe(
+        true,
+      );
+
+      const recovered = request();
+      await context(recovered as never);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(recovered.messages[1].content[1]?.text).toContain(
+        '## Council Mode',
+      );
+      expect(recovered.messages[0].content).toEqual(failed.messages[0].content);
+      expect(recovered.messages[2].content).toHaveLength(1);
+
+      const replay = request();
+      await context(replay as never);
+      expect(replay).toEqual(recovered);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await cleanup();
+      list.mockRestore();
     }
   }, 20_000);
 

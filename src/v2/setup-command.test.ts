@@ -13,6 +13,7 @@ import {
   SESSION_ID,
   userTurn,
 } from '../hooks/cache-safety-harness.test';
+import { createCouncilInjectHook } from '../hooks/council-inject';
 import { createDeepworkCommandHook } from '../hooks/deepwork';
 import {
   createPhaseReminderHook,
@@ -106,15 +107,16 @@ describe('attributeAgentsByHistory (marker-walk attribution)', () => {
     expect(attributeAgentsByHistory([]).size).toBe(0);
   });
 
-  test('a marker without previous leaves its pre-segment unmapped', () => {
+  test('a marker without previous does not assign the new agent to earlier user messages', () => {
     const map = attributeAgentsByHistory([
       user('a'),
       user('b'),
       marker('m', 'build'),
       user('c'),
     ]);
-    expect(map.has('a')).toBe(false);
-    expect(map.has('b')).toBe(false);
+    expect(map.has('a')).toBe(true);
+    expect(map.get('a')).toBeUndefined();
+    expect(map.get('b')).toBeUndefined();
     expect(map.get('c')).toBe('build');
   });
 
@@ -154,6 +156,70 @@ describe('attributeAgentsByHistory (marker-walk attribution)', () => {
     expect(map.size).toBe(1);
     expect(map.get('msg_1')).toBe('build');
   });
+});
+
+test('Council does not move a trigger into unknown history or a native shell result', async () => {
+  const hook = createCouncilInjectHook({
+    wording: {
+      tool: 'subagent',
+      agentParam: 'agent',
+      resumeParam: 'sessionID',
+    },
+    synthesisAgent: 'council',
+    seatNames: ['councillor-fixture'],
+  });
+  const original = { id: 'old', type: 'user', text: 'Get a second opinion' };
+  let history: Array<Record<string, unknown>> = [original];
+  const handler = createSessionContextHandler({
+    sessionContext: async () => history,
+    isCouncilCaller: async (_, agent) => agent === 'build',
+    messagesTransform: async (_, output, hints) => {
+      await hook['experimental.chat.messages.transform'](
+        {},
+        output,
+        undefined,
+        hints?.isCouncilCaller,
+      );
+    },
+  });
+  const message = (id: string, text: string) => ({
+    id,
+    role: 'user',
+    content: [{ type: 'text', text }],
+  });
+  const first = makeEvent([message(original.id, original.text)], {
+    agent: 'general',
+  });
+  await handler(first);
+  expect(first.messages[0].content).toHaveLength(1);
+
+  history = [
+    original,
+    { type: 'agent-switched', agent: 'build' },
+    { id: 'shell', type: 'shell' },
+    { id: 'new', type: 'user' },
+  ];
+  const second = makeEvent(
+    [
+      message(original.id, original.text),
+      message('shell', 'Mention council'),
+      message('new', 'Continue'),
+    ],
+    { agent: 'build' },
+  );
+  await handler(second);
+  expect(second.messages[0].content).toEqual(first.messages[0].content);
+  expect(second.messages.map(({ content }) => content.length)).toEqual([
+    1, 1, 1,
+  ]);
+
+  const third = makeEvent(
+    [message(original.id, original.text), message('new', 'Get a council')],
+    { agent: 'build' },
+  );
+  await handler(third);
+  expect(third.messages[0].content).toEqual(first.messages[0].content);
+  expect(third.messages[1].content[1]?.text).toContain('## Council Mode');
 });
 
 describe('command marker wrap/parse', () => {
@@ -672,8 +738,6 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
   ].join('\n');
   const refusalHandler = (refusalRecovery: (id: string) => unknown) =>
     createSessionContextHandler({
-      interviewHandleContext: async () => {},
-      messagesTransform: async () => {},
       refusalRecovery,
     } as never);
 

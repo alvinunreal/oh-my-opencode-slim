@@ -204,7 +204,7 @@ describe('RuntimeConfig', () => {
       disabled_agents: ['librarian', 'orchestrator'],
     });
     const disabled = runtime.disabledAgents;
-    expect(disabled).toEqual(new Set(['explorer']));
+    expect(disabled).toEqual(new Set(['explorer', 'orchestrator']));
     expect(runtime.disabledAgents).toBe(disabled);
     RuntimeConfig.init(DIRECTORY, { disabled_agents: ['observer'] });
     expect(runtime.disabledAgents).toEqual(new Set(['observer']));
@@ -643,8 +643,9 @@ describe('RuntimeConfig', () => {
     expect(runtime.compactSidebar).toBe(false);
     expect(runtime.sidebarEnabled).toBe(false);
     expect(runtime.imageRouting).toBe('auto');
-    // orchestrator is protected and cannot be disabled
-    expect(runtime.disabledAgents).toEqual(new Set(['observer']));
+    expect(runtime.disabledAgents).toEqual(
+      new Set(['observer', 'orchestrator']),
+    );
     expect(runtime.disabledTools).toEqual(['webfetch']);
     expect(runtime.disabledMcps).toEqual(['context7']);
     expect(runtime.disabledSkills).toEqual(['clonedeps']);

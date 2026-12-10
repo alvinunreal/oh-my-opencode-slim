@@ -43,17 +43,13 @@ import type { createApplyPatchHook } from './hooks/apply-patch';
 import type { createCacheMonitorHook } from './hooks/cache-monitor';
 import type { createChatHeadersHook } from './hooks/chat-headers';
 import { isCommandEnabled } from './hooks/command-hook-utils';
-import { createCouncilInjectHook } from './hooks/council-inject';
+import type { createCouncilInjectHook } from './hooks/council-inject';
 import type { createCouncilSeatHook } from './hooks/council-seats';
 import type { createDeepworkCommandHook } from './hooks/deepwork';
-import {
-  createDeepworkGoalHook,
-  createDeepworkHeadGate,
-} from './hooks/deepwork-goal';
+import type { createDeepworkGoalHook } from './hooks/deepwork-goal';
 import type { ForegroundFallbackManager } from './hooks/foreground-fallback';
-import { isImagePart, processImageAttachments } from './hooks/image-hook';
 import { createMessageTransformView } from './hooks/message-transform-view';
-import { createPhaseReminderHook } from './hooks/phase-reminder';
+import type { createPhaseReminderHook } from './hooks/phase-reminder';
 import type { createReflectCommandHook } from './hooks/reflect';
 import type { createSearchPathGuardHook } from './hooks/search-path-guard';
 import { SessionLifecycle } from './hooks/session-lifecycle';
@@ -96,10 +92,9 @@ import {
   isNativeBackgroundTaskNotification,
 } from './utils/internal-initiator';
 import { initLogger, log } from './utils/logger';
-import {
-  type ModelImageCapabilityCache,
-  type ModelImageCapabilityDeps,
-  modelAcceptsImageInput,
+import type {
+  ModelImageCapabilityCache,
+  ModelImageCapabilityDeps,
 } from './utils/model-image-capability';
 import { parseModelReference, withTimeout } from './utils/session';
 import { SessionMetadataStore } from './utils/session-metadata';
@@ -331,7 +326,11 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let runtime: RuntimeConfig;
   // Per-generation image capability cache; the config hook drops the
   // cached promise on config changes and each factory run starts fresh.
-  const imageCapabilityCache: ModelImageCapabilityCache = {};
+  let imageRelay:
+    | (typeof import('./hooks/image-hook') &
+        typeof import('./utils/model-image-capability'))
+    | undefined;
+  let imageCapabilityCache: ModelImageCapabilityCache | undefined;
   let agentDefs: ReturnType<typeof createAgents>;
   const isOrchestratorAgent = (agent: string | undefined): boolean =>
     agent === 'orchestrator' ||
@@ -678,6 +677,14 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
 
     runtime = RuntimeConfig.get(ctx.directory);
+    if (runtime.imageRouting === 'auto') {
+      const [attachments, capability] = await Promise.all([
+        import('./hooks/image-hook'),
+        import('./utils/model-image-capability'),
+      ]);
+      imageRelay = { ...attachments, ...capability };
+      imageCapabilityCache = {};
+    }
 
     // Observation-only prompt-cache watchdog: created once the runtime
     // config is known so `disabled_hooks: ["cache-monitor"]` skips
@@ -744,7 +751,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       sessionLifecycle = new SessionLifecycle(log);
     }
 
-    if (!runtime.disabledHooks.has('phase-reminder')) {
+    if (agents.orchestrator && !runtime.disabledHooks.has('phase-reminder')) {
+      const { createPhaseReminderHook } = await import(
+        './hooks/phase-reminder'
+      );
       phaseReminder = createPhaseReminderHook();
     }
 
@@ -754,6 +764,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     // Switch: list "deepwork-goal" in disabled_hooks (disabled = never
     // injected).
     if (!runtime.disabledHooks.has('deepwork-goal')) {
+      const { createDeepworkGoalHook, createDeepworkHeadGate } = await import(
+        './hooks/deepwork-goal'
+      );
       const headGate = createDeepworkHeadGate(ctx.directory);
       deepworkGoal = createDeepworkGoalHook({
         isEligible: (sessionID) =>
@@ -768,6 +781,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         .filter((agent) => agent.name.startsWith('councillor-'))
         .map((agent) => agent.name);
       if (seatNames.length > 0) {
+        const { createCouncilInjectHook } = await import(
+          './hooks/council-inject'
+        );
         councilInject = createCouncilInjectHook({
           wording: delegation,
           seatNames,
@@ -1722,6 +1738,8 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       foregroundFallback?.pendingRefusalOutcome.bind(foregroundFallback),
     'v2.refusalRecovery':
       foregroundFallback?.refusalRecovery.bind(foregroundFallback),
+    'v2.hasPromptTags': Boolean(phaseReminder || councilInject || deepworkGoal),
+    'v2.hasCouncilInject': Boolean(councilInject),
     'v2.session.retry': fallbackRetryHookEnabled
       ? (input: never, switchModel: never) =>
           foregroundFallback?.handleV2Retry(input, switchModel)
@@ -1773,7 +1791,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     config: async (opencodeConfig: Record<string, unknown>) => {
       // Host config may change model capability declarations; drop the
       // cached capability catalog so the next lookup re-resolves it.
-      imageCapabilityCache.promise = undefined;
+      if (imageCapabilityCache) imageCapabilityCache.promise = undefined;
       const preMutationHostSnapshot = resolvedAgentRegistry
         ? undefined
         : (structuredClone(opencodeConfig) as RegistryHostSnapshot);
@@ -1793,7 +1811,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       // primary agent) are respected. This guards against promptAsync calls
       // that omit the `agent` field from falling back to 'build' when the
       // orchestrator agent is temporarily unresolved.
-      if (runtime.setDefaultAgent) {
+      if (runtime.setDefaultAgent && agents.orchestrator) {
         const existing = (opencodeConfig as { default_agent?: string })
           .default_agent;
         if (!existing || isSubagent(existing)) {
@@ -2149,67 +2167,68 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       }
     },
 
-    'tool.execute.before': async (input, output) => {
-      // P0 cold gating: a guard constructed only when its disabled_hooks
-      // entry is absent; the optional chain keeps the call free of the
-      // runtime re-check that the old per-call gate performed.
-      await applyPatch?.['tool.execute.before'](
-        input as never,
-        output as never,
-      );
-      // Rewrite guessed non-existing absolute paths BEFORE the search
-      // guard: the guard blocks grep/glob on missing paths, so running
-      // the rescue after it would never see a rescuable path (#1143).
-      await absolutePathRescue?.['tool.execute.before'](
-        input as never,
-        output as never,
-      );
-      await searchPathGuard?.['tool.execute.before'](
-        input as never,
-        output as never,
-      );
-      // Record a call only after all rejecting before-hooks have accepted it.
-      // In particular, search-path-guard can reject grep/glob before the host
-      // emits tool.execute.after; running the loop guard first would leave a
-      // pending call-key entry with no completion to consume it.
-      await toolLoopGuard?.['tool.execute.before'](
-        input as never,
-        output as never,
-      );
-    },
+    'tool.execute.before':
+      runtime.featureGates.presetRouting ||
+      applyPatch ||
+      absolutePathRescue ||
+      searchPathGuard ||
+      toolLoopGuard
+        ? async (input, output) => {
+            // P0 cold gating: a guard constructed only when its disabled_hooks
+            // entry is absent; the optional chain keeps the call free of the
+            // runtime re-check that the old per-call gate performed.
+            await applyPatch?.['tool.execute.before'](
+              input as never,
+              output as never,
+            );
+            // Rewrite guessed non-existing absolute paths BEFORE the search
+            // guard: the guard blocks grep/glob on missing paths, so running
+            // the rescue after it would never see a rescuable path (#1143).
+            await absolutePathRescue?.['tool.execute.before'](
+              input as never,
+              output as never,
+            );
+            await searchPathGuard?.['tool.execute.before'](
+              input as never,
+              output as never,
+            );
+            // Record a call only after all rejecting before-hooks have accepted it.
+            // In particular, search-path-guard can reject grep/glob before the host
+            // emits tool.execute.after; running the loop guard first would leave a
+            // pending call-key entry with no completion to consume it.
+            await toolLoopGuard?.['tool.execute.before'](
+              input as never,
+              output as never,
+            );
+          }
+        : undefined,
 
-    'command.execute.before': async (input, output) => {
-      // Registration gating alone cannot make a disabled command inert: with
-      // a user-defined command of the same name, the dispatches below would
-      // still replace its output. Every dispatch shares the command gates.
-      const commandEnabled = (commandName: string): boolean =>
-        isCommandEnabled(commandName, {
-          disabledCommands: runtime.disabledCommands,
-          disabledSkills: runtime.disabledSkills,
-        });
+    'command.execute.before':
+      deepworkCommandHook || reflectCommandHook
+        ? async (input, output) => {
+            if (deepworkCommandHook) {
+              await deepworkCommandHook.handleCommandExecuteBefore(
+                input as {
+                  command: string;
+                  sessionID: string;
+                  arguments: string;
+                },
+                output as { parts: Array<{ type: string; text?: string }> },
+              );
+            }
 
-      if (commandEnabled('deepwork')) {
-        await deepworkCommandHook?.handleCommandExecuteBefore(
-          input as {
-            command: string;
-            sessionID: string;
-            arguments: string;
-          },
-          output as { parts: Array<{ type: string; text?: string }> },
-        );
-      }
-
-      if (commandEnabled('reflect')) {
-        await reflectCommandHook?.handleCommandExecuteBefore(
-          input as {
-            command: string;
-            sessionID: string;
-            arguments: string;
-          },
-          output as { parts: Array<{ type: string; text?: string }> },
-        );
-      }
-    },
+            if (reflectCommandHook) {
+              await reflectCommandHook.handleCommandExecuteBefore(
+                input as {
+                  command: string;
+                  sessionID: string;
+                  arguments: string;
+                },
+                output as { parts: Array<{ type: string; text?: string }> },
+              );
+            }
+          }
+        : undefined,
 
     ...(chatHeadersHook
       ? { 'chat.headers': chatHeadersHook['chat.headers'] }
@@ -2217,269 +2236,307 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
 
     // Track which agent each session uses (needed for serve-mode prompt
     // injection)
-    'chat.message': async (
-      input: {
-        sessionID: string;
-        agent?: string;
-        model?: {
-          providerID: string;
-          modelID: string;
-          variant?: string;
-        };
-        variant?: string;
-        parts?: unknown[];
-        /** OpenCode chat.message message identity when present. */
-        messageID?: string;
-      },
-      output?: {
-        message?: {
-          id?: string;
-          agent?: string;
-          role?: string;
-          sessionID?: string;
-          model?: {
-            providerID: string;
-            modelID: string;
-            variant?: string;
-          };
-        };
-        parts?: unknown[];
-      },
-    ) => {
-      // #1079: internal admissions (lifecycle wakes, terminal
-      // notifications) must not overwrite the user's tracked selection.
-      // Without this filter, a synthetic orchestrator wake flips a
-      // Plan/Build session's tracked agent back to 'orchestrator' and
-      // task-management tooling keeps treating it as orchestrated.
-      // Inspect BOTH part surfaces: `input.parts ?? output.parts` would
-      // skip output when input carries an empty array. Also honor the
-      // v2 admission tracker — agent-discovery forwards agent/model
-      // without parts.
-      const messageID = input.messageID ?? output?.message?.id;
-      const inputParts = Array.isArray(input.parts) ? input.parts : [];
-      const outputParts = Array.isArray(output?.parts) ? output.parts : [];
-      const partsInternal = [...inputParts, ...outputParts].some(
-        (part) =>
-          isInternalInitiatorPart(part) ||
-          isNativeBackgroundTaskNotification(part),
-      );
-      // Record internal admissions for the v2 shim's shared registry (#1079).
-      if (partsInternal && typeof messageID === 'string') {
-        recordInternalAdmission(input.sessionID, messageID);
-      }
-      const internalAdmission =
-        partsInternal ||
-        (typeof messageID === 'string' &&
-          isInternalAdmission(input.sessionID, messageID));
-      if (!internalAdmission) {
-        if (inputParts.length || outputParts.length) {
-          foregroundFallback?.noteV2Prompt(input.sessionID);
-        }
-        const model = input.model ?? output?.message?.model;
-        foregroundFallback?.noteExternalTurn(
-          input.sessionID,
-          model ? `${model.providerID}/${model.modelID}` : undefined,
-        );
-      }
+    'chat.message':
+      runtime.sidebarEnabled ||
+      companionManager ||
+      foregroundFallback ||
+      toolLoopGuard ||
+      deepworkGoal ||
+      runtime.featureGates.presetRouting ||
+      chatHeadersHook
+        ? async (
+            input: {
+              sessionID: string;
+              agent?: string;
+              model?: {
+                providerID: string;
+                modelID: string;
+                variant?: string;
+              };
+              variant?: string;
+              parts?: unknown[];
+              /** OpenCode chat.message message identity when present. */
+              messageID?: string;
+            },
+            output?: {
+              message?: {
+                id?: string;
+                agent?: string;
+                role?: string;
+                sessionID?: string;
+                model?: {
+                  providerID: string;
+                  modelID: string;
+                  variant?: string;
+                };
+              };
+              parts?: unknown[];
+            },
+          ) => {
+            // #1079: internal admissions (lifecycle wakes, terminal
+            // notifications) must not overwrite the user's tracked selection.
+            // Without this filter, a synthetic orchestrator wake flips a
+            // Plan/Build session's tracked agent back to 'orchestrator' and
+            // task-management tooling keeps treating it as orchestrated.
+            // Inspect BOTH part surfaces: `input.parts ?? output.parts` would
+            // skip output when input carries an empty array. Also honor the
+            // v2 admission tracker — agent-discovery forwards agent/model
+            // without parts.
+            const messageID = input.messageID ?? output?.message?.id;
+            const inputParts = Array.isArray(input.parts) ? input.parts : [];
+            const outputParts = Array.isArray(output?.parts)
+              ? output.parts
+              : [];
+            const partsInternal = [...inputParts, ...outputParts].some(
+              (part) =>
+                isInternalInitiatorPart(part) ||
+                isNativeBackgroundTaskNotification(part),
+            );
+            // Record internal admissions for the v2 shim's shared registry (#1079).
+            if (partsInternal && typeof messageID === 'string') {
+              recordInternalAdmission(input.sessionID, messageID);
+            }
+            const internalAdmission =
+              partsInternal ||
+              (typeof messageID === 'string' &&
+                isInternalAdmission(input.sessionID, messageID));
+            if (!internalAdmission) {
+              if (inputParts.length || outputParts.length) {
+                foregroundFallback?.noteV2Prompt(input.sessionID);
+              }
+              const model = input.model ?? output?.message?.model;
+              foregroundFallback?.noteExternalTurn(
+                input.sessionID,
+                model ? `${model.providerID}/${model.modelID}` : undefined,
+              );
+            }
 
-      const rawAgent = input.agent ?? output?.message?.agent;
-      const agent = rawAgent ? resolveObservedAgentName(rawAgent) : undefined;
+            const rawAgent = input.agent ?? output?.message?.agent;
+            const agent = rawAgent
+              ? resolveObservedAgentName(rawAgent)
+              : undefined;
 
-      if (
-        agent &&
-        output?.message &&
-        typeof output.message.agent === 'string'
-      ) {
-        output.message.agent = agent;
-      }
+            if (
+              agent &&
+              output?.message &&
+              typeof output.message.agent === 'string'
+            ) {
+              output.message.agent = agent;
+            }
 
-      if (rawAgent && agent) {
-        foregroundFallback?.registerSessionAgent(
-          input.sessionID,
-          normalizeAgentName(rawAgent),
-        );
-        if (!internalAdmission) {
-          sessionMetadata.setAgent(input.sessionID, agent);
-        }
-        // Spinner follows session.status, not chat.message: v2 context
-        // hooks re-deliver chat.message after idle and would otherwise
-        // relight a finished row (and the parent of a background child).
-        // An already-active session (busy under a stale/unknown agent)
-        // refreshes the association so the row follows the real agent.
-        if (
-          pendingTuiBusySessions.has(input.sessionID) ||
-          ownedTuiActivitySessions.has(input.sessionID)
-        ) {
-          const pendingStatus = pendingTuiBusySessions.get(input.sessionID);
-          pendingTuiBusySessions.delete(input.sessionID);
-          markTuiAgentActive(input.sessionID, agent, pendingStatus);
-          companionManager?.onSessionStatus({
-            sessionId: input.sessionID,
-            agent,
-            status: 'busy',
-          });
-        }
-      }
+            if (rawAgent && agent) {
+              foregroundFallback?.registerSessionAgent(
+                input.sessionID,
+                normalizeAgentName(rawAgent),
+              );
+              if (!internalAdmission) {
+                sessionMetadata.setAgent(input.sessionID, agent);
+              }
+              // Spinner follows session.status, not chat.message: v2 context
+              // hooks re-deliver chat.message after idle and would otherwise
+              // relight a finished row (and the parent of a background child).
+              // An already-active session (busy under a stale/unknown agent)
+              // refreshes the association so the row follows the real agent.
+              if (
+                pendingTuiBusySessions.has(input.sessionID) ||
+                ownedTuiActivitySessions.has(input.sessionID)
+              ) {
+                const pendingStatus = pendingTuiBusySessions.get(
+                  input.sessionID,
+                );
+                pendingTuiBusySessions.delete(input.sessionID);
+                markTuiAgentActive(input.sessionID, agent, pendingStatus);
+                companionManager?.onSessionStatus({
+                  sessionId: input.sessionID,
+                  agent,
+                  status: 'busy',
+                });
+              }
+            }
 
-      // chat.message carries the model selected for this message, and it
-      // fires before the message.updated event that the event hook relies
-      // on. Recording it here closes the early window where a session-
-      // inheriting background task could be admitted before its parent's
-      // model is known — admission then resolves the correct provider/model
-      // cap immediately.
-      const messageModel = input.model ?? output?.message?.model;
-      if (
-        messageModel &&
-        typeof messageModel.providerID === 'string' &&
-        typeof messageModel.modelID === 'string'
-      ) {
-        const model = `${messageModel.providerID}/${messageModel.modelID}`;
-        if (!internalAdmission) {
-          sessionMetadata.setModel(input.sessionID, model);
-          const liveVariant =
-            input.variant ??
-            input.model?.variant ??
-            output?.message?.model?.variant;
-          companionManager?.onSessionModelChanged({
-            sessionId: input.sessionID,
-            model,
-            ...(liveVariant ? { variant: liveVariant } : {}),
-            variantObserved: true,
-          });
-          // Sidebar live-model projection. On v2 the prompt bridge and
-          // confirmed fallback commits carry agent+model+variant together;
-          // the usage-synthesized message.updated has none of them.
-          // A missing variant is the live choice too (model default):
-          // no policy fallback, or a variant-only re-selection could never
-          // clear the row. No caller-side dedupe: updateSnapshot short-
-          // circuits unchanged writes through its memo, which also keeps
-          // this path in step with recordTuiAgentModels bulk replacement
-          // and retries after a failed write.
-          if (agent)
-            projectLiveAgentModel(input.sessionID, agent, model, liveVariant);
-        }
-      }
-      if (messageID) {
-        toolLoopGuard?.observeNewUserMessage(input.sessionID, messageID, {
-          internalAdmission,
-        });
-      }
-    },
+            // chat.message carries the model selected for this message, and it
+            // fires before the message.updated event that the event hook relies
+            // on. Recording it here closes the early window where a session-
+            // inheriting background task could be admitted before its parent's
+            // model is known — admission then resolves the correct provider/model
+            // cap immediately.
+            const messageModel = input.model ?? output?.message?.model;
+            if (
+              messageModel &&
+              typeof messageModel.providerID === 'string' &&
+              typeof messageModel.modelID === 'string'
+            ) {
+              const model = `${messageModel.providerID}/${messageModel.modelID}`;
+              if (!internalAdmission) {
+                sessionMetadata.setModel(input.sessionID, model);
+                const liveVariant =
+                  input.variant ??
+                  input.model?.variant ??
+                  output?.message?.model?.variant;
+                companionManager?.onSessionModelChanged({
+                  sessionId: input.sessionID,
+                  model,
+                  ...(liveVariant ? { variant: liveVariant } : {}),
+                  variantObserved: true,
+                });
+                // Sidebar live-model projection. On v2 the prompt bridge and
+                // confirmed fallback commits carry agent+model+variant together;
+                // the usage-synthesized message.updated has none of them.
+                // A missing variant is the live choice too (model default):
+                // no policy fallback, or a variant-only re-selection could never
+                // clear the row. No caller-side dedupe: updateSnapshot short-
+                // circuits unchanged writes through its memo, which also keeps
+                // this path in step with recordTuiAgentModels bulk replacement
+                // and retries after a failed write.
+                if (agent)
+                  projectLiveAgentModel(
+                    input.sessionID,
+                    agent,
+                    model,
+                    liveVariant,
+                  );
+              }
+            }
+            if (messageID) {
+              toolLoopGuard?.observeNewUserMessage(input.sessionID, messageID, {
+                internalAdmission,
+              });
+            }
+          }
+        : undefined,
 
     // Project feature-specific message content without rewriting user prose.
-    'experimental.chat.messages.transform': async (
-      input: Record<string, never>,
-      output: { messages: unknown[] },
-      hints?: { model?: { providerID: string; id: string } },
-    ): Promise<void> => {
-      const typedOutput = output as { messages: MessageWithParts[] };
-      let view = createMessageTransformView(typedOutput.messages);
-      const sessionID = view.sessionID;
-      if (
-        sessionID &&
-        interviewSubmitService?.getActiveInterviewId(sessionID)
-      ) {
-        // The kickoff is the one deliberate rewrite; later turns must remain
-        // byte-stable so each request can reuse the provider cache prefix.
-        collapseActiveInterviewHistory?.(typedOutput.messages);
-        view = createMessageTransformView(typedOutput.messages);
-      }
+    'experimental.chat.messages.transform':
+      imageRelay ||
+      phaseReminder ||
+      councilInject ||
+      deepworkGoal ||
+      collapseActiveInterviewHistory
+        ? async (
+            input: Record<string, never>,
+            output: { messages: unknown[] },
+            hints?: {
+              model?: { providerID: string; id: string };
+              isCouncilCaller?: (
+                agent: string,
+                messageID?: string,
+              ) => boolean | Promise<boolean>;
+            },
+          ): Promise<void> => {
+            const typedOutput = output as { messages: MessageWithParts[] };
+            let view = createMessageTransformView(typedOutput.messages);
+            const sessionID = view.sessionID;
+            if (
+              sessionID &&
+              interviewSubmitService?.getActiveInterviewId(sessionID)
+            ) {
+              // The kickoff is the one deliberate rewrite; later turns must remain
+              // byte-stable so each request can reuse the provider cache prefix.
+              collapseActiveInterviewHistory?.(typedOutput.messages);
+              view = createMessageTransformView(typedOutput.messages);
+            }
 
-      // Strip image parts from orchestrator messages when @observer is
-      // available. When the orchestrator's model doesn't support image
-      // input, the API call fails before the LLM can respond. We replace
-      // image bytes with a text nudge so the orchestrator delegates to
-      // @observer instead.
-      // auto routing keys on the model that will actually serve this
-      // request: vision-capable models keep image parts inline (native
-      // read); only non-vision chains fall back to the observer relay.
-      // The context bridge passes the request model as `hints.model`
-      // (the host resolves it before the context hook, and a per-request
-      // router may swap it) — that beats the session's last-recorded model.
-      const hintModel = hints?.model
-        ? { providerID: hints.model.providerID, id: hints.model.id }
-        : undefined;
-      const turnModelRef =
-        hintModel ??
-        (sessionID
-          ? parseModelRef(
-              foregroundFallback?.getActiveFallback(sessionID)?.model ??
-                sessionMetadata.getModel(sessionID),
-            )
-          : undefined);
-      const hasImageParts =
-        runtime.imageRouting !== 'direct' &&
-        !!turnModelRef &&
-        view.userMessages.some((message) => message.parts.some(isImagePart));
-      const acceptsImages =
-        turnModelRef && hasImageParts
-          ? await modelAcceptsImageInput(turnModelRef, {
-              modelDomain: (
-                ctx as {
-                  experimental_v2?: ModelImageCapabilityDeps;
+            if (imageRelay && imageCapabilityCache) {
+              // Strip image parts from messages when @observer is
+              // available. When the orchestrator's model doesn't support image
+              // input, the API call fails before the LLM can respond. We replace
+              // image bytes with a text nudge so the orchestrator delegates to
+              // @observer instead.
+              // auto routing keys on the model that will actually serve this
+              // request: vision-capable models keep image parts inline (native
+              // read); only non-vision chains fall back to the observer relay.
+              // The context bridge passes the request model as `hints.model`
+              // (the host resolves it before the context hook, and a per-request
+              // router may swap it) — that beats the session's last-recorded model.
+              const hintModel = hints?.model
+                ? { providerID: hints.model.providerID, id: hints.model.id }
+                : undefined;
+              const turnModelRef =
+                hintModel ??
+                (sessionID
+                  ? parseModelRef(
+                      foregroundFallback?.getActiveFallback(sessionID)?.model ??
+                        sessionMetadata.getModel(sessionID),
+                    )
+                  : undefined);
+              const hasImageParts =
+                !!turnModelRef &&
+                view.userMessages.some((message) =>
+                  message.parts.some(imageRelay.isImagePart),
+                );
+              const acceptsImages =
+                turnModelRef && hasImageParts
+                  ? await imageRelay.modelAcceptsImageInput(turnModelRef, {
+                      modelDomain: (
+                        ctx as {
+                          experimental_v2?: ModelImageCapabilityDeps;
+                        }
+                      ).experimental_v2?.modelDomain,
+                      cache: imageCapabilityCache,
+                    })
+                  : undefined;
+              const imageResult = imageRelay.processImageAttachments({
+                messages: typedOutput.messages,
+                workDir: ctx.directory,
+                imageRouting: runtime.imageRouting,
+                disabledAgents: runtime.disabledAgents,
+                modelAcceptsImages: acceptsImages,
+                log,
+                view,
+              });
+              if (imageResult) {
+                const now = Date.now();
+                const last =
+                  lastImageRetainedToastByDir.get(ctx.directory) ?? 0;
+                if (now - last > IMAGE_RETAINED_TOAST_DEBOUNCE_MS) {
+                  ctx.client.tui
+                    .showToast({
+                      body: {
+                        title: 'Images retained inline',
+                        message:
+                          'Observer is disabled, so image attachments remain inline and may require a vision-capable orchestrator. Enable observer or set image_routing to "direct".',
+                        variant: 'warning',
+                        duration: TOAST_DURATION_MS,
+                      },
+                    })
+                    .then(() => {
+                      // Only advance the debounce window on a successful toast
+                      // so a failed attempt doesn't suppress the next warning.
+                      // Greptile: "Failed Toast Starts Debounce Window".
+                      lastImageRetainedToastByDir.set(ctx.directory, now);
+                    })
+                    .catch(() => {});
                 }
-              ).experimental_v2?.modelDomain,
-              cache: imageCapabilityCache,
-            })
-          : undefined;
-      const imageResult = processImageAttachments({
-        messages: typedOutput.messages,
-        workDir: ctx.directory,
-        imageRouting: runtime.imageRouting,
-        disabledAgents: runtime.disabledAgents,
-        modelAcceptsImages: acceptsImages,
-        log,
-        view,
-      });
-      if (imageResult) {
-        const now = Date.now();
-        const last = lastImageRetainedToastByDir.get(ctx.directory) ?? 0;
-        if (now - last > IMAGE_RETAINED_TOAST_DEBOUNCE_MS) {
-          ctx.client.tui
-            .showToast({
-              body: {
-                title: 'Images retained inline',
-                message:
-                  'Observer is disabled, so image attachments remain inline and may require a vision-capable orchestrator. Enable observer or set image_routing to "direct".',
-                variant: 'warning',
-                duration: TOAST_DURATION_MS,
-              },
-            })
-            .then(() => {
-              // Only advance the debounce window on a successful toast
-              // so a failed attempt doesn't suppress the next warning.
-              // Greptile: "Failed Toast Starts Debounce Window".
-              lastImageRetainedToastByDir.set(ctx.directory, now);
-            })
-            .catch(() => {});
-        }
-      }
+              }
+            }
 
-      if (phaseReminder) {
-        await phaseReminder['experimental.chat.messages.transform'](
-          input as never,
-          typedOutput as never,
-          view,
-        );
-      }
-      if (councilInject) {
-        await councilInject['experimental.chat.messages.transform'](
-          input as never,
-          typedOutput as never,
-          view,
-        );
-      }
-      // Ordering contract: the goal pointer is the trailing-most volatile
-      // message — nothing appends after it, so re-entered transforms and the
-      // trailing-zone strip stay ordered.
-      if (deepworkGoal) {
-        await deepworkGoal['experimental.chat.messages.transform'](
-          input as never,
-          typedOutput as never,
-          createMessageTransformView(typedOutput.messages),
-        );
-      }
-    },
+            if (phaseReminder) {
+              await phaseReminder['experimental.chat.messages.transform'](
+                input as never,
+                typedOutput as never,
+                view,
+              );
+            }
+            if (councilInject) {
+              await councilInject['experimental.chat.messages.transform'](
+                input as never,
+                typedOutput as never,
+                view,
+                hints?.isCouncilCaller,
+              );
+            }
+            // Ordering contract: the goal pointer is the trailing-most volatile
+            // message — nothing appends after it, so re-entered transforms and the
+            // trailing-zone strip stay ordered.
+            if (deepworkGoal) {
+              await deepworkGoal['experimental.chat.messages.transform'](
+                input as never,
+                typedOutput as never,
+                createMessageTransformView(typedOutput.messages),
+              );
+            }
+          }
+        : undefined,
 
     'tool.execute.after': toolLoopGuard
       ? async (input, output) => {
@@ -2496,6 +2553,8 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     'v2.refusalRecovery':
       | ForegroundFallbackManager['refusalRecovery']
       | undefined;
+    'v2.hasPromptTags': boolean;
+    'v2.hasCouncilInject': boolean;
     'v2.refreshProfiles': typeof refreshProfilesFromDisk;
     'v2.resolveDelegatedModel': typeof resolveV2DelegatedModel;
     'v2.setSessionTeamResolver': (resolver: typeof sessionTeamFor) => void;

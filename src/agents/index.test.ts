@@ -2697,7 +2697,7 @@ describe('disabled_agents', () => {
     expect(names).toContain('oracle');
   });
 
-  test('protected agents cannot be disabled', () => {
+  test('orchestrator and bare councillor can be omitted independently of council seats', () => {
     const config: PluginConfig = {
       disabled_agents: ['orchestrator', 'councillor'],
       council: councilConfig(),
@@ -2705,10 +2705,25 @@ describe('disabled_agents', () => {
     const runtime = runtimeFor(config);
     const agents = createAgents(runtime);
     const names = agents.map((a) => a.name);
-    expect(runtime.disabledAgents.has('orchestrator')).toBe(false);
-    expect(runtime.disabledAgents.has('councillor')).toBe(false);
-    expect(names).toContain('orchestrator');
-    expect(names).toContain('councillor');
+    expect(names).not.toContain('orchestrator');
+    expect(names).not.toContain('councillor');
+    expect(names).toContain('council');
+    expect(names.some((name) => name.startsWith('councillor-'))).toBe(true);
+    expect(createAgentInferenceViews(runtime).map(({ name }) => name)).toEqual(
+      names,
+    );
+  });
+
+  test('omitting the Slim primary leaves unpinned subagent models to the host', () => {
+    const runtime = runtimeFor({
+      disabled_agents: ['orchestrator'],
+      preset: 'crew',
+      presets: { crew: { orchestrator: { model: 'test/slim' } } },
+    });
+    expect(
+      createAgents(runtime).find(({ name }) => name === 'observer')?.config
+        .model,
+    ).toBeUndefined();
   });
 
   test('disabling council disables the whole council chain', () => {
