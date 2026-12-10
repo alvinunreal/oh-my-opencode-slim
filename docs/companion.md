@@ -290,14 +290,19 @@ on the next OpenCode restart. The updater uses a lock to prevent concurrent
 OpenCode processes from replacing the same binary, and stale locks from crashed
 updates are cleaned up automatically.
 
-Companion requires the OMOS TUI plugin to be loaded with its `tui` gate enabled.
-Headless `opencode serve`, `opencode run`, ACP/editor clients, and `tui: false`
-do not create TUI attachments and therefore do not open Companion. Each
-companion-enabled TUI records its process attachment under its storage
+In the terminal, Companion requires the OMOS TUI plugin to be loaded with its
+`tui` gate enabled. Headless `opencode serve`, `opencode run`, ACP/editor clients,
+and `tui: false` do not create TUI attachments. OpenCode Desktop hosts reporting
+`app.name: "desktop"` instead attach each companion-enabled project from the
+background service, so they can open Companion without a terminal TUI. These
+Desktop attachments are released when the project manager exits or is replaced;
+their lifetime follows the service's project managers, not the Desktop window.
+Each companion-enabled TUI records its process attachment under its storage
 directory. The TUI and OpenCode server must use the same `XDG_DATA_HOME` so
 they see the same attachment files. The singleton native window starts when
-the first live attachment appears and stays open while any attached TUI is live,
-including TUIs in other project directories. Session rows remain project-scoped
+the first live attachment appears and stays open while any TUI or Desktop-service
+attachment is live, including attachments in other project directories. Session
+rows remain project-scoped
 and are removed when that directory has no live attachment; the native
 Companion closes itself after the final row disappears. Stale attachments use
 PID plus process start time on Linux; elsewhere liveness is PID-only, so PID
