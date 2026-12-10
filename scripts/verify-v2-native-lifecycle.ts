@@ -1775,6 +1775,7 @@ async function councilAndObserver(
       },
     },
   };
+  const createParent = (title: string) => host.create(title, undefined, null);
   await host.configure(installed, 'off', config);
   const nativeConfig = {
     ...hostConfig(installed, model),
@@ -1839,11 +1840,7 @@ async function councilAndObserver(
             ].includes(id),
           ),
         );
-        const parent = await host.create(
-          'Native delegation policy',
-          undefined,
-          null,
-        );
+        const parent = await createParent('Native delegation policy');
         const offset = model.requests.length;
         const messages = await host.runTools(
           parent.id,
@@ -1892,11 +1889,7 @@ async function councilAndObserver(
       results,
       'off: keyword-triggered Council with three native seats and joined synthesis bodies',
       async () => {
-        const parent = await host.create(
-          'Council without task tools',
-          undefined,
-          null,
-        );
+        const parent = await createParent('Council without task tools');
         const before = model.requests.length;
         const plain = model.plan('parent', [{ text: 'PLAIN_TURN_FINISHED' }]);
         await host.prompt(parent.id, `${plain}\nReview the proposed design.`);
@@ -2163,7 +2156,7 @@ async function councilAndObserver(
       results,
       'off: Council all seats terminal without usable evidence',
       async () => {
-        const parent = await host.create('Council all failed empty');
+        const parent = await createParent('Council all failed empty');
         const alphaFail = model.plan('child', [
           {
             text: 'ALPHA_FAILED',
@@ -2266,7 +2259,7 @@ async function councilAndObserver(
       results,
       'off: Council mixed terminal seats synthesize once with usable and no-response sections',
       async () => {
-        const parent = await host.create('Council mixed');
+        const parent = await createParent('Council mixed');
         const alpha = model.plan('child', [
           { text: 'COUNCIL_MIXED_ALPHA_EVIDENCE', hold: 'council-mixed-alpha' },
         ]);
@@ -2385,7 +2378,7 @@ async function councilAndObserver(
       results,
       'off: parent interrupt while the native Council join is pending',
       async () => {
-        const parent = await host.create('Council interrupt pending');
+        const parent = await createParent('Council interrupt pending');
         const alpha = model.plan('child', [
           { text: 'INTERRUPT_ALPHA_EVIDENCE', hold: 'council-interrupt-alpha' },
         ]);
@@ -2494,11 +2487,7 @@ async function councilAndObserver(
       results,
       'off: batched native inputs preserve the Council prefix on replay',
       async () => {
-        const parent = await host.create(
-          'Council batched input',
-          undefined,
-          null,
-        );
+        const parent = await createParent('Council batched input');
         const trigger = 'Get a second opinion on this design.';
         await host.prompt(parent.id, trigger, {
           delivery: 'steer',
@@ -2543,11 +2532,7 @@ async function councilAndObserver(
       results,
       'off: auto attachment relay and Observer native image read',
       async () => {
-        const parent = await host.create(
-          'Observer without task tools',
-          undefined,
-          null,
-        );
+        const parent = await createParent('Observer without task tools');
         // Valid 64x64 PNG, independent of any cloned source checkout.
         const image =
           'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATUlEQVR42u3PQQkAAAgAseuf0TBG8C0MVmBNvZaAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAwGUBYffAxH86nSMAAAAASUVORK5CYII=';
