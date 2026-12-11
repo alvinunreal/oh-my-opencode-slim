@@ -25,7 +25,7 @@ The config system follows a layered architecture:
 | Abstraction | Purpose | Location |
 |-------------|---------|----------|
 | `PluginConfig` | Root configuration object with agents, presets, and feature flags | schema.ts |
-| `FeatureGates` | Frozen optional-subsystem projection; defaults to native and rejects a direct managed-mode seed | feature-gates.ts |
+| `FeatureGates` | Frozen optional-subsystem projection; defaults to native and rejects an unnormalized direct managed-mode seed (the layer loader normalizes retired `managed` to `native` with a warning) | feature-gates.ts |
 | `AgentOverrideConfig` | Per-agent configuration (model, temperature, skills, MCPs) | schema.ts |
 | `CouncilConfig` | Multi-LLM council configuration with councillor presets and a default preset | council-schema.ts |
 | `MultiplexerConfig` | Unified pane management configuration (tmux/zellij) | schema.ts |
@@ -34,7 +34,7 @@ The config system follows a layered architecture:
 | `ProviderModelIdSchema` | Zod schema enforcing `provider/model` ID format (provider segment excludes slashes/whitespace) | model-id-schema.ts |
 | Preset resolver | Preset normalization, layered merge (`mergePresetMaps`), and depth-first named-preset resolution (`resolvePresets` atomic, `PresetResolutionError` on unresolvable refs) | presets.ts |
 | `discoverProjectLocalSkillNames` | Current and ancestor `.opencode/skills` discovery from `SKILL.md` frontmatter names, symlink-confined to each location | project-skills.ts |
-| `getProjectConfigDirectories` | Shared host-aware `.opencode` walk: worktree-bounded on v1, root-bounded on v2, disabled by the host's project-config flag | loader.ts |
+| `getProjectConfigDirectories` | Shared `.opencode` walk: root-bounded for the v2 runtime, worktree-bounded when no v2 flavor is supplied, disabled by the host's project-config flag | loader.ts |
 | `isProjectConfigDisabled` | Shared host flag parsing for discovery and project preset actions | loader.ts |
 | `loadRawPluginConfigFromPath` | Shared layer validation for runtime and preset management, preserving editable preset syntax | loader.ts |
 | `RuntimeConfig` | Per-directory runtime config singleton with derived getters, host-config snapshot, and preset/model overrides | runtime.ts |
@@ -128,7 +128,14 @@ The config folder re-exports its public API via `src/config/index.ts`:
 ```typescript
 export * from './constants';
 export * from './council-schema';
-export { deepMerge, loadAgentPrompt, loadPluginConfig } from './loader';
+export {
+  deepMerge,
+  loadAgentPrompt,
+  loadPluginConfig,
+  normalizePreset,
+  PresetResolutionError,
+  resolvePreset,
+} from './loader';
 export * from './schema';
 ```
 
@@ -139,8 +146,9 @@ This allows consumers to import directly from `src/config` rather than individua
 ### Configuration Loading
 
 - `loadPluginConfig(directory, options?)`: Main entry point for configuration loading and merging
-- `loadConfigFromPath(configPath, options?)`: Load and validate single config file (JSONC or JSON)
-- `findPluginConfigPaths(directory)`: Discover user config and ancestor project layers in merge order; retain a current-directory-only path for project writes
+- `loadPluginConfigFromPath(configPath, options?)`: Load and validate a resolved config file (JSONC or JSON)
+- `loadRawPluginConfigFromPath(configPath, options?)`: Shared raw-layer validation preserving editable preset syntax
+- `findPluginConfigPaths(directory, hostFlavor?)`: Discover user config and ancestor project layers in merge order; retain a current-directory-only path for project writes
 - `mergePluginConfigs(base, override)`: Deep merge two PluginConfig objects
 - `deepMerge(base, override)`: Recursively merge nested configuration objects
 
@@ -158,7 +166,7 @@ This allows consumers to import directly from `src/config` rather than individua
 - `RuntimeConfig.reset(directory)`: Clear the singleton for a directory
 - `RuntimeConfig.captureHostConfig(opencodeConfig)`: Capture host-side config before the config hook mutates it
 - `setRuntimePreset(name)` / `getRuntimePreset()`: Runtime preset override (stale names clear it)
-- Derived getters: `plugin`, `preset`, `featureGates`, `agents()`, `agent(name)`, `disabledAgents`, `disabledTools`, `disabledSkills`, `disabledHooks`, `disabledCommands`, `customAgentNames`, `disabledMcps`, `imageRouting`, `multiplexer`, `backgroundJobs` (incl. `orchestratorWake`), `fallback`, `acpAgents`, `companion`, `council`, `updateCheckerEnabled`, `stripOrchestratorModel`, `setDefaultAgent`, `compactSidebar`, `modelArrays` (incl. councillor chains), `runtimeChains`, `primaryModel`, `smallModel()`, `hostAgent(name)`
+- Derived getters: `plugin`, `preset`, `featureGates`, `agents()`, `agent(name)`, `disabledAgents`, `disabledTools`, `disabledSkills`, `disabledHooks`, `disabledCommands`, `customAgentNames`, `disabledMcps`, `imageRouting`, `multiplexer`, `fallback`, `acpAgents`, `companion`, `council`, `updateCheckerEnabled`, `backgroundJobsMode`, `interviewEnabled`, `sidebarEnabled`, `liveConfigRefresh`, `marketplaceEnabled`, `stripOrchestratorModel`, `setDefaultAgent`, `compactSidebar`, `modelArrays` (incl. councillor chains), `runtimeChains`, `primaryModel`, `smallModel()`, `host()`, `hostAgent(name)`, `hostMcp()`
 
 ### MCP Management
 
@@ -174,7 +182,7 @@ This allows consumers to import directly from `src/config` rather than individua
   selectable from Slim task controls; absent follows `backgroundJobs.mode`
 - `replaceBuiltinSubagents`: Controls replacement of undeclared host general/explore
   agents (default true)
-- `autoUpdate`: Single master switch for OMOS plugin update checks, notices, and automatic installs; the `auto-update-checker` hook-list alias is removed
+- `autoUpdate`: Master switch for Slim's update check and TUI update notice; host package management stays separate, and the host does not expose latest-version semantics. The `auto-update-checker` hook-list alias is removed.
 - `sidebar`: Sidebar master switch (`boolean`) or styling object (`{ enabled?, agentNameColor?, modelColor? }`) for independent sidebar-local agent-name and model-label colors
 - `presets`: Named preset groupings (map of presetName → AgentOverrideConfig)
 - `agents`: Per-agent overrides (map of agentName → AgentOverrideConfig)
@@ -226,7 +234,7 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ## Backward Compatibility
 
-- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning; the schema itself still rejects them
+- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle` / `orchestratorWake`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning; the schema itself still rejects them
 - `legacy-preset-defaults.ts` removes only the empty Explorer MCP override matching the historical Librarian/Explorer preset pair before alias merging. Loader, doctor, and the effective preset catalog share the rule; files, root overrides, and other fields remain unchanged.
 - Invalid `multiplexer` values disable pane management (`type: "none"`) with one diagnostic
 

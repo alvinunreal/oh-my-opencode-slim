@@ -100,12 +100,16 @@ conservatively passes the path through. Disable with
 continuation, completion delivery, and restart recovery to the host and
 registers these controls:
 `task_status`, `task_cancel`, and `task_reply` on the parent, plus the
-child-only `task_report`. They take an exact child `sessionID` and verify `parentID` with a bounded host read. `mode: "off"` registers no OMOS task tool at all.
+child-only `task_report`. The parent controls take an exact child `sessionID`
+and verify `parentID` with a bounded host read; `task_report` derives its parent
+from the calling child.
+`mode: "off"` registers no OMOS task tool at all.
 
-`task_status` reports what the host round and trailing transcript prove. On V2
-that evidence is reconstructed from the child transcript, so an unfinished round
-is `unconfirmed` rather than a live status claim. It also lists pending
-permission requests for that exact child, bounded, when the host exposes
+`task_status` reports host execution evidence first: an open execution is
+`running` without reading the transcript. Otherwise it combines the host round
+with the trailing transcript; missing or incomplete terminal evidence stays
+`unknown` rather than being inferred as running or completed. It also lists
+pending permission requests for that exact child, bounded, when the host exposes
 `permission.list`; a host without the capability reports `unavailable` instead
 of inventing an empty list. This is an on-demand pull after a missing notice,
 not a poll loop. `task_cancel` sends the host's own interrupt without a status
@@ -151,11 +155,11 @@ modified) never counts toward a block — and responds:
 The count is confirmed in `tool.execute.after`, so overlapping parallel
 calls cannot inflate it before their results are known.
 
-`task`, `task_cancel`, `task_message`, and `task_revive` are exempt from the
-guard. `task_status` is warn-only (never hard-blocked), so a repeated status
-read cannot deadlock result retrieval. `wait_for_user` and
-`wait_for_background_tasks` share a per-turn counter: the second completed
-wait warns and subsequent waits are blocked.
+`task_cancel` and native delegation are exempt from the guard. `task_status`
+is warn-only (never hard-blocked), so repeated diagnosis cannot deadlock result
+retrieval. Historical task/wait names remain recognized if another plugin
+registers them; Slim does not register `task_message`, `task_revive`,
+`task_result`, `wait_for_user` or `wait_for_background_tasks`.
 
 Disable with `disabled_hooks: ["tool-loop-guard"]` (see
 [Hooks](configuration.md#hooks)).

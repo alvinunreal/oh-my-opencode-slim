@@ -56,7 +56,6 @@ import { SessionLifecycle } from './hooks/session-lifecycle';
 import type { ToolLoopGuardHook } from './hooks/tool-loop-guard/hook';
 import type { MessageWithParts } from './hooks/types';
 import type { collapseInterviewHistory } from './interview/history';
-import type { createInterviewService } from './interview/service';
 import { retryMarketplaceLeases } from './marketplace/lease';
 import type { MarketplaceRegistryImplementation } from './marketplace/registry-runtime';
 import type { MarketplaceService } from './marketplace/service';
@@ -64,19 +63,8 @@ import { missingMarketplaceSkills } from './marketplace/skills';
 import { resolveDesiredMarketplacePackageIds } from './marketplace/status';
 import { createBuiltinMcps, getOverriddenBuiltinMcpKeys } from './mcp';
 import type { createAcpRunTool } from './tools/acp-run';
+import type { InterviewSubmitStateService } from './tools/interview-submit-state';
 import type { createWebfetchTool } from './tools/smartfetch';
-import {
-  clearTuiAgentActivities,
-  collectAgentColors,
-  collectAgentDisplayNames,
-  flushTuiSnapshotBatch,
-  readTuiSessionParents,
-  recordTuiAgentActivity,
-  recordTuiAgentModel,
-  recordTuiAgentModels,
-  recordTuiSessionParent,
-  withTuiSnapshotBatch,
-} from './tui-state';
 import {
   normalizeAgentName,
   resolveRuntimeAgentName,
@@ -324,6 +312,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let config: ReturnType<typeof loadPluginConfig>;
   let startupConfigSnapshot: PluginConfigSnapshot;
   let runtime: RuntimeConfig;
+  let sidebarState: typeof import('./tui-state') | undefined;
   // Per-generation image capability cache; the config hook drops the
   // cached promise on config changes and each factory run starts fresh.
   let imageRelay:
@@ -394,7 +383,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     variant?: string,
   ): void => {
     if (!tuiWritesEnabled()) return;
-    recordTuiAgentModel(
+    sidebarState?.recordTuiAgentModel(
       { agentName, model, variant: variant ?? null, sessionID },
       tuiActivityDirectory(sessionID),
     );
@@ -411,7 +400,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     if (!tuiWritesEnabled()) return;
     const directory = tuiActivityDirectory(sessionID);
     const details = status ? { status } : undefined;
-    recordTuiAgentActivity(
+    sidebarState?.recordTuiAgentActivity(
       {
         sessionID,
         agentName,
@@ -441,7 +430,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       query: { directory: string };
     }) => Promise<{ data?: unknown; error?: unknown; parentID?: unknown }>;
     const visited = new Set<string>();
-    let parents = readTuiSessionParents(directory);
+    let parents = sidebarState?.readTuiSessionParents(directory) ?? {};
     let current = startSessionID;
     while (!visited.has(current)) {
       visited.add(current);
@@ -479,10 +468,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         return;
       }
       if (typeof parentID === 'string' && parentID !== current) {
-        recordTuiSessionParent(current, parentID, directory);
+        sidebarState?.recordTuiSessionParent(current, parentID, directory);
         hydratedTuiParents.delete(current);
         current = parentID;
-        parents = readTuiSessionParents(directory);
+        parents = sidebarState?.readTuiSessionParents(directory) ?? {};
         continue;
       }
       if (parentID !== undefined && parentID !== null) {
@@ -500,7 +489,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     const directory =
       ownedTuiActivitySessions.get(sessionID) ??
       tuiActivityDirectory(sessionID);
-    recordTuiAgentActivity({ sessionID, active: false }, directory);
+    sidebarState?.recordTuiAgentActivity(
+      { sessionID, active: false },
+      directory,
+    );
     ownedTuiActivitySessions.delete(sessionID);
   };
   const clearTuiActivities = (): void => {
@@ -509,13 +501,16 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       return;
     }
     for (const [sessionID, directory] of ownedTuiActivitySessions) {
-      recordTuiAgentActivity({ sessionID, active: false }, directory);
+      sidebarState?.recordTuiAgentActivity(
+        { sessionID, active: false },
+        directory,
+      );
     }
     ownedTuiActivitySessions.clear();
   };
   let sessionLifecycle: SessionLifecycle | undefined;
   const batchEvent = <T>(operation: () => Promise<T>): Promise<T> =>
-    runtime.sidebarEnabled ? withTuiSnapshotBatch(operation) : operation();
+    sidebarState ? sidebarState.withTuiSnapshotBatch(operation) : operation();
   // Mirror of the runtime fallback switches, hoisted out of the try so the
   // returned hooks object can gate v2-only surfaces (retry registration).
   let fallbackRetryHookEnabled = false;
@@ -548,9 +543,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     | typeof collapseInterviewHistory
     | undefined;
   let companionManager: CompanionManager | undefined;
-  let interviewSubmitService:
-    | ReturnType<typeof createInterviewService>
-    | undefined;
+  let interviewSubmitService: InterviewSubmitStateService | undefined;
   let acpRunTools: Record<string, ReturnType<typeof createAcpRunTool>>;
   let webfetch: ReturnType<typeof createWebfetchTool> | undefined;
   let tools: Record<string, ToolDefinition>;
@@ -677,6 +670,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
 
     runtime = RuntimeConfig.get(ctx.directory);
+    if (runtime.sidebarEnabled) {
+      sidebarState = await import('./tui-state');
+    }
     if (runtime.imageRouting === 'auto') {
       const [attachments, capability] = await Promise.all([
         import('./hooks/image-hook'),
@@ -699,7 +695,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     // writes TUI state, so the previous generation's stale active-session
     // marks are left to the client surface that owns them.
     if (runtime.sidebarEnabled) {
-      clearTuiAgentActivities(ctx.directory);
+      sidebarState?.clearTuiAgentActivities(ctx.directory);
     }
 
     // lifecycle, native controls, AST-grep, final registration filter).
@@ -1048,8 +1044,8 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let registryBridge: RegistryFactoryBridge;
   // Marketplace kill switch (P2): when disabled, no service, no store, no
   // management tools, and no marketplace activation surface. Selected
-  // package IDs are ignored. This is distinct from an empty per-preset
-  // activation list, which keeps the service running with nothing selected.
+  // package IDs are ignored. An empty per-preset activation list instead
+  // keeps management tools registered and resolves their service on use.
   const marketplaceEnabled = runtime.marketplaceEnabled;
   let marketplaceSkillReader = async (): Promise<readonly string[]> => {
     throw new Error('Native skill inventory unavailable');
@@ -1067,9 +1063,21 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   };
   let marketplaceImplementation: MarketplaceRegistryImplementation | undefined;
   let marketplaceService: MarketplaceService | undefined;
-  if (marketplaceEnabled) {
-    const { MarketplaceService } = await import('./marketplace/service');
-    const implementation = await import('./marketplace/registry-runtime');
+  let marketplaceInitialization: Promise<MarketplaceService> | undefined;
+  const getMarketplaceService = (): Promise<MarketplaceService> => {
+    if (instanceDisposed || registryRetired)
+      throw new Error('Plugin instance disposed');
+    if (!marketplaceEnabled) throw new Error('Marketplace is disabled');
+    marketplaceInitialization ??= initializeMarketplace();
+    return marketplaceInitialization;
+  };
+  const initializeMarketplace = async (): Promise<MarketplaceService> => {
+    const [{ MarketplaceService }, implementation] = await Promise.all([
+      import('./marketplace/service'),
+      import('./marketplace/registry-runtime'),
+    ]);
+    if (instanceDisposed || registryRetired)
+      throw new Error('Plugin instance disposed');
     marketplaceImplementation = implementation;
     marketplaceService = new MarketplaceService({
       projectDir: ctx.directory,
@@ -1205,6 +1213,12 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         }
       },
     });
+    return marketplaceService;
+  };
+  // Selected packages participate in startup registration. An empty lineup
+  // keeps its management tools available without constructing their store.
+  if (marketplaceEnabled && selectedMarketplacePackageIds.length > 0) {
+    await getMarketplaceService();
   }
   registryBridge = {
     hasSelectedMarketplaceAgents: selectedMarketplacePackageIds.length > 0,
@@ -1225,7 +1239,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           `Marketplace skills unavailable: ${missing.join(', ')}`,
         );
     },
-    marketplaceService,
+    getMarketplaceService: marketplaceEnabled
+      ? getMarketplaceService
+      : undefined,
     finalize(hostSnapshot, nativePermissionsByAgent) {
       if (registryRetired) throw new Error('Agent registry is retired');
       if (!latestHostSnapshot) {
@@ -1297,16 +1313,16 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       registryRetired = true;
     },
   };
-  // Tool-level off for both controls skips the tool module; the marketplace
-  // service and registry remain loaded because the feature itself is on.
+  // Tool-level off for both controls skips the tool module. Selected packages
+  // still register at startup; management-only instances initialize on demand.
   const marketplaceToolNamesEnabled =
     !runtime.disabledTools.includes('marketplace_inspect') ||
     !runtime.disabledTools.includes('marketplace_manage');
-  if (marketplaceEnabled && marketplaceService && marketplaceToolNamesEnabled) {
+  if (marketplaceEnabled && marketplaceToolNamesEnabled) {
     const { createMarketplaceTools, resolveFinalizedOrchestratorIdentities } =
       await import('./tools/marketplace');
     const marketplaceTools = createMarketplaceTools({
-      service: marketplaceService,
+      service: getMarketplaceService,
       readSkillIds: readMarketplaceSkillIds,
       cwd: ctx.directory,
       getOrchestratorIdentities: () => {
@@ -1640,7 +1656,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       // generation below still republishes.
       const registry = resolvedAgentRegistry;
       if (runtime.sidebarEnabled) {
-        recordTuiAgentModels(
+        sidebarState?.recordTuiAgentModels(
           {
             agentModels: {
               ...(registry?.tuiAgentModels ?? {}),
@@ -1650,8 +1666,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               ...(registry?.tuiAgentVariants ?? {}),
               ...projection.agentVariants,
             },
-            agentDisplayNames: collectAgentDisplayNames(registry?.identities),
-            agentColors: collectAgentColors(
+            agentDisplayNames: sidebarState?.collectAgentDisplayNames(
+              registry?.identities,
+            ),
+            agentColors: sidebarState?.collectAgentColors(
               registry?.finalAgentConfig,
               registry?.agentNames,
             ),
@@ -1777,9 +1795,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     },
     // Point the submit tool at the v2 interview bridge's service, which
     // captures the session transcript.
-    'v2.setInterviewService': (
-      service: ReturnType<typeof createInterviewService>,
-    ) => {
+    'v2.setInterviewService': (service: InterviewSubmitStateService) => {
       interviewSubmitService = service;
     },
     'v2.noteExternalPromptIntent': (sessionID: string, messageID: string) =>
@@ -1916,12 +1932,14 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       opencodeConfig.mcp = { ...effectiveMcps, ...hostMcpConfig };
       injectedMcps = effectiveMcps;
       if (runtime.sidebarEnabled) {
-        recordTuiAgentModels(
+        sidebarState?.recordTuiAgentModels(
           {
             agentModels: registry.tuiAgentModels,
             agentVariants: registry.tuiAgentVariants,
-            agentDisplayNames: collectAgentDisplayNames(registry.identities),
-            agentColors: collectAgentColors(
+            agentDisplayNames: sidebarState?.collectAgentDisplayNames(
+              registry.identities,
+            ),
+            agentColors: sidebarState?.collectAgentColors(
               registry.finalAgentConfig,
               registry.agentNames,
             ),
@@ -2109,7 +2127,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           ) {
             // Persist the child→parent link so any process can resolve the
             // conversation root, surviving restarts and revives (#1147).
-            recordTuiSessionParent(
+            sidebarState?.recordTuiSessionParent(
               createdSessionId,
               createdSessionParent,
               createdSessionDir ?? ctx.directory,
@@ -2123,7 +2141,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         // Commit this event's status projection before the fallback can
         // re-prompt: the re-prompt's busy event commits in its own scope,
         // and a still-staged "inactive" must not land after it (#1697).
-        flushTuiSnapshotBatch();
+        sidebarState?.flushTuiSnapshotBatch();
 
         if (event.type === 'server.instance.disposed') {
           clearTuiActivities();
@@ -2131,7 +2149,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
 
         // Runtime model fallback for foreground agents (rate-limit detection).
         // Same ordering rule as above: commit staged state before re-prompt.
-        flushTuiSnapshotBatch();
+        sidebarState?.flushTuiSnapshotBatch();
         await foregroundFallback?.handleEvent(input.event);
 
         if (input.event.type === 'session.deleted') {

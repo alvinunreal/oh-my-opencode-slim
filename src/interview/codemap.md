@@ -9,6 +9,7 @@
   the command's own busy event does not reject a zero-question active spec.
 - `../tools/interview-submit-state.ts` is the static quiet submission tool;
   primary agents may use it and subagents are denied by permission projection.
+- `document.ts` handles markdown document persistence and releases owned documents when a session is deleted, even without an in-memory manager state (`releaseInterviewDocumentsForSession`).
 
 - Implement the `/interview` command flow:
   - command registration and pre-exec interception,
@@ -109,7 +110,7 @@
 
 - Supporting modules:
   - `document.ts`: markdown/file helpers (path resolution, frontmatter,
-    title/summary extraction).
+    title/summary extraction, durable owner release on deletion).
   - `parser.ts`: assistant state parse pipeline (`parseAssistantState`,
     `findLatestAssistantState`, `buildFallbackState`).
   - `prompts.ts`: prompt templates for create/resume/answer/nudge.
@@ -119,11 +120,11 @@
 ## Flow
 
 - `src/v2/interview-bridge.ts` creates the shared interview manager with its
-  context-backed session runtime.
+  context-backed session runtime (lazy manager getter and submit-service facade).
 
 - **Per-session mode**
-  - service created and bound to a lazy `createInterviewServer({ port: 0 })`,
-  - command hook calls flow directly into service.
+  - lazy manager initialization binds the service and server on first access (unless an explicit dashboard or adopted server makes initialization eager),
+  - command hook calls flow directly into the service.
 
 - **Dashboard mode**
   1. `createInterviewManager` invokes `tryBecomeDashboard`.
@@ -154,7 +155,15 @@
 
 ## Integration
 
-- The v2 interview bridge creates one shared manager and exposes its service.
+- The v2 interview bridge owns one lazily created manager: the `service` getter
+  constructs it on first access, while `submitService` never forces
+  construction and reports `no active interview` until one exists. An explicit
+  dashboard, configured port, or adopted server keeps initialization eager.
+  Unrelated sessions therefore add no execution state.
+- On `session.deleted`, a constructed manager runs the full abandonment path.
+  With no manager, the bridge calls
+  `releaseInterviewDocumentsForSession` directly so durable owner metadata is
+  still released after a restart.
 - Native v2 text observations use complete `session.text.ended` values keyed
   by the host's `assistantMessageID` and ordinal, distinct from idle boundaries.
 - The v2 bridge replays command expansions for each context rebuild without
@@ -193,7 +202,9 @@
 - Markdown documents persist their owning `sessionID` in frontmatter. A
   different session cannot resume or mutate an owned document, while the
   original session can resume it across plugin processes. Deleting the owner
-  releases its documents under the document lock.
+  releases its documents under the document lock. A cold bridge remembers
+  successful deletion cleanup for at most 512 session IDs; incomplete cleanup
+  is not cached.
 - New documents retain a hash of their original idea so the owning session can
   find them after a restart even if the displayed title changed.
 - Transcript boundaries use the last host-generated ascending message ID;

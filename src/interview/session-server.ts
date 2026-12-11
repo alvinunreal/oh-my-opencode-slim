@@ -34,15 +34,26 @@ export function createPerSessionInterviewServer(
   const server = createInterviewServer(
     createInterviewServerDeps(service, resolvedOutputPath, 0),
   );
-  service.setBaseUrlResolver(() => server.ensureStarted());
   let disposed = false;
+  const assertActive = () => {
+    if (disposed) throw new Error('Interview manager is disposed.');
+  };
+  service.setBaseUrlResolver(() => {
+    assertActive();
+    return server.ensureStarted();
+  });
 
   return {
     service,
     registerCommand: (c, enabled) => service.registerCommand(c, enabled),
-    handleCommandExecuteBefore: async (input, output) =>
-      service.handleCommandExecuteBefore(input, output),
-    handleEvent: async (input) => service.handleEvent(input),
+    handleCommandExecuteBefore: async (input, output) => {
+      assertActive();
+      await service.handleCommandExecuteBefore(input, output);
+    },
+    handleEvent: async (input) => {
+      assertActive();
+      await service.handleEvent(input);
+    },
     dispose: () => {
       if (disposed) return;
       disposed = true;

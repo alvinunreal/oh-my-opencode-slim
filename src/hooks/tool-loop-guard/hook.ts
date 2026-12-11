@@ -37,15 +37,15 @@ import { log } from '../../utils/logger';
  * - Task supervision (task_status) warns at N calls but stays warn-only
  *   (never hard-blocks) to avoid deadlocking result retrieval for
  *   long-running background tasks.
- * - Task management and lifecycle tools (task, task_cancel, task_message,
- *   task_revive) remain exempt; task-session-manager owns its own
- *   duplicate-spawn guards (#1056/#1070).
- * - Wait tools (wait_for_user, wait_for_background_tasks) use a dedicated
- *   per-turn counter keyed by tool name only: their contract is "end the
- *   turn", so a repeat call within one turn is always degenerate regardless
+ * - `task_cancel` and the internal `task` name (mapped from native
+ *   `subagent` by the v2 adapter) are exempt. Historical `task_message`
+ *   and `task_revive` names are recognized but not registered by Slim.
+ * - Historical wait tools (wait_for_user, wait_for_background_tasks) use a
+ *   dedicated per-turn counter keyed by tool name only: their contract is
+ *   "end the turn", so a repeat call within one turn is degenerate regardless
  *   of arguments or output. They warn at 2 completed calls and the 3rd call
- *   is refused (#1139). The counter resets on a new user message, a
- *   completed turn, or session deletion.
+ *   is refused (#1139). The counter resets on a new user message, a completed
+ *   turn, or session deletion. Slim registers neither wait tool.
  */
 
 const LOOP_GUARD_WARN_AT = 3;

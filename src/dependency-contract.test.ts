@@ -79,12 +79,12 @@ describe('dependency compatibility contract', () => {
  * spec forbids ("server 侧无 pane 操作路径").
  *
  * Mutation check (3.10 self-proof): adding `import './multiplexer/client/lifecycle'`
- * (or any adapter import) to `src/index.ts` makes these tests fail with the
+ * (or any adapter import) to `src/plugin.ts` makes these tests fail with the
  * offending import chain; removing it restores green.
  */
 
 const SRC_DIR = import.meta.dir;
-const SERVER_ENTRY = path.join(SRC_DIR, 'index.ts');
+const SERVER_ENTRY = path.join(SRC_DIR, 'plugin.ts');
 const MULTIPLEXER_CLIENT_DIR = `${path.join(SRC_DIR, 'multiplexer', 'client')}${path.sep}`;
 const ADAPTER_DIRS = [
   'tmux',
@@ -212,12 +212,17 @@ describe('optional implementation loading', () => {
     const eager = eagerDependencies(SERVER_ENTRY);
     expect(eager.has(path.join(SRC_DIR, 'agents', 'registry.ts'))).toBe(true);
     for (const file of [
+      'interview/history.ts',
       'interview/manager.ts',
       'interview/parser.ts',
+      'interview/service.ts',
+      'interview/dashboard.ts',
       'interview/server.ts',
+      'tui-state.ts',
       'marketplace/activation.ts',
       'marketplace/agent-definitions.ts',
       'marketplace/schemas.ts',
+      'marketplace/registry-runtime.ts',
       'marketplace/service.ts',
       'companion/manager.ts',
       'companion/updater.ts',

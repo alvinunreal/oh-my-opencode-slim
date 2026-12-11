@@ -581,8 +581,9 @@ wall-clock watchdog or concurrency queue. No line-count/token budget replaces
 those retired mechanisms. Positive old concurrency/wall-clock limits refuse
 startup because the native host does not enforce them for Slim.
 
-Some older keys are discarded with warnings, and `managed` task mode is read as
-`native` by the existing loader. This is not an equivalent implementation of
-the retired feature. Review all inherited layers and remove obsolete settings;
-see [Upgrading](installation.md#upgrading). Other unknown or invalid fields make
+Some older keys are discarded with warnings. The existing loader reads
+`managed` task mode as `native`, and preserves `backgroundJobs.enabled: false`
+as `off` only when `mode` is absent. These mappings do not restore the retired
+lifecycle. Review all inherited layers and remove obsolete settings; see
+[Upgrading](installation.md#upgrading). Other unknown or invalid fields make
 their configuration layer invalid.

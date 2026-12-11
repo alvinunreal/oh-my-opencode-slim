@@ -3,11 +3,11 @@
 ## Responsibility
 
 Core plugin implementation for **oh-my-opencode-slim**, providing:
-- Main plugin initialization and OpenCode integration (`index.ts`)
+- Main plugin initialization and OpenCode integration (`index.ts`, invoked by the v2 setup)
 - OpenCode v2 plugin export `{ id, setup }` (`plugin.ts`), built for the root and `./server` entries
-- Terminal User Interface (TUI) sidebar plugin for agent status display (`tui.ts`)
+- Published TUI entry (`v2/tui.ts`) and shared sidebar implementation (`tui.ts`)
 - Client-side multiplexer pane lifecycle, wired only from the TUI entry (`src/multiplexer/client/`)
-- TUI state persistence and synchronization across sessions (`tui-state.ts`)
+- TUI state persistence and synchronization across sessions (`tui-state.ts`), imported lazily only when the sidebar gate is enabled
 - Three-level TUI `/preset` manager (`v2/preset-manager.ts`)
 - Emergency kill-all for running subagents (`tui-kill.ts`)
 - Installer-managed plugin-entry marker (`plugin-entry.ts`)
@@ -24,22 +24,19 @@ This directory serves as the primary entry point for the plugin's runtime behavi
 - **Observer Pattern**: Event-driven architecture using OpenCode's event system for session lifecycle, message updates, and tool execution
 - **Strategy Pattern**: Runtime model selection and fallback via `ForegroundFallbackManager`
 - **Client-local pane lifecycle**: `src/multiplexer/client/` runs only in the TUI entry's dependency graph (per-client pane map, in-process uniqueness, stable-idle close); the server entry never reaches it (invariant I1, enforced by `dependency-contract.test.ts`)
-- **Admission runtime lease**: `admission-runtime.ts` scopes the background
-  scheduler and pending-call tracker per directory, retaining them across
-  immediate plugin-generation replacement and disposing them after the last
-  owner is gone.
+- **Lazy optional state and services**: `tui-state.ts` is imported only when the sidebar gate is enabled. The Marketplace manager is constructed at startup only when selected packages exist; with none selected, the management tool schemas register and the full service is built on first valid tool use. Interview's v2 bridge creates its manager lazily (`service` getter/`submitService` facade), and starts eagerly only for an explicit dashboard/port/adopted server.
 
 ### Data Flow
 
 ```
-OpenCode Core → Plugin Initialization (index.ts)
+OpenCode Core → v2 setup → Plugin Initialization (index.ts)
   → Agent Registration (createAgents/getAgentConfigs)
-  → Tool Registration (createCancelTaskTool, etc.)
+  → Tool Registration (native task controls, task_report, interview, webfetch, AST-grep, ACP, Marketplace tools)
   → MCP Registration (createBuiltinMcps)
-  → Hook Registration (auto-update, phase reminders, cache monitor, etc.)
+  → Hook Registration (phase reminders, cache monitor, tool guards, etc.)
   → Event Subscription (session lifecycle, message updates, tool execution)
-  → Runtime State Tracking (tui-state.ts)
-  → TUI Rendering (tui.ts → sidebar_content slot)
+  → Runtime State Tracking (tui-state.ts, sidebar-gated)
+  → TUI Rendering (v2/tui.ts → tui.ts sidebar slot)
   → TUI Client Pane Lifecycle (multiplexer/client/tui-wiring.ts)
   → TUI /preset Management (v2/preset-manager.ts → tools/preset-switch.ts)
 ```
@@ -48,12 +45,13 @@ OpenCode Core → Plugin Initialization (index.ts)
 
 | File | Role | Dependencies |
 |------|------|--------------|
-| `index.ts` | Shared plugin factory that orchestrates server-side subsystems | Config system, agent factories, tool creators, hooks, v2 adapter |
-| `admission-runtime.ts` | Per-directory scheduler/pending-call runtime lease | Background task concurrency, task-session pending calls |
-| `tui.ts` | TUI sidebar plugin for agent model display; wires the client-side multiplexer pane lifecycle | tui-state.ts, config constants, multiplexer/client |
+| `index.ts` | Shared plugin factory invoked by the v2 setup; orchestrates server-side subsystems | Config system, agent factories, tool creators, hooks, v2 adapter |
+| `plugin.ts` | v2 `{ id, setup }` default export loaded by the package entries | v2/setup |
+| `v2/tui.ts` | Thin published TUI entry: gate read first, then lazy `v2/tui-impl` import | tui-gates, v2/tui-impl |
+| `tui.ts` | Shared TUI sidebar plugin/rendering implementation; wires the client-side multiplexer pane lifecycle | tui-state.ts, config constants, multiplexer/client |
 | `tui-host-sessions.ts` | In-memory projection of host session history and activity for the sidebar | tui-state.ts, v2/team-display.ts |
 | `tui-gates.ts` | Render-stack-free config gate read (`readTuiGates`/`readConfigState`); re-exported by `tui.ts`. Needed by the thin v2 entry so `tui: false` never loads OpenTUI/Solid | config/snapshot, config/schema, multiplexer/client/tui-wiring |
-| `tui-state.ts` | Persistent state management for TUI | Node.js fs/promises, os module |
+| `tui-state.ts` | Persistent TUI state; imported lazily only when the sidebar gate is enabled | Node.js fs/promises, os module |
 | `v2/preset-manager.ts` | Three-level `/preset` manager (preset list → agents → agent edit) using `ui.dialog` | tools/preset-switch.ts, config loader/constants |
 | `plugin-entry.ts` | Installer-managed plugin entry marker and `PluginEntry` type | none |
 | `health-check.ts` | Init health-check thresholds and disabled-tool-aware minimum tool count | none (kept internal, not re-exported) |
@@ -65,10 +63,10 @@ OpenCode Core → Plugin Initialization (index.ts)
 1. **Config Loading**: `readPluginConfigSnapshot()` shares validated source outcomes across setup; `RuntimeConfig` is seeded from an isolated snapshot and host config captured before mutation
 2. **Agent Creation**: `createAgents()` instantiates agent definitions (incl. dynamic councillors) with prompts and permissions
 3. **Agent Configuration**: `getAgentConfigs()` merges defaults with user overrides and runtime presets
-4. **Tool Registration**: Tools are created inside their feature/registration gates (task lifecycle controls incl. `task_report`, interview, webfetch, AST-grep, ACP); disabled tools never load an unavailable implementation
+4. **Tool Registration**: Tools are created inside their feature/registration gates (native task controls, `task_report`, interview submit state, webfetch, AST-grep, ACP, Marketplace management); a Marketplace tool registers its schema without constructing the store when no package is selected, disabled tools never load an unavailable implementation
 5. **MCP Registration**: Built-in MCPs are created (context7, gh_grep)
-6. **Hook Initialization**: Phase reminders, skill filters, cache monitor, and tool guards.
-7. **Runtime Model Resolution**: Resolves model arrays to startup primaries; independent children leave their primary provider only when the parent's confirmed fallback has a live mark for it in `getActiveFallback().downProviders` (30-minute expiry), choosing the first healthy entry in their own chain. Inherited children follow the live parent for either error scope. v1 `task` and `task_revive` share prompt-claimed intentions, and v2 uses per-call `model#variant` overrides; internal v1 completions still follow the continuation policy
+6. **Hook Initialization**: Phase reminders, Council injection, deepwork goal, cache monitor, and tool guards.
+7. **Runtime Model Resolution**: Resolves model arrays to startup primaries; independent children leave their primary provider only when the parent's confirmed fallback has a live mark for it in `getActiveFallback().downProviders` (30-minute expiry), choosing the first healthy entry in their own chain. Inherited children follow the live parent for either error scope. Delegated calls use per-call `model`/`variant` overrides; completion continuation follows the host-native delivery path (there is no V1 task-resume runtime in this package).
 8. **TUI State Sync**: `recordTuiAgentModels()` captures resolved models/variants for TUI display
 9. **Health Check**: Validates agent/tool/MCP counts against `HEALTH_CHECK` thresholds, adjusted for disabled baseline tools via `minimumExpectedToolCount`
 10. **Companion Management**: Ensures companion version compatibility
@@ -76,9 +74,9 @@ OpenCode Core → Plugin Initialization (index.ts)
 The server entry does not initialize any multiplexer/pane subsystem: pane
 lifecycle lives in the TUI entry's dependency graph (`multiplexer/client/`).
 
-### TUI Rendering Flow (tui.ts)
+### TUI Rendering Flow (v2/tui.ts → tui.ts)
 
-1. **Plugin Registration**: TUI plugin registered with OpenCode's TUI system via `tui` export
+1. **Plugin Registration**: The published `./tui` entry (`src/v2/tui.ts`) registers `{ id, setup }`; `tui: false` returns before loading the render stack, and enabled setup lazily imports `v2/tui-impl`
 2. **Version Detection**: Reads plugin version from package.json or uses 'dev'
 3. **Config Validation**: Checks if current directory has valid plugin config
 4. **Snapshot Loading**: Reads `tui-state.ts` and reconciles sidebar rows against
@@ -128,12 +126,12 @@ lifecycle lives in the TUI entry's dependency graph (`multiplexer/client/`).
 5. **Instance Cleanup**: On shutdown, each plugin instance removes only sessions
    it marked active, preserving activity owned by other running instances
 6. **Instance Scope**: opencode loads the plugin once per location inside one
-   server process and broadcasts every event to every instance. Both the v1
-   event hook and the v2 setup event pump process only events whose directory
-   resolves to this instance's location (fail-open when the directory is
-   unresolved or no live instance owns it), so per-instance state never
-   absorbs another location's sessions. Every exit path of an instance —
-   normal dispose, v1 init failure, v2 factory failure — releases its
+   server process and broadcasts every event to every instance. The v2 setup
+   event pump (which invokes the shared factory's event hook) processes only
+   events whose directory resolves to this instance's location (fail-open when
+   the directory is unresolved or no live instance owns it), so per-instance
+   state never absorbs another location's sessions. Every exit path of an
+   instance — normal dispose or setup failure — releases its
    live-directory claim.
 
 ### Event Handling Flow (index.ts)
@@ -148,7 +146,7 @@ Key event flows:
      activity state
 
 2. **Message Updates**:
-   - `message.updated` → cache usage telemetry
+   - `message.updated` (shared consumer shape) → cache usage telemetry; on the native v2 host the raw source is `session.step.ended`, mapped onto that shape
 
 3. **Tool Execution**:
    - `tool.execute.before` → apply patch, path guards, and Council wrapper readiness
@@ -157,14 +155,14 @@ Key event flows:
 
 4. **Chat Integration**:
    - `chat.message` → track session → agent/model mapping and mark TUI activity
-   - `experimental.chat.system.transform` → inject orchestrator prompt for serve mode
-   - `experimental.chat.messages.transform` → phase reminders, skill filtering, image attachment processing
+   - The host constructs and serializes native system parts from the registered agents
+   - `experimental.chat.messages.transform` → phase reminders, Council/deepwork reminders, interview kickoff collapse, and image attachment processing
 
 5. **Command Execution**:
    - `command.execute.before` → interview, deepwork, and reflect command hooks (preset switching moved to the TUI)
 
 6. **Cache Telemetry**:
-   - `message.updated` (completed assistant requests) → cache monitor observes `tokens.cache.read/write` and logs prompt-cache bust/plateau warnings
+   - native v2 `session.step.ended` per-request telemetry is mapped to the shared completed-assistant shape → cache monitor observes `tokens.cache.read/write` and logs prompt-cache bust/plateau warnings (cumulative usage updates are not treated as requests)
 
 ## Integration
 
@@ -180,13 +178,13 @@ Key event flows:
 
 - **Config System** (`src/config/`): Configuration loading, validation, the `RuntimeConfig` runtime-state singleton, and runtime presets
 - **Agents** (`src/agents/`): Agent personalities and permission sets
-- **Tools** (`src/tools/`): Tool implementations (task lifecycle controls, webfetch, AST operations, ACP)
+- **Tools** (`src/tools/`): Tool implementations (native task controls, webfetch, AST operations, ACP, Marketplace, interview submission)
 - **Hooks** (`src/hooks/`): Phase reminders, cache monitoring, event observations, and tool guards.
 - **Multiplexer** (`src/multiplexer/`): Client-side pane lifecycle (`client/`) plus tmux/Zellij/Herdr/Rex/cmux-tui/kitty/WezTerm/Orca adapters; wired only from the TUI entry
 - **Council** (`src/agents/council.ts`, `src/agents/council-agents.ts`): Multi-LLM council orchestration
 - **Companion** (`src/companion/`): Companion version management
 - **Utils** (`src/utils/`): Logger, environment checks, and session status
-- **V2 Adapter** (`src/v2/`): Wraps the v1 factory for the v2 host via `default.setup`
+- **V2 Adapter** (`src/v2/`): Adapts the shared factory's internal V1-shaped calling convention into v2 registrations via `default.setup`
 
 ### Cross-Directory Flow
 
@@ -223,8 +221,8 @@ Key event flows:
 - **Live Updates**: TUI reads state every 1000ms and animates active Braille
   indicators every 100ms without extra disk reads
 - **Atomic State**: State writes are atomic to prevent corruption
-- **Cold Gating**: Disabled optional subsystems are never constructed — no tools, listeners, timers, state files, or servers. The enhanced `webfetch` implementation is skipped when disabled.
-- **Lazy Initialization**: JSDOM loads only for HTML extraction, never at plugin startup.
+- **Cold Gating**: Disabled optional subsystems are never constructed — no tools, listeners, timers, state files, or servers. The enhanced `webfetch` implementation is skipped when disabled. The sidebar state module loads only behind the sidebar gate; the Marketplace manager starts at startup only when packages are selected, otherwise it is built on first valid management tool use.
+- **Lazy Initialization**: JSDOM loads only for HTML extraction, never at plugin startup. The v2 Interview bridge defers manager construction until an interview command/context needs it (explicit dashboard/port remains eager).
 - **Event-Driven**: Minimal polling; relies on OpenCode's event system
 
 ## Future Extensions

@@ -1,9 +1,15 @@
 # Additional Task Lifecycle Tools
 
-This project does not add more task lifecycle tools on top of the existing
-`task_*` set (cancel, message, reply, result, status, revive, wait_for_user).
-Stuck background tasks are handled by orchestrator prompt tuning plus the
-existing `task_revive`, not by another tool.
+Slim's current optional controls are `task_status`, `task_cancel`,
+`task_reply` and child `task_report`. OpenCode owns execution, same-session
+follow-ups, completion delivery and recovery. Use native `subagent(sessionID,
+prompt)` to continue a child; `task_revive`, `task_message`, `task_result` and
+`wait_for_user` are no longer registered.
+
+The historical rejection below is evidence against adding duplicate steering
+or recovery tools, not a description of today's task surface. Each retained
+control remains independently selectable through `disabled_tools`, and
+`backgroundJobs.mode: "off"` omits all four without disabling native delegation.
 
 ## Why this is out of scope
 
@@ -17,10 +23,10 @@ and stated the supported approach (on #1061 and #1078):
 > I'd make orchestrator prompt tune to never delegate foreground and if stuck
 > task_revive should be used.
 
-Each additional task tool widens the model-visible tool surface, adds prompt
-load to every session, and duplicates lifecycle authority the job board and
-the existing tools already hold. The fix for stuck tasks is prevention
-(delegation rules) plus the existing recovery path.
+An additional tool must demonstrate a host gap, rather than another path for
+native continuation, steering or recovery. Tool definitions consume model
+context even before use. The job board referenced in the old discussions was
+removed with the managed lifecycle; it is not a current authority.
 
 ## Prior requests
 

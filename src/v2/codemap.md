@@ -21,12 +21,23 @@ keeps no child-job ledger or secondary completion path.
   `ctx.agent.list()`. A missing required transform, premature finalization or
   session-hook registration failure does not silently run incomplete policy.
   Managed prompt admission fails closed until registry readiness.
+- The server imports `../tui-state` only when the sidebar gate is enabled
+  (or `runtime.sidebarEnabled` on the shared factory), so a sidebar-disabled
+  host never loads the state recorder/projection code.
+- Bundled skills are registered through `ctx.skill.transform`: the builder
+  reads each `SKILL.md` body and frontmatter metadata at setup and passes them
+  in-process; the host inserts the content only when a skill is invoked. This
+  is not a zero-memory design — the builder holds those payloads.
+- Marketplace tools follow both the feature gate and `disabled_tools`. At
+  startup `getMarketplaceService()` constructs the service only when packages
+  are selected; otherwise enabled tool schemas stay available and the first
+  validated call resolves the service on demand.
 - `adapters.ts` maps ordered `bash`/`task` declarations to native `shell`/`subagent`
   rules, retaining order. `execute` is a separate Code Mode action, not an inner
   tool grant. Dynamic asks use native `permission.assert`; a reduced host without
   it cannot enforce those asks. Configured host MCP entries win their namespace.
-- `permission-rules-bridge.ts` and the prompt bridge apply child policy before
-  first inference via `session.update({sessionID, permissions})`, which replaces
+- The permission-rules and prompt bridges in `setup.ts` apply child policy
+  before first inference via `session.update({sessionID, permissions})`, which replaces
   the session rules. Project the finalized host policy and Slim-owned ceilings;
   do not replay old allows over stricter rules or widen resource exceptions.
   Host `experimental.policies` denies remain final. Identity/agent changes can
@@ -74,7 +85,9 @@ shares native command-marker submission between command and Interview paths.
 - `generate` is only registered for inference options and does not replay
   message transforms.
   The host owns system construction and serialization in both hooks. Slim does
-  not append another Orchestrator prompt or flatten native system parts.
+  not append another Orchestrator prompt or flatten native system parts, and it
+  registers no `experimental.chat.system.transform` injection; the system prompt
+  is assembled natively from the finalized agent registry.
 - With tagged injectors enabled, `compaction` strips their reminders without discarding native replay
   metadata or results. Council follows the host checkpoint template instead of
   its normal report format. When tagged content is present, the context bridge
@@ -111,6 +124,14 @@ passes raw events first and maps their `data` to the shared consumers' shapes:
 - Companion receives selected permission/form events. MCP elicitation forms
   owned by the global sentinel session are not mapped to session questions.
   Interview subscribes to text events only while enabled.
+
+`interview-bridge.ts` exposes a lazy `service` getter and a `submitService`
+facade that never forces construction. Default hosts create the manager on the
+first interview command/context, so unrelated sessions accumulate no execution
+state. An explicit dashboard, configured port, or adopted server keeps the
+manager eager. A constructed manager owns the full `session.deleted` path; a
+cold bridge releases durable document ownership directly through
+`releaseInterviewDocumentsForSession`.
 
 ## Session presets and TUI
 

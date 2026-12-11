@@ -9,6 +9,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { MarketplaceBusyError } from '../marketplace/errors';
 import { acquireMarketplaceLease } from '../marketplace/lease';
 import { getMarketplacePaths } from '../marketplace/paths';
 import { MarketplaceService } from '../marketplace/service';
@@ -586,4 +587,240 @@ describe('marketplace tools', () => {
       expect(committed).toEqual([]);
     },
   );
+
+  test('defers the service factory until a valid authorized call and resolves once per execution', async () => {
+    const stored = {
+      manifest: { id: 'x', version: '1.0.0', displayName: 'Example' },
+      source: { kind: 'in-memory', label: 'test' },
+      digest: 'digest',
+    };
+    const calls: string[][] = [];
+    const service = {
+      projectDir: '/service/project',
+      list: () => {
+        calls.push(['list']);
+        if (calls.length === 1) throw new MarketplaceBusyError('busy');
+        return [stored];
+      },
+      show: (id: string) => ({ id }),
+      verify: (id?: string) => [{ id, valid: true }],
+      status: () => ({ desiredPackageIds: [] }),
+      requestReload: () => ({ accepted: false, reloadRequired: null }),
+      installRemote: async (target: string) => {
+        calls.push(['install', target]);
+        return stored;
+      },
+      importFile: (path: string) => {
+        calls.push(['import', path]);
+        return stored;
+      },
+      updateRemote: async (target: string) => {
+        calls.push(['update', target]);
+        return stored;
+      },
+      updateFile: (path: string) => {
+        calls.push(['update_file', path]);
+        return stored;
+      },
+      uninstallGlobal: () => ({ uninstalled: true }),
+      enable: () => {},
+      disable: () => {},
+    } as never;
+    let factoryCalls = 0;
+    const tools = createMarketplaceTools({
+      service: async () => {
+        factoryCalls++;
+        return service;
+      },
+    });
+    const inspect = tools.marketplace_inspect as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+    const manage = tools.marketplace_manage as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+
+    expect(factoryCalls).toBe(0);
+    await expect(
+      inspect.execute({ action: 'list' } as never, { agent: 'fixer' } as never),
+    ).rejects.toThrow('only to the orchestrator');
+    await expect(
+      inspect.execute(
+        { action: 'show' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('show requires a nonblank target');
+    await expect(
+      inspect.execute(
+        { action: 'list', target: 'x' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('does not accept a target');
+    await expect(
+      manage.execute(
+        { action: 'enable', target: '   ' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('nonblank');
+    await expect(
+      manage.execute(
+        { action: 'install', target: 'author/package', scope: 'user' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('scope is only supported by enable and disable');
+    await expect(
+      manage.execute(
+        { action: 'uninstall', target: 'author/package' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('acknowledge_other_projects: true');
+    expect(factoryCalls).toBe(0);
+    expect(calls).toEqual([]);
+
+    jest.useFakeTimers();
+    try {
+      const retried = inspect.execute(
+        { action: 'list' } as never,
+        { agent: 'orchestrator' } as never,
+      );
+      const advanceRetry = async () => {
+        for (let i = 0; i < 30 && jest.getTimerCount() === 0; i++) {
+          await Promise.resolve();
+        }
+        expect(jest.getTimerCount()).toBeGreaterThan(0);
+        jest.advanceTimersByTime(20);
+      };
+      await advanceRetry();
+      expect(JSON.parse(await retried)).toMatchObject([{ id: 'x' }]);
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(factoryCalls).toBe(1);
+    expect(calls.filter(([name]) => name === 'list')).toHaveLength(2);
+
+    await manage.execute(
+      { action: 'import', target: 'bundle.json' } as never,
+      { agent: 'orchestrator' } as never,
+    );
+    expect(calls).toContainEqual(['import', '/service/project/bundle.json']);
+    expect(factoryCalls).toBe(2);
+  });
+
+  test('aborted calls never construct the service or read the inventory', async () => {
+    const calls: string[][] = [];
+    let factoryCalls = 0;
+    let skillReads = 0;
+    const service = {
+      projectDir: '/service/project',
+      list: () => {
+        calls.push(['list']);
+        return [] as never;
+      },
+      status: () => {
+        calls.push(['status']);
+        return {} as never;
+      },
+      requestReload: () => {
+        calls.push(['request_reload']);
+        return {} as never;
+      },
+      enable: (id: string) => {
+        calls.push(['enable', id]);
+      },
+    } as never;
+    const inspect = createMarketplaceTools({
+      service: async () => {
+        factoryCalls++;
+        return service;
+      },
+      readSkillIds: async () => {
+        skillReads++;
+        return [] as never;
+      },
+    }).marketplace_inspect as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+    const aborted = new AbortController();
+    aborted.abort(new Error('aborted before construction'));
+    const abortedContext = {
+      agent: 'orchestrator',
+      abort: aborted.signal,
+    } as never;
+
+    for (const action of ['list', 'status', 'request_reload'] as const) {
+      await expect(
+        inspect.execute({ action } as never, abortedContext),
+      ).rejects.toThrow('aborted before construction');
+    }
+    expect(factoryCalls).toBe(0);
+    expect(skillReads).toBe(0);
+    expect(calls).toEqual([]);
+
+    await expect(
+      inspect.execute(
+        { action: 'list' } as never,
+        {
+          agent: 'fixer',
+          abort: aborted.signal,
+        } as never,
+      ),
+    ).rejects.toThrow('only to the orchestrator');
+    await expect(
+      inspect.execute({ action: 'show' } as never, abortedContext),
+    ).rejects.toThrow('show requires a nonblank target');
+    const manage = createMarketplaceTools({
+      service: async () => {
+        factoryCalls++;
+        return service;
+      },
+    }).marketplace_manage as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+    await expect(
+      manage.execute(
+        { action: 'enable', target: 'author/package' } as never,
+        abortedContext,
+      ),
+    ).rejects.toThrow('aborted before construction');
+    expect(factoryCalls).toBe(0);
+    expect(skillReads).toBe(0);
+    expect(calls).toEqual([]);
+
+    const nextController = new AbortController();
+    await expect(
+      manage.execute(
+        { action: 'enable', target: 'author/package' } as never,
+        { agent: 'orchestrator', abort: nextController.signal } as never,
+      ),
+    ).resolves.toContain('"enabled": true');
+    expect(factoryCalls).toBe(1);
+    expect(calls).toEqual([['enable', 'author/package']]);
+  });
+
+  test('prefers an explicit cwd over the resolved service projectDir', async () => {
+    const calls: string[][] = [];
+    const stored = {
+      manifest: { id: 'x', version: '1.0.0', displayName: 'Example' },
+      source: { kind: 'in-memory', label: 'test' },
+      digest: 'digest',
+    };
+    const service = {
+      projectDir: '/service/project',
+      importFile: (path: string) => {
+        calls.push(['import', path]);
+        return stored as never;
+      },
+    } as never;
+    const manage = createMarketplaceTools({
+      service,
+      cwd: '/explicit/project',
+    }).marketplace_manage as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+    await manage.execute(
+      { action: 'import', target: 'bundle.json' } as never,
+      { agent: 'orchestrator' } as never,
+    );
+    expect(calls).toEqual([['import', '/explicit/project/bundle.json']]);
+  });
 });

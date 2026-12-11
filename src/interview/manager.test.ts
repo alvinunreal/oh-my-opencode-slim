@@ -222,6 +222,40 @@ describe('interview manager - per-session mode', () => {
       }
     });
 
+    test('refuses command and event work after per-session disposal', async () => {
+      const tempDir = await makeTempDir();
+      const manager = createInterviewManager(
+        createMockContext({ directory: tempDir }),
+        createTestConfig({ port: 0 }),
+      );
+      try {
+        manager.dispose();
+        await expect(
+          manager.handleCommandExecuteBefore(
+            {
+              command: 'interview',
+              sessionID: 'session-after-dispose',
+              arguments: 'Do not start',
+            },
+            { parts: [] },
+          ),
+        ).rejects.toThrow('Interview manager is disposed.');
+        await expect(
+          manager.handleEvent({
+            event: {
+              type: 'session.status',
+              properties: {
+                sessionID: 'session-after-dispose',
+                status: { type: 'idle' },
+              },
+            },
+          }),
+        ).rejects.toThrow('Interview manager is disposed.');
+      } finally {
+        await fs.rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
     test('registers session when interview is created', async () => {
       const tempDir = await makeTempDir();
       const ctx = createMockContext({ directory: tempDir });

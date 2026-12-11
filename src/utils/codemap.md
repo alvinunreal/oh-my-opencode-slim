@@ -4,11 +4,10 @@
 
 Centralized utilities and shared abstractions used across the oh-my-opencode-slim plugin. This folder provides:
 
-- **Background Job Lifecycle Management**: Singleton registry, lifecycle management, persistence, and supervision for background tasks spawned by sub-agents
-- **Session Management**: Session status tracking, metadata, selection, and timeout/abort utilities
-- **Background Task Concurrency**: Process-local admission scheduler for native background task launches
+- **Host Child Evidence**: Session status, metadata, transcript evidence, and bounded host reads for the native child controls
+- **Session Management**: Session selection, timeout/abort utilities, and event-directory ownership
 - **Evidence & Transcript Handling**: Child session transcript evidence extraction, terminal evidence verification, and session info reads
-- **Projection & State Management**: TUI projection for sidebar state from board records
+- **State & Prompt Helpers**: TUI activity projections and cache-safe prompt helpers consume native host state; no job board or managed scheduler lives here
 - **Infrastructure Utilities**: Logging with rotation, environment parsing, configuration, type guards, validation, and global store patterns
 - **Platform Compatibility**: Cross-platform spawn, zip extraction, and native runtime probes
 - **Data Processing & Security**: Secret redaction, XML/HTML escaping, frontmatter parsing, and task output parsing
@@ -99,7 +98,7 @@ Centralized utilities and shared abstractions used across the oh-my-opencode-sli
 
 ### Export Chain
 
-`src/utils/index.ts` re-exports all utilities, providing a single entry point:
+`src/utils/index.ts` re-exports the shared compatibility surface; optional implementations are imported directly from their owning modules:
 
 ```typescript
 export * from './agent-variant';
@@ -113,8 +112,7 @@ export * from './task';
 export { extractZip } from './zip-extractor';
 ```
 
-This allows consumers to import from `src/utils` rather than individual files.
-Session metadata, the opencode client accessor, and the type-only call-shape contract are intentionally imported directly from their modules (not re-exported).
+Compatibility consumers can use this shared subset; feature implementations and tests import their owning modules directly. Session metadata, the opencode client accessor, and the type-only call-shape contract are not re-exported.
 
 ## Files
 

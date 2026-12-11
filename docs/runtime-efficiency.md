@@ -19,7 +19,10 @@ still detects external multiplexer edits, but unchanged files are not parsed
 again. `OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS` overrides the interval (minimum
 10 ms); leave this test knob unset in normal use. `tui: false` also stops the
 server-side sidebar recorder: no state-file writes or parent-hydration
-`session.get` reads.
+`session.get` reads. With either `tui: false` or `sidebar: false`, server setup
+also leaves the sidebar-state implementation unloaded; enabled sidebars retain
+the same file locking, batching and activity semantics. The TUI's configuration
+poll remains available for enabling panes after an external file edit.
 `disabled_tools: ["webfetch"]` skips the enhanced implementation. Even when
 enabled, its JSDOM parser stays unloaded until HTML extraction is requested.
 Companion request detection keeps its 250ms interval; its config refresh is a
@@ -58,11 +61,12 @@ hook, tool or utility barrels:
 
 - `backgroundJobs.mode: "native"` loads thin host-read controls and the child
   report; `"off"` loads neither implementation.
-- `autoUpdate: false` skips loading the v1 update implementation. On v2 the
-  v1 server updater is never loaded
-  (it cannot install there and its toast is a shim no-op); the host owns
-  package management and the TUI notice. Tool guards follow their existing
-  hook switches. When every post-tool consumer is off, the shared v1
+- `autoUpdate: false` suppresses Slim's update check and TUI notice. OpenCode
+  owns package installation and its own update checks. Slim retains its exact
+  latest-version notice because native plugin inventory only exposes an
+  `outdated` flag, not the latest version or Slim's same-major policy.
+- Tool guards follow their existing hook switches. When every post-tool
+  consumer is off, the shared factory's
   `tool.execute.after` hook is absent; on v2 the bridge keeps that hook only
   while it actually owns admission captures (routing enabled).
 - Disabling both AST tools skips their shared implementation. ACP loads only
@@ -81,8 +85,18 @@ hook, tool or utility barrels:
 - Council seat assembly loads only when the Council agent is present. It wraps
   the native `subagent` executor with a cancellable join over the exact seats;
   the host still owns child creation, permissions, completion and recovery.
-  Interview and Marketplace retain their gates, with one Interview owner per
-  host.
+- Interview retains its gates and defaults. The per-session manager is
+  constructed by the first command or explicit service access, not by unrelated
+  contexts or execution events; its submit tool stays registered without forcing
+  construction. Explicit dashboard/port configurations retain eager startup.
+  Session deletion still releases durable document ownership before a manager
+  exists. Successful cold cleanup is remembered for a bounded set of deleted
+  session IDs; failed cleanup remains retryable.
+- Marketplace packages selected by the active preset still load for startup
+  registration. With no selected packages, management tools remain registered
+  but resolve their shared service on the first validated call. Disabling the
+  tools does not disable selected agents; disabling Marketplace does. In every
+  case, live agents, permissions and prompts remain fixed for the generation.
 - Disabled Companion startup uses a small cleanup module. It still disposes
   managers from earlier generations when no state file exists; persisted state
   uses the original manager's locking and pruning path.

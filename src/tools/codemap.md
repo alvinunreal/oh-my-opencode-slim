@@ -29,7 +29,8 @@ Each tool is implemented as a factory function that returns a `ToolDefinition` r
 
 | Tool Family | Purpose | Key Components |
 |------------|---------|----------------|
-| **Task Management** | Exact-ID status, interrupt, permission reply, and progress reports | `native-task-control.ts`, `task-report.ts` |
+| **Task Management** | Exact-ID status, interrupt, permission reply, and progress reports | `native-task-control.ts`, `task-report.ts`, `untracked-task-observation.ts` |
+| **Marketplace** | Inspect and manage selected packages; the manager is resolved lazily on first valid tool use when no package is selected | `marketplace.ts`, `src/marketplace/service.ts` |
 | **ACP Integration** | External agent protocol execution with live progress streaming to the parent TUI (`ctx.metadata`) | `acp-run.ts`, ACP client implementation |
 | **Code Intelligence** | AST-based code manipulation | `ast-grep/` directory, `tools.ts` |
 | **Web Fetching** | Intelligent web content retrieval | `smartfetch/` directory, `tool.ts` |
@@ -52,8 +53,8 @@ Each tool is implemented as a factory function that returns a `ToolDefinition` r
 
 ```
 1. Plugin Initialization (src/index.ts)
-   └─> registerTools() calls each tool factory with dependencies
-      
+   └─> the feature-gated registry composes each enabled tool factory
+
 2. Tool Factory Execution
    ├─> Accepts PluginInput context and domain-specific dependencies
    ├─> Validates configuration and environment
@@ -76,7 +77,9 @@ interrupt the active child. Reply sends a verified permission response.
 `task-report.ts` reads the child for ownership and the parent for interruption
 state, then uses native `session.synthetic` with `delivery: "steer"` and the
 existing internal-initiator tracking. It requests a wake unless the parent's
-outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
+outcome is `interrupted`; no parent-agent pin or record-tracking heuristic is used.
+Completion notices are pushed by the host; `task_status` is the documented
+fallback after a missing notice and instructs the caller not to poll.
 
 ### ACP Agent Execution Flow
 
@@ -105,6 +108,12 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
    └─> Returns typed results to agent
 ```
 
+`marketplace.ts` defines `marketplace_inspect` and `marketplace_manage`
+(orchestrator-only schemas). Both accept either a constructed service or an
+async getter; valid use resolves the service lazily and retries marketplace
+leases with the caller's abort signal. Mutations change desired disk state only
+and never reload the host.
+
 ### Web Fetching Flow
 
 ```
@@ -121,9 +130,8 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
 
 ### Consumers
 
-- **Main Plugin** (`src/index.ts`):
-  - `registerTools()` - Registers all exported tools with OpenCode
-  - `getToolDefinitions()` - Composes tool set for plugin initialization
+- **Main Plugin** (`src/index.ts`, composed by `src/v2/setup.ts`):
+  - `OhMyOpenCodeLite()` constructs each enabled tool behind its feature and registration gates; `createV2Setup()` adapts the definitions into host registrations.
   
 - **Agents** (`src/agents/`):
   - Orchestrator dispatches councillors as subagents (agent-level, not a tool)
@@ -131,8 +139,8 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
   - All agents use `ast_grep_search`/`ast_grep_replace` for code manipulation
 
 - **TUI** (`src/v2/preset-manager.ts`):
-  - `/preset` manager uses `switchPresetOnDisk` / `writePreset` / `deletePreset` from `preset-switch.ts`
-  - Tool factories receive CLI configuration for ACP agents
+  - `/preset` manager uses the on-disk preset persistence helpers from `preset-switch.ts`
+  - ACP tool factories receive the resolved ACP agent configuration at registration
 
 ### Dependencies
 
@@ -141,7 +149,7 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
 | `@opencode-ai/plugin` | Tool schema and execution framework |
 | `Session Runtime Status` (`src/utils/session-runtime-status.ts`) | Bounded live session-status reads for `task_status` |
 | `Config System` (`src/config/`) | ACP agent configurations and presets |
-| `TUI State` (`src/tui-state.ts`) | Preset visualization in terminal UI |
+| `Marketplace Service` (`src/marketplace/service.ts`) | Package inspection/management behind the lazy getter |
 | `AST-grep CLI` | Pattern matching and transformation engine |
 | `Network Utilities` | Web fetching and caching |
 
@@ -149,8 +157,9 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
 
 ```
 Tools Layer → Background Layer
-├─ task_cancel → bounded session.get ownership check → session.abort
 ├─ task_status → bounded session.get ownership check → live session-status snapshot
+├─ task_cancel → bounded session.get ownership check → session.abort
+├─ task_reply → verified child/request pair → host permission response
 └─> Returns lifecycle, transport, or status report (no board, ledger, or lease)
 
 Tools Layer → Config Layer
@@ -168,7 +177,7 @@ Tools Layer → Web Layer
 
 ### Configuration Integration
 
-- **ACP Agents**: Defined in `src/config/schema.ts`, consumed by `acp_run.ts`
+- **ACP Agents**: Defined in `src/config/schema.ts`, consumed by `acp-run.ts`
 - **Presets**: Defined in plugin config (`oh-my-opencode-slim.jsonc`), persisted by `preset-switch.ts` for the TUI `/preset` manager
 
 

@@ -11,8 +11,8 @@ The guard operates per session and distinguishes between different types of tool
 
 - **Read-only file tools** (read, grep, glob): Hard-block after M confirmations to prevent infinite loops
 - **Task supervision** (task_status): Warn-only to avoid deadlocking result retrieval
-- **Task lifecycle tools** (task, task_cancel, task_message, task_revive): Exempt entirely (managed by task-session-manager)
-- **Wait tools** (wait_for_user, wait_for_background_tasks): Dedicated per-turn counter that blocks on third consecutive call
+- **Task controls**: `task_cancel` is exempt; `task_status` uses warn-only lifecycle tracking. The v2 adapter maps native `subagent` to the exempt internal `task` name. Historical tool names remain recognized if registered by another plugin.
+- **Wait tools**: `wait_for_user` and `wait_for_background_tasks` share a per-turn counter when another plugin registers them: the second completed call warns and the third call is refused. Slim registers neither.
 
 The run counter only advances in `tool.execute.after` when arguments and output are byte-identical to the previous call. Any new information resets the counter, allowing legitimate re-reads after file changes.
 

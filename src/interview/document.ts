@@ -4,6 +4,7 @@ import type { FileHandle } from 'node:fs/promises';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { parseFrontmatter as sharedParseFrontmatter } from '../utils/frontmatter';
+import { log } from '../utils/logger';
 import { applyUnifiedDiff, InterviewPatchApplyError } from './patch';
 import type {
   InterviewAnswer,
@@ -259,7 +260,7 @@ export async function claimInterviewDocument(
   });
 }
 
-export async function releaseInterviewDocument(
+async function releaseInterviewDocument(
   markdownPath: string,
   sessionID: string,
 ): Promise<void> {
@@ -276,6 +277,55 @@ export async function releaseInterviewDocument(
     );
     await fs.writeFile(markdownPath, next, 'utf8');
   });
+}
+
+/**
+ * Release every persisted interview document owned by `sessionID`.
+ *
+ * Session deletion must clear durable frontmatter ownership even when this
+ * process has no in-memory manager state (for example after a plugin restart):
+ * markdown ownership survives, the service's maps do not. Check the union
+ * of known paths and the configured output folder; return false on any
+ * failed read or release so callers do not cache incomplete cleanup.
+ */
+export async function releaseInterviewDocumentsForSession(
+  directory: string,
+  outputFolder: string | undefined,
+  sessionID: string,
+  knownPaths: Iterable<string> = [],
+): Promise<boolean> {
+  let released = true;
+  const outputDir = createInterviewDirectoryPath(
+    directory,
+    outputFolder ?? DEFAULT_OUTPUT_FOLDER,
+  );
+  const paths = new Set(knownPaths);
+  try {
+    for (const entry of await fs.readdir(outputDir)) {
+      if (entry.endsWith('.md')) paths.add(path.join(outputDir, entry));
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      released = false;
+      log('[interview] failed to scan deleted session documents', {
+        error: String(error),
+      });
+    }
+  }
+  for (const filePath of paths) {
+    try {
+      const content = await fs.readFile(filePath, 'utf8');
+      if (sharedParseFrontmatter(content)?.sessionID !== sessionID) continue;
+      await releaseInterviewDocument(filePath, sessionID);
+    } catch (error) {
+      released = false;
+      log('[interview] failed to release deleted session document', {
+        filePath,
+        error: String(error),
+      });
+    }
+  }
+  return released;
 }
 
 export function normalizeOutputFolder(outputFolder: string): string {

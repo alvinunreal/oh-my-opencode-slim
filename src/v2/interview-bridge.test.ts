@@ -1,8 +1,10 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import * as interviewManagerFactories from '../interview/manager';
 import { bindFreePort } from '../interview/test-port';
+import { parseFrontmatter } from '../utils/frontmatter';
 import { isInternalAdmission } from './internal-admissions';
 import { createV2InterviewBridge, markerText } from './interview-bridge';
 
@@ -106,8 +108,8 @@ describe('v2 interview bridge', () => {
     expect(historic.messages[0].content).toEqual([
       { type: 'text', text: 'idea' },
     ]);
-    bridge.dispose();
-    restarted.dispose();
+    await bridge.dispose();
+    await restarted.dispose();
   });
 
   test('propagates v2 synthetic failures through interview continuation', async () => {
@@ -121,7 +123,7 @@ describe('v2 interview bridge', () => {
     await expect(
       bridge.runtime.continue('ses_prompt_error', 'Continue.'),
     ).rejects.toThrow('synthetic rejected');
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('registers an add-only marker command and rewrites only the tail', async () => {
@@ -193,7 +195,7 @@ describe('v2 interview bridge', () => {
       title: 'Interview: build a notes app',
     });
 
-    bridge.dispose();
+    await bridge.dispose();
     await fs.rm(`${process.cwd()}/${directory}`, {
       recursive: true,
       force: true,
@@ -232,7 +234,7 @@ describe('v2 interview bridge', () => {
     expect(handler).not.toHaveBeenCalled();
     expect(synthetic).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
-    bridge.dispose();
+    await bridge.dispose();
     await fs.rm(`${process.cwd()}/${directory}`, {
       recursive: true,
       force: true,
@@ -260,7 +262,7 @@ describe('v2 interview bridge', () => {
           expect.objectContaining({ fileName: 'feature.md' }),
         ]);
       } finally {
-        bridge.dispose();
+        await bridge.dispose();
       }
     } finally {
       await fs.rm(projectDir, { recursive: true, force: true });
@@ -303,17 +305,17 @@ describe('v2 interview bridge', () => {
       text: '[chair] guard',
       synthetic: true,
     });
-    bridge.dispose();
+    await bridge.dispose();
     await fs.rm(`${process.cwd()}/${directory}`, {
       recursive: true,
       force: true,
     });
   });
 
-  test('registerCommand is a no-op when the draft has no add', () => {
+  test('registerCommand is a no-op when the draft has no add', async () => {
     const bridge = createV2InterviewBridge(createContext());
     expect(() => bridge.registerCommand({} as never)).not.toThrow();
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('expands interview and implement markers behind an annotation', async () => {
@@ -349,7 +351,7 @@ describe('v2 interview bridge', () => {
       expect(message.content).toEqual([
         { type: 'text', text: '§1232§ expanded' },
       ]);
-      bridge.dispose();
+      await bridge.dispose();
     }
   });
 
@@ -381,7 +383,7 @@ describe('v2 interview bridge', () => {
 
     expect(trailing.content).toEqual(before);
     expect(synthetic).not.toHaveBeenCalled();
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('continue admits a tracked synthetic update without switching agents', async () => {
@@ -416,7 +418,7 @@ describe('v2 interview bridge', () => {
     expect(isInternalAdmission('ses_c', calls[0].input.id as string)).toBe(
       true,
     );
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('runtime methods probe the v2 session domain with flat inputs', async () => {
@@ -459,7 +461,7 @@ describe('v2 interview bridge', () => {
       input: { sessionID: 'ses_r', title: 'Interview: x' },
     });
 
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('notify is a no-op (no prompt fallback) when synthetic is unavailable', async () => {
@@ -469,7 +471,7 @@ describe('v2 interview bridge', () => {
     } as never);
     await bridge.runtime.notify('ses_f', 'hey');
     expect(prompt).not.toHaveBeenCalled();
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('rename logs and skips when unavailable', async () => {
@@ -481,7 +483,7 @@ describe('v2 interview bridge', () => {
       bridge.runtime.rename('ses_ru', 'Interview: x'),
     ).resolves.toBeUndefined();
     expect(prompt).not.toHaveBeenCalled();
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('snapshots transcript before downstream part injection', async () => {
@@ -519,7 +521,7 @@ describe('v2 interview bridge', () => {
         (part) => part.text === 'injected by downstream transform',
       ),
     ).toBe(false);
-    bridge.dispose();
+    await bridge.dispose();
     await fs.rm(`${process.cwd()}/${directory}`, {
       recursive: true,
       force: true,
@@ -580,7 +582,7 @@ describe('v2 interview bridge', () => {
     const calls = synthetic.mock.calls as unknown as Array<[{ text?: string }]>;
     const notices = calls.map((call) => String(call[0]?.text ?? ''));
     expect(notices.some((text) => text.includes('⎔ Spec updated'))).toBe(true);
-    bridge.dispose();
+    await bridge.dispose();
     await fs.rm(`${process.cwd()}/${directory}`, {
       recursive: true,
       force: true,
@@ -651,7 +653,7 @@ describe('v2 interview bridge', () => {
       properties: { sessionID: 'ses_text' },
     });
     expect(bridge.getTranscript('ses_text')).toEqual([]);
-    bridge.dispose();
+    await bridge.dispose();
     await fs.rm(`${process.cwd()}/${directory}`, {
       recursive: true,
       force: true,
@@ -697,7 +699,7 @@ describe('v2 interview bridge', () => {
       data: { sessionID: 'ses_live' },
     });
     expect(bridge.getTranscript('ses_live')).toEqual([]);
-    bridge.dispose();
+    await bridge.dispose();
     await fs.rm(`${process.cwd()}/${directory}`, {
       recursive: true,
       force: true,
@@ -730,7 +732,7 @@ describe('v2 interview bridge', () => {
       },
     });
     expect(bridge.getTranscript('ses_plain')).toEqual([]);
-    bridge.dispose();
+    await bridge.dispose();
   });
 
   test('shares one configured dashboard across multiple v2 sessions', async () => {
@@ -810,6 +812,498 @@ describe('v2 interview bridge', () => {
         recursive: true,
         force: true,
       });
+    }
+  });
+
+  test('unrelated lifecycle events never construct the manager', async () => {
+    const managerSpy = spyOn(
+      interviewManagerFactories,
+      'createInterviewManager',
+    );
+    const bridge = createV2InterviewBridge(createContext());
+    try {
+      await bridge.handleEvent({
+        type: 'session.execution.started',
+        data: { sessionID: 'ses_unrelated' },
+      });
+      await bridge.handleEvent({
+        type: 'session.text.ended',
+        data: {
+          sessionID: 'ses_unrelated',
+          assistantMessageID: 'msg-1',
+          ordinal: 0,
+          text: 'ignored',
+        },
+      });
+      await bridge.handleEvent({
+        type: 'session.status',
+        data: { sessionID: 'ses_unrelated', status: { type: 'idle' } },
+      });
+      await bridge.handleEvent({
+        type: 'session.deleted',
+        data: { sessionID: 'ses_unrelated' },
+      });
+      expect(managerSpy).not.toHaveBeenCalled();
+      expect(bridge.submitService.getActiveInterviewId('ses_unrelated')).toBe(
+        null,
+      );
+      expect(
+        await bridge.submitService.submitState('ses_unrelated', {
+          summary: 'Spec',
+          questions: [],
+        }),
+      ).toEqual({
+        ok: false,
+        message: '⎔ Interview state rejected: no active interview',
+      });
+      expect(managerSpy).not.toHaveBeenCalled();
+      await bridge.dispose();
+      expect(managerSpy).not.toHaveBeenCalled();
+      // A disposed bridge cannot reactivate: no manager is built, and neither
+      // the service getter nor the submit facade revives one.
+      expect(bridge.submitService.getActiveInterviewId('ses_unrelated')).toBe(
+        null,
+      );
+      expect(
+        await bridge.submitService.submitState('ses_unrelated', {
+          summary: 'Spec',
+          questions: [],
+        }),
+      ).toEqual({
+        ok: false,
+        message: '⎔ Interview state rejected: no active interview',
+      });
+      expect(() => bridge.service).toThrow('[v2][interview] bridge disposed');
+      expect(managerSpy).not.toHaveBeenCalled();
+    } finally {
+      managerSpy.mockRestore();
+    }
+  });
+
+  test('a plain context does not construct the manager', async () => {
+    const managerSpy = spyOn(
+      interviewManagerFactories,
+      'createInterviewManager',
+    );
+    const bridge = createV2InterviewBridge(createContext());
+    try {
+      await bridge.handleContext({
+        sessionID: 'ses_plain_context',
+        agent: 'orchestrator',
+        model: {},
+        system: [],
+        tools: {},
+        messages: [
+          {
+            id: 'u',
+            role: 'user',
+            content: [{ type: 'text', text: 'just a question' }],
+          },
+        ],
+      });
+      await bridge.handleEvent({
+        type: 'session.execution.succeeded',
+        data: { sessionID: 'ses_plain_context' },
+      });
+      expect(bridge.getTranscript('ses_plain_context')).toEqual([]);
+      expect(managerSpy).not.toHaveBeenCalled();
+    } finally {
+      await bridge.dispose();
+      managerSpy.mockRestore();
+    }
+  });
+
+  test('disposal fences an in-flight command and late runtime calls', async () => {
+    const synthetic = mock(async () => ({}));
+    const update = mock(async () => ({}));
+    const bridge = createV2InterviewBridge(
+      createContext({ synthetic, update }),
+    );
+    let enter!: () => void;
+    let resume!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const command = spyOn(
+      bridge.service,
+      'handleCommandExecuteBefore',
+    ).mockImplementation(async (_input, output) => {
+      enter();
+      await held;
+      await bridge.runtime.notify('ses_dispose_command', 'late notice');
+      output.parts.push({ type: 'text', text: 'expanded command' });
+    });
+    const context = {
+      sessionID: 'ses_dispose_command',
+      agent: 'orchestrator',
+      model: {},
+      system: [],
+      tools: {},
+      messages: [
+        {
+          id: 'held-command',
+          role: 'user',
+          content: [{ type: 'text', text: markerText('held idea') }],
+        },
+        {
+          id: 'late-command',
+          role: 'user',
+          content: [{ type: 'text', text: markerText('late idea') }],
+        },
+      ],
+    };
+    const handling = bridge.handleContext(context);
+    try {
+      await entered;
+      await bridge.dispose();
+      resume();
+      await handling;
+      expect(bridge.getTranscript(context.sessionID)).toEqual([]);
+      await bridge.runtime.notify(context.sessionID, 'another late notice');
+      await bridge.runtime.rename(context.sessionID, 'late rename');
+      await expect(
+        bridge.runtime.continue(context.sessionID, 'late continuation'),
+      ).rejects.toThrow('bridge disposed');
+      expect(synthetic).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(() => bridge.service).toThrow('bridge disposed');
+    } finally {
+      resume();
+      await handling;
+      await bridge.dispose();
+      command.mockRestore();
+    }
+  });
+
+  test('cold deletion results are bounded and incomplete cleanup is retried', async () => {
+    const scan = spyOn(fs, 'readdir').mockResolvedValue([]);
+    const bridge = createV2InterviewBridge(createContext());
+    const deleted = (sessionID: string) =>
+      bridge.handleEvent({ type: 'session.deleted', data: { sessionID } });
+    try {
+      await deleted('ses_oldest');
+      await deleted('ses_oldest');
+      expect(scan).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 512; i++) await deleted(`ses_deleted_${i}`);
+      await deleted('ses_deleted_511');
+      expect(scan).toHaveBeenCalledTimes(513);
+      await deleted('ses_oldest');
+      expect(scan).toHaveBeenCalledTimes(514);
+      scan.mockRejectedValueOnce(
+        Object.assign(new Error('temporary scan error'), { code: 'EIO' }),
+      );
+      await deleted('ses_retry');
+      await deleted('ses_retry');
+      await deleted('ses_retry');
+      expect(scan).toHaveBeenCalledTimes(516);
+    } finally {
+      await bridge.dispose();
+      scan.mockRestore();
+    }
+  });
+
+  test('the first /interview use constructs the manager exactly once', async () => {
+    const directory = `.tmp-v2-interview-lazy-${Date.now()}`;
+    const managerSpy = spyOn(
+      interviewManagerFactories,
+      'createInterviewManager',
+    );
+    const synthetic = mock(async () => ({}));
+    const bridge = createV2InterviewBridge(createContext({ synthetic }), {
+      outputFolder: directory,
+    } as never);
+    const event = {
+      sessionID: 'ses_lazy',
+      agent: 'orchestrator',
+      model: {},
+      system: [],
+      tools: {},
+      messages: [
+        {
+          id: 'cmd',
+          role: 'user',
+          content: [{ type: 'text', text: markerText('lazy idea') }],
+        },
+      ],
+    };
+    try {
+      expect(managerSpy).not.toHaveBeenCalled();
+      await bridge.handleContext(event);
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+      expect(bridge.submitService.getActiveInterviewId('ses_lazy')).not.toBe(
+        null,
+      );
+      // The submitState facade delegates to the very same manager.
+      expect(
+        (
+          await bridge.submitService.submitState('ses_lazy', {
+            summary: 'Facade spec',
+            questions: [],
+          })
+        ).ok,
+      ).toBe(true);
+      // A repeat marker replay reuses the cached expansion, no new manager.
+      await bridge.handleContext(structuredClone(event));
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+      // The public service getter also reuses it.
+      expect(bridge.service.handleCommandExecuteBefore).toBeFunction();
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+      await bridge.dispose();
+      // Disposing a used bridge never constructs a replacement manager.
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+      await bridge.handleEvent({
+        type: 'session.execution.succeeded',
+        data: { sessionID: 'ses_lazy' },
+      });
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+      // Disposal is terminal for both surfaces: nothing reactivates and no
+      // replacement manager appears.
+      expect(bridge.submitService.getActiveInterviewId('ses_lazy')).toBeNull();
+      expect(
+        await bridge.submitService.submitState('ses_lazy', {
+          summary: 'Facade spec',
+          questions: [],
+        }),
+      ).toEqual({
+        ok: false,
+        message: '⎔ Interview state rejected: no active interview',
+      });
+      expect(() => bridge.service).toThrow('[v2][interview] bridge disposed');
+    } finally {
+      managerSpy.mockRestore();
+      await fs.rm(`${process.cwd()}/${directory}`, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+
+  test('an explicitly configured dashboard starts eagerly', async () => {
+    const directory = `.tmp-v2-interview-eager-${Date.now()}`;
+    const { port, server } = await bindFreePort();
+    const managerSpy = spyOn(
+      interviewManagerFactories,
+      'createInterviewManager',
+    );
+    const bridge = createV2InterviewBridge(
+      createContext(),
+      { outputFolder: directory, dashboard: true, port } as never,
+      { server },
+    );
+    try {
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+      expect(bridge.submitService.getActiveInterviewId('ses_eager')).toBeNull();
+      await bridge.dispose();
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      managerSpy.mockRestore();
+      // Safety net: close the held server if the dashboard never adopted it.
+      if (server.listening) {
+        server.closeAllConnections();
+        server.close();
+      }
+      await fs.rm(`${process.cwd()}/${directory}`, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+
+  test('a pre-marker execution event keeps the command turn lifecycle intact', async () => {
+    const directory = `.tmp-v2-interview-preturn-${Date.now()}`;
+    const synthetic = mock(async () => ({}));
+    const bridge = createV2InterviewBridge(createContext({ synthetic }), {
+      outputFolder: directory,
+    } as never);
+    const sessionID = 'ses_premarker';
+    try {
+      // Before the first marker the bridge is cold; the event is dropped and
+      // the manager is not constructed.
+      await bridge.handleEvent({
+        type: 'session.execution.started',
+        data: { sessionID },
+      });
+      await bridge.handleContext({
+        sessionID,
+        agent: 'orchestrator',
+        model: {},
+        system: [],
+        tools: {},
+        messages: [
+          {
+            id: 'cmd',
+            role: 'user',
+            content: [{ type: 'text', text: markerText('pre marker idea') }],
+          },
+        ],
+      });
+      // No second started event arrives before inference. The context must
+      // preserve the native busy state that preceded lazy construction.
+      expect(bridge.service.isSessionIdle(sessionID)).toBe(false);
+      const interviewID = bridge.service.getActiveInterviewId(sessionID);
+      if (!interviewID) throw new Error('Interview did not start');
+      await expect(
+        bridge.service.handleNudgeAction(interviewID, 'confirm-complete'),
+      ).rejects.toThrow('Interview session is busy');
+      const applied = await bridge.service.submitState(
+        sessionID,
+        { summary: 'Pre marker spec', questions: [] },
+        'msg-pre',
+      );
+      expect(applied.ok).toBe(true);
+      await bridge.handleEvent({
+        type: 'session.execution.succeeded',
+        data: { sessionID },
+      });
+      expect(bridge.service.isSessionIdle(sessionID)).toBe(true);
+      const notices = synthetic.mock.calls.map((call) =>
+        String(call[0]?.text ?? ''),
+      );
+      expect(
+        notices.filter((text) => text.includes('⎔ Spec updated')),
+      ).toHaveLength(1);
+    } finally {
+      await bridge.dispose();
+      await fs.rm(`${process.cwd()}/${directory}`, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+
+  test('deleting a persisted owner releases the document without a manager', async () => {
+    const projectDir = await fs.mkdtemp(
+      path.join(tmpdir(), 'v2-interview-owner-'),
+    );
+    const outputFolder = 'specs';
+    const managerSpy = spyOn(
+      interviewManagerFactories,
+      'createInterviewManager',
+    );
+    const ownerPath = path.join(projectDir, outputFolder, 'draft.md');
+    const foreignPath = path.join(projectDir, outputFolder, 'other.md');
+    const doc = (sessionID: string, body: string) =>
+      [
+        '---',
+        `sessionID: ${sessionID}`,
+        'baseMessageCount: 2',
+        'updatedAt: 2026-01-01T00:00:00.000Z',
+        'version: 1.0',
+        'date_created: 2026-01-01',
+        'owner: agent',
+        'tags: [spec, diagnostic]',
+        '---',
+        '',
+        body,
+      ].join('\n');
+    await fs.mkdir(path.join(projectDir, outputFolder), { recursive: true });
+    await fs.writeFile(
+      ownerPath,
+      doc(
+        'ses_owner',
+        '# Draft\n\n## Current spec\n\nBody\n\n## Q&A history\n',
+      ),
+    );
+    await fs.writeFile(
+      foreignPath,
+      doc(
+        'ses_other',
+        '# Other\n\n## Current spec\n\nBody\n\n## Q&A history\n',
+      ),
+    );
+
+    const bridge = createV2InterviewBridge(
+      { ...createContext(), location: { directory: projectDir } } as never,
+      { outputFolder } as never,
+    );
+    try {
+      // Restart-shaped state: no manager, empty maps, persisted owner.
+      await bridge.handleEvent({
+        type: 'session.deleted',
+        data: { sessionID: 'ses_owner' },
+      });
+      expect(managerSpy).not.toHaveBeenCalled();
+      const released = await fs.readFile(ownerPath, 'utf8');
+      expect(parseFrontmatter(released)?.sessionID).toBeUndefined();
+      const foreign = await fs.readFile(foreignPath, 'utf8');
+      expect(parseFrontmatter(foreign)?.sessionID).toBe('ses_other');
+      const scanSpy = spyOn(fs, 'readdir');
+      try {
+        await bridge.handleEvent({
+          type: 'session.deleted',
+          data: { sessionID: 'ses_owner' },
+        });
+        expect(scanSpy).not.toHaveBeenCalled();
+      } finally {
+        scanSpy.mockRestore();
+      }
+    } finally {
+      await bridge.dispose();
+      managerSpy.mockRestore();
+      await fs.rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  test('a manager-backed deletion still follows the manager path', async () => {
+    const projectDir = await fs.mkdtemp(
+      path.join(tmpdir(), 'v2-interview-managed-delete-'),
+    );
+    const outputFolder = 'specs';
+    const ownerPath = path.join(projectDir, outputFolder, 'managed.md');
+    await fs.mkdir(path.join(projectDir, outputFolder), { recursive: true });
+    await fs.writeFile(
+      ownerPath,
+      [
+        '---',
+        'sessionID: ses_managed',
+        'baseMessageCount: 0',
+        'updatedAt: 2026-01-01T00:00:00.000Z',
+        'version: 1.0',
+        'date_created: 2026-01-01',
+        'owner: agent',
+        'tags: [spec, diagnostic]',
+        '---',
+        '',
+        '# Managed\n\n## Current spec\n\nBody\n\n## Q&A history\n',
+      ].join('\n'),
+    );
+    const bridge = createV2InterviewBridge(
+      {
+        ...createContext(),
+        location: { directory: projectDir },
+      } as never,
+      { outputFolder } as never,
+    );
+    try {
+      // Opening an interview constructs the manager; deletions must still
+      // reach it so the service's abandonment bookkeeping runs.
+      await bridge.handleContext({
+        sessionID: 'ses_managed',
+        agent: 'orchestrator',
+        model: {},
+        system: [],
+        tools: {},
+        messages: [
+          {
+            id: 'cmd',
+            role: 'user',
+            content: [{ type: 'text', text: markerText('managed idea') }],
+          },
+        ],
+      });
+      expect(bridge.service.getActiveInterviewId('ses_managed')).not.toBeNull();
+      await bridge.handleEvent({
+        type: 'session.deleted',
+        data: { sessionID: 'ses_managed' },
+      });
+      expect(bridge.getTranscript('ses_managed')).toEqual([]);
+      expect(bridge.service.getActiveInterviewId('ses_managed')).toBeNull();
+    } finally {
+      await bridge.dispose();
+      await fs.rm(projectDir, { recursive: true, force: true });
     }
   });
 });

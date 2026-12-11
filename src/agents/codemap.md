@@ -42,7 +42,7 @@ change. Shared capabilities/ID schemas do not load the full manifest graph.
 
 ### Agent Lifecycle
 
-1. **Agent creation**: `createAgents(config)` instantiates all agents with merged configuration
+1. **Agent creation**: `createAgents(runtime, { projectDirectory, hostFlavor })` instantiates all agents with merged configuration
 2. **Dynamic councillors**: `buildCouncillorAgents()` (`council-agents.ts`) creates one `councillor-<name>` subagent per council preset seat, attaching `_modelArray` fallback chains for multi-model councillors
 3. **Permission application**: `applyDefaultPermissions()` emits generated `allow` grants only for tools this generation registers, while preserving generated denies (the v2 base allows unmatched names). `question`, task tools, and interview submission stay primary-scoped by default — a parked child question has no headless answerer (explicit per-agent config wins). `task_report` is available to subagents by default except for agents whose factory map already denies `'*'` (Observer and councillors); its runtime still requires a host-confirmed parent session. Marketplace/ACP/AST grants follow their registration gates, and `disabled_tools: ["acp_run"]` also removes the wrappers that could call it. It then adds skill grants on top of each agent's map, preserving key order
 4. **Task-rejection instruction**: `appendTaskRejectionInstruction()` appends the "outside your role" instruction to specialist prompts (`task-rejection.ts`)
@@ -102,7 +102,7 @@ The council agent is a synthesis-only specialist:
 
 - **Priority arrays**: When `model` is configured as an array in user config, it's stored as `_modelArray`
 - **Explicit inheritance**: `inheritModelFrom: "session"` and `"orchestrator"` leave the agent model unset so OpenCode follows the live parent/orchestrator model, including later runtime fallback switches
-- **Runtime fallback**: ForegroundFallbackManager resolves models at runtime when API errors occur; independent specialist chains follow a real parent fallback through v2's per-call model/variant override or v1 prompt-claimed intentions: host state validates new children, while `task_id` and `task_revive` identify resumes; v1 resumes pin the newest valid transcript selection rather than stale session metadata
+- **Runtime fallback**: ForegroundFallbackManager resolves models at runtime when API errors occur. Independent specialist chains follow a confirmed parent fallback through v2's per-call model/variant override; the shared factory's V1-shaped hooks are an internal calling convention, not a V1 runtime.
 - **Preset overrides**: Runtime presets can override model/variant/temperature per agent
 
 ## Integration
@@ -112,11 +112,11 @@ The council agent is a synthesis-only specialist:
 The main plugin entry point (`src/index.ts`) consumes the agent system:
 
 ```typescript
-import { createAgents, getAgentConfigs } from './agents';
+import { createAgents, getAgentConfigsFromDefinitions } from './agents';
 
 // During plugin initialization:
-const agentDefs = createAgents(config);
-const agents = getAgentConfigs(config);
+const agentDefs = createAgents(runtime, { projectDirectory, hostFlavor });
+const agents = getAgentConfigsFromDefinitions(runtime, agentDefs);
 
 // Register with OpenCode SDK
 return {

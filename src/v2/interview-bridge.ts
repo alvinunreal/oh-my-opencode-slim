@@ -1,10 +1,12 @@
 import type { Server } from 'node:http';
 import type { InterviewConfig, PluginConfig } from '../config';
 import type { ForegroundFallbackManager } from '../hooks/foreground-fallback';
+import { releaseInterviewDocumentsForSession } from '../interview/document';
 import { createInterviewManager } from '../interview/manager';
 import type { InterviewSessionRuntime } from '../interview/runtime';
 import type { createInterviewService } from '../interview/service';
 import type { InterviewMessage } from '../interview/types';
+import type { InterviewSubmitStateService } from '../tools/interview-submit-state';
 import { log } from '../utils/logger';
 import { createSessionListShim, resolveV2Directory } from './client-shim';
 import {
@@ -67,13 +69,16 @@ function toInterviewMessages(event: V2SessionContextEvent): InterviewMessage[] {
 }
 
 export interface V2InterviewBridge {
+  /** Lazily creates the single manager (and its service) on first access. */
   readonly service: ReturnType<typeof createInterviewService>;
+  /** Submit-tool surface that never forces manager construction. */
+  readonly submitService: InterviewSubmitStateService;
   readonly runtime: InterviewSessionRuntime;
   registerCommand(draft: V2CommandDraft): void;
   handleContext(event: V2SessionContextEvent): Promise<void>;
   handleEvent(event: Record<string, unknown>): Promise<void>;
   getTranscript(sessionID: string): InterviewMessage[];
-  dispose(): void;
+  dispose(): Promise<void>;
 }
 
 export function createV2InterviewBridge(
@@ -93,14 +98,18 @@ export function createV2InterviewBridge(
   const commandContexts = new Set<string>();
   const pendingNotices = new Map<string, string[]>();
   const refusedMessages = new Map<string, string>();
+  const coldDeletedSessions = new Set<string>();
+  const maxColdDeletedSessions = 512;
   let disposed = false;
   // Reduced hosts may omit the session domain entirely.
   const methods = (ctx.session ?? {}) as V2Session;
   const submitUserText = createSessionSubmit(ctx);
 
   const runtime: InterviewSessionRuntime = {
-    messages: async (sessionID) => transcripts.get(sessionID) ?? [],
+    messages: async (sessionID) =>
+      disposed ? [] : (transcripts.get(sessionID) ?? []),
     notify: async (sessionID, text) => {
+      if (disposed) return;
       if (commandContexts.has(sessionID)) {
         const notices = pendingNotices.get(sessionID) ?? [];
         notices.push(text);
@@ -135,6 +144,7 @@ export function createV2InterviewBridge(
       }
     },
     continue: async (sessionID, text) => {
+      if (disposed) throw new Error('[v2][interview] bridge disposed');
       if (typeof methods.synthetic !== 'function') {
         throw new Error('session.synthetic is unavailable');
       }
@@ -149,6 +159,7 @@ export function createV2InterviewBridge(
       });
     },
     rename: async (sessionID, title) => {
+      if (disposed) return;
       // Renames go through session.update({sessionID, title}).
       if (typeof methods.update !== 'function') {
         log('[v2][interview] session rename unavailable', { sessionID });
@@ -165,18 +176,37 @@ export function createV2InterviewBridge(
     },
   };
 
-  const pluginContext = { directory: resolveV2Directory(ctx) } as never;
-  const manager = createInterviewManager(
-    pluginContext,
-    { interview: config } as PluginConfig,
-    {
-      runtime,
-      sessionClient: { list: createSessionListShim(methods) } as never,
-      server: options.server,
-      hostFlavor: 'v2',
-    },
-  );
-  const { service } = manager;
+  const interviewDirectory = resolveV2Directory(ctx);
+  const pluginContext = { directory: interviewDirectory } as never;
+  type InterviewManager = ReturnType<typeof createInterviewManager>;
+  // The dashboard role serves cross-process browsing and recovery before any
+  // command, so an explicitly configured dashboard (or an adopted server)
+  // starts eagerly. Default hosts stay lazy: unrelated sessions must not
+  // construct the manager or accumulate per-session service state.
+  const eagerDashboard =
+    config?.dashboard === true ||
+    (config?.port ?? 0) > 0 ||
+    options.server !== undefined;
+  let manager: InterviewManager | undefined;
+
+  function getManager(): InterviewManager {
+    if (disposed) {
+      throw new Error('[v2][interview] bridge disposed');
+    }
+    manager ??= createInterviewManager(
+      pluginContext,
+      { interview: config } as PluginConfig,
+      {
+        runtime,
+        sessionClient: { list: createSessionListShim(methods) } as never,
+        server: options.server,
+        hostFlavor: 'v2',
+      },
+    );
+    return manager;
+  }
+
+  if (eagerDashboard) getManager();
 
   function registerCommand(draft: V2CommandDraft): void {
     // v2 command drafts are add-only. `/interview` renders its marker as a
@@ -226,20 +256,35 @@ export function createV2InterviewBridge(
   function isManagedInterviewSession(sessionID: string): boolean {
     return (
       transcripts.has(sessionID) ||
-      Boolean(service.getActiveInterviewId(sessionID))
+      // Inspect an already-constructed manager only; this runs on every
+      // context/event, so it must never force construction.
+      Boolean(manager?.service.getActiveInterviewId(sessionID))
     );
   }
 
   const commandBefore: V1CommandBeforeHook = async (input, output) => {
+    if (disposed) return;
+    const active = getManager();
     commandContexts.add(input.sessionID);
     try {
-      await manager.handleCommandExecuteBefore(input, output);
+      // A marker is expanded inside an active native execution. The first
+      // execution.started event preceded lazy construction, so seed the
+      // existing busy tracker here without recording unrelated sessions.
+      await active.handleEvent({
+        event: {
+          type: 'session.status',
+          properties: { sessionID: input.sessionID, status: { type: 'busy' } },
+        },
+      });
+      if (disposed) return;
+      await active.handleCommandExecuteBefore(input, output);
     } finally {
       commandContexts.delete(input.sessionID);
     }
   };
 
   async function handleContext(event: V2SessionContextEvent): Promise<void> {
+    if (disposed) return;
     await replayMarkerExpansions(
       event,
       commandBefore,
@@ -266,14 +311,19 @@ export function createV2InterviewBridge(
             (message) =>
               message.role === 'assistant' || message.role === 'tool',
           ),
-      () => transcripts.set(event.sessionID, toInterviewMessages(event)),
+      () => {
+        if (!disposed) {
+          transcripts.set(event.sessionID, toInterviewMessages(event));
+        }
+      },
     );
-    if (isManagedInterviewSession(event.sessionID)) {
+    if (!disposed && isManagedInterviewSession(event.sessionID)) {
       transcripts.set(event.sessionID, toInterviewMessages(event));
     }
   }
 
   async function handleEvent(event: Record<string, unknown>): Promise<void> {
+    if (disposed) return;
     const type = typeof event.type === 'string' ? event.type : '';
     // Data-first: live v2 hosts key the event payload under `data` (the
     // OpenCodeEvent wire shape); `properties` is the legacy/test spelling.
@@ -286,6 +336,14 @@ export function createV2InterviewBridge(
     if (!sessionID) return;
 
     const managed = isManagedInterviewSession(sessionID);
+    // Sessions owned through an in-flight command or a queued notice still
+    // need their own lifecycle events; everything else is unrelated and must
+    // not reach the manager (which would record per-session state).
+    const owned =
+      managed ||
+      commandContexts.has(sessionID) ||
+      pendingNotices.has(sessionID) ||
+      refusedMessages.has(sessionID);
     if (type === 'session.text.ended') {
       if (!managed) return;
       const { assistantMessageID, ordinal, text } = properties;
@@ -319,9 +377,30 @@ export function createV2InterviewBridge(
       transcripts.delete(sessionID);
       pendingNotices.delete(sessionID);
       refusedMessages.delete(sessionID);
-      await manager.handleEvent({
-        event: { type: 'session.deleted', properties: { sessionID } },
-      });
+      if (manager) {
+        // A created manager owns the full deletion path (abandonment plus the
+        // durable owner release above), so every deletion reaches it.
+        await manager.handleEvent({
+          event: { type: 'session.deleted', properties: { sessionID } },
+        });
+        return;
+      }
+      // Cold bridge in per-session mode: durable frontmatter ownership
+      // outlives this process, so release the persisted owner directly
+      // instead of constructing a manager for one cleanup event.
+      if (coldDeletedSessions.has(sessionID)) return;
+      const released = await releaseInterviewDocumentsForSession(
+        interviewDirectory,
+        config?.outputFolder,
+        sessionID,
+      );
+      if (released) {
+        coldDeletedSessions.add(sessionID);
+        if (coldDeletedSessions.size > maxColdDeletedSessions) {
+          const oldest = coldDeletedSessions.values().next().value;
+          if (oldest !== undefined) coldDeletedSessions.delete(oldest);
+        }
+      }
       return;
     }
 
@@ -341,6 +420,7 @@ export function createV2InterviewBridge(
       type === 'session.execution.failed' ||
       type === 'session.execution.interrupted'
     ) {
+      if (!owned) return;
       // Live v2 publishes lifecycle as durable `session.execution.*` events
       // and no longer streams busy/idle `session.status` (see
       // event-adapter.ts). The bridge receives the RAW event, so without this
@@ -354,7 +434,8 @@ export function createV2InterviewBridge(
           pendingNotices.delete(sessionID);
           for (const text of notices) await runtime.notify(sessionID, text);
         }
-        await manager.handleEvent({
+        if (disposed) return;
+        await manager?.handleEvent({
           event: {
             type: 'session.status',
             properties: { sessionID, status: { type: statusType } },
@@ -384,26 +465,48 @@ export function createV2InterviewBridge(
     }
 
     if (type === 'session.status') {
-      await manager.handleEvent({
+      if (!owned) return;
+      await manager?.handleEvent({
         event: { type, properties },
       });
     }
   }
 
+  const submitService: InterviewSubmitStateService = {
+    getActiveInterviewId: (sessionID) =>
+      disposed
+        ? null
+        : (manager?.service.getActiveInterviewId(sessionID) ?? null),
+    submitState: (sessionID, state, messageID) => {
+      if (disposed || !manager) {
+        return Promise.resolve({
+          ok: false,
+          message: '⎔ Interview state rejected: no active interview',
+        });
+      }
+      return manager.service.submitState(sessionID, state, messageID);
+    },
+  };
+
   return {
-    service,
+    get service() {
+      return getManager().service;
+    },
+    submitService,
     runtime,
     registerCommand,
     handleContext,
     handleEvent,
-    getTranscript: (sessionID) => transcripts.get(sessionID) ?? [],
+    getTranscript: (sessionID) =>
+      disposed ? [] : (transcripts.get(sessionID) ?? []),
     dispose: async () => {
       disposed = true;
-      await manager.dispose();
+      await manager?.dispose();
       commandContexts.clear();
       pendingNotices.clear();
       refusedMessages.clear();
       transcripts.clear();
+      coldDeletedSessions.clear();
       log('[v2][interview] bridge disposed');
     },
   };

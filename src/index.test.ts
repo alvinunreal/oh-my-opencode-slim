@@ -34,6 +34,7 @@ import { PHASE_REMINDER_METADATA_KEY } from './hooks/phase-reminder';
 import { LOOP_GUARD_WARNING } from './hooks/tool-loop-guard/hook';
 import type { MessageWithParts } from './hooks/types';
 import { OhMyOpenCodeLite as plugin } from './index';
+import * as marketplaceServiceModule from './marketplace/service';
 import { MarketplaceStore } from './marketplace/store';
 import { createBuiltinMcps } from './mcp';
 import {
@@ -46,6 +47,48 @@ import * as compat from './utils/compat';
 import { createInternalAgentTextPart } from './utils/internal-initiator';
 import * as loggerModule from './utils/logger';
 import * as zip from './utils/zip-extractor';
+
+async function requireMarketplaceService(bridge: RegistryFactoryBridge) {
+  const service = await bridge.getMarketplaceService?.();
+  if (!service) throw new Error('Marketplace is unavailable');
+  return service;
+}
+
+function trackMarketplaceConstruction() {
+  const OriginalMarketplaceService =
+    marketplaceServiceModule.MarketplaceService;
+  const instances: marketplaceServiceModule.MarketplaceService[] = [];
+  // The spy invokes the original class through `new`, not as a plain function.
+  const constructorSpy = spyOn(
+    marketplaceServiceModule as unknown as {
+      MarketplaceService: (
+        options?: marketplaceServiceModule.MarketplaceServiceOptions,
+      ) => marketplaceServiceModule.MarketplaceService;
+    },
+    'MarketplaceService',
+  ).mockImplementation((options) => {
+    const instance = new OriginalMarketplaceService(options);
+    instances.push(instance);
+    return instance;
+  });
+  return { constructorSpy, instances };
+}
+
+async function createEmptyMarketplaceProject(prefix: string) {
+  const projectDir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  const configDir = path.join(projectDir, 'config');
+  await mkdir(configDir, { recursive: true });
+  await Bun.write(
+    path.join(configDir, 'oh-my-opencode-slim.json'),
+    JSON.stringify({
+      companion: { enabled: false },
+      tui: false,
+      preset: 'empty',
+      presets: { empty: { marketplace: { agents: [] } } },
+    }),
+  );
+  return { projectDir, configDir };
+}
 
 function createPluginClient(
   noop: () => Promise<unknown>,
@@ -141,6 +184,196 @@ describe('plugin tool registration', () => {
         delete process.env[key];
       } else {
         process.env[key] = orig;
+      }
+    }
+  });
+
+  test('constructs an empty Marketplace manager only on first authorized use', async () => {
+    const originalConfigDir = process.env.OPENCODE_CONFIG_DIR;
+    const originalDataHome = process.env.XDG_DATA_HOME;
+    const { projectDir, configDir } = await createEmptyMarketplaceProject(
+      'oh-my-opencode-slim-marketplace-lazy-',
+    );
+    process.env.OPENCODE_CONFIG_DIR = configDir;
+    process.env.XDG_DATA_HOME = path.join(projectDir, 'data');
+    const { constructorSpy: serviceSpy, instances: serviceInstances } =
+      trackMarketplaceConstruction();
+    let hooks: Awaited<ReturnType<typeof plugin>> | undefined;
+    try {
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: projectDir,
+        worktree: projectDir,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      const registryBridge = (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge;
+      const inspect = hooks.tool?.marketplace_inspect;
+      if (!inspect) throw new Error('Marketplace inspect tool is unavailable');
+      expect(hooks.tool?.marketplace_manage).toBeDefined();
+      expect(serviceSpy).not.toHaveBeenCalled();
+      expect(registryBridge.hasSelectedMarketplaceAgents).toBe(false);
+
+      await hooks.config?.({ agent: {} });
+      expect(serviceSpy).not.toHaveBeenCalled();
+
+      const registry = registryBridge.requireRegistry();
+      const finalizedAgents = structuredClone(registry.finalAgentConfig);
+      const finalizedPolicies = structuredClone(
+        Object.fromEntries(
+          Object.entries(registry.nativePolicies).map(
+            ([name, policy]) => [name, policy.rules] as const,
+          ),
+        ),
+      );
+      const finalizedLiveAgents = structuredClone(hooks.agent);
+
+      const aborted = new AbortController();
+      aborted.abort(new Error('aborted before construction'));
+      await expect(
+        inspect.execute(
+          { action: 'show' } as never,
+          {
+            agent: 'orchestrator',
+          } as never,
+        ),
+      ).rejects.toThrow('show requires a nonblank target');
+      await expect(
+        inspect.execute(
+          { action: 'list' } as never,
+          {
+            agent: 'fixer',
+          } as never,
+        ),
+      ).rejects.toThrow('only to the orchestrator');
+      await expect(
+        inspect.execute(
+          { action: 'list' } as never,
+          {
+            agent: 'orchestrator',
+            abort: aborted.signal,
+          } as never,
+        ),
+      ).rejects.toThrow('aborted before construction');
+      expect(serviceSpy).not.toHaveBeenCalled();
+
+      const concurrentCalls = Promise.all([
+        inspect.execute(
+          { action: 'list' } as never,
+          { agent: 'orchestrator' } as never,
+        ),
+        inspect.execute(
+          { action: 'status' } as never,
+          { agent: 'orchestrator' } as never,
+        ),
+      ]);
+      const servicePromise = registryBridge.getMarketplaceService?.();
+      const replayedPromise = registryBridge.getMarketplaceService?.();
+      expect(servicePromise).toBe(replayedPromise);
+      const [listResult, statusResult] = await concurrentCalls;
+      expect(listResult).toBe('[]');
+      expect(JSON.parse(statusResult as string)).toMatchObject({
+        desiredPackageIds: [],
+        liveAvailable: true,
+      });
+      expect(serviceSpy).toHaveBeenCalledTimes(1);
+      expect(serviceInstances).toHaveLength(1);
+      expect(await servicePromise).toBe(serviceInstances[0]);
+      expect(registryBridge.requireRegistry()).toBe(registry);
+      expect(structuredClone(registry.finalAgentConfig)).toEqual(
+        finalizedAgents,
+      );
+      expect(
+        Object.fromEntries(
+          Object.entries(registry.nativePolicies).map(
+            ([name, policy]) => [name, policy.rules] as const,
+          ),
+        ),
+      ).toEqual(finalizedPolicies);
+      expect(structuredClone(hooks.agent)).toEqual(finalizedLiveAgents);
+      expect(serviceSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      try {
+        await hooks?.dispose?.();
+      } finally {
+        serviceSpy.mockRestore();
+        if (originalConfigDir === undefined)
+          delete process.env.OPENCODE_CONFIG_DIR;
+        else process.env.OPENCODE_CONFIG_DIR = originalConfigDir;
+        if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME;
+        else process.env.XDG_DATA_HOME = originalDataHome;
+        await rm(projectDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('disposal or registry retirement fences Marketplace construction', async () => {
+    const originalConfigDir = process.env.OPENCODE_CONFIG_DIR;
+    const originalDataHome = process.env.XDG_DATA_HOME;
+    const { projectDir, configDir } = await createEmptyMarketplaceProject(
+      'oh-my-opencode-slim-marketplace-dispose-',
+    );
+    process.env.OPENCODE_CONFIG_DIR = configDir;
+    process.env.XDG_DATA_HOME = path.join(projectDir, 'data');
+    const { constructorSpy: serviceSpy } = trackMarketplaceConstruction();
+    let hooks: Awaited<ReturnType<typeof plugin>> | undefined;
+    try {
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: projectDir,
+        worktree: projectDir,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      const registryBridge = (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge;
+      const initialization = registryBridge.getMarketplaceService?.();
+      if (!initialization) throw new Error('Marketplace getter is absent');
+      // Observe the rejection before awaiting dispose: the import suspends the
+      // initializer, and dispose marks the instance synchronously.
+      const rejection = initialization.then(
+        () => {
+          throw new Error('Marketplace initialization resolved after disposal');
+        },
+        (error: unknown) => error,
+      );
+      await hooks.dispose?.();
+      const error = await rejection;
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe('Plugin instance disposed');
+      expect(serviceSpy).not.toHaveBeenCalled();
+      expect(() => registryBridge.getMarketplaceService?.()).toThrow(
+        'Plugin instance disposed',
+      );
+      expect(serviceSpy).not.toHaveBeenCalled();
+
+      // Setup retires the registry before its final factory disposer runs.
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: projectDir,
+        worktree: projectDir,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      const retiredBridge = (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge;
+      retiredBridge.retire();
+      expect(() => retiredBridge.getMarketplaceService?.()).toThrow(
+        'Plugin instance disposed',
+      );
+      expect(serviceSpy).not.toHaveBeenCalled();
+    } finally {
+      try {
+        await hooks?.dispose?.();
+      } finally {
+        serviceSpy.mockRestore();
+        if (originalConfigDir === undefined)
+          delete process.env.OPENCODE_CONFIG_DIR;
+        else process.env.OPENCODE_CONFIG_DIR = originalConfigDir;
+        if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME;
+        else process.env.XDG_DATA_HOME = originalDataHome;
+        await rm(projectDir, { recursive: true, force: true });
       }
     }
   });
@@ -316,9 +549,10 @@ describe('plugin tool registration', () => {
     } as never);
     try {
       await hooks.config?.({ agent: {} });
-      const { marketplaceService } = (
+      const marketplaceService = await (
         hooks as unknown as { registryBridge: RegistryFactoryBridge }
-      ).registryBridge;
+      ).registryBridge.getMarketplaceService?.();
+      if (!marketplaceService) throw new Error('Marketplace is unavailable');
       expect(marketplaceService.status().reloadRequired).toBe(false);
       await Bun.write(
         configPath,
@@ -401,23 +635,26 @@ describe('plugin tool registration', () => {
         },
       }),
     );
-    const hooks = await plugin({
-      client: createPluginClient(async () => ({})),
-      directory: root,
-      worktree: root,
-      serverUrl: new URL('http://127.0.0.1:4096'),
-    } as never);
-    const hostConfig = {
-      agent: {
-        orchestrator: { displayName: 'Lead' },
-        Lead: { prompt: 'Visible host orchestrator prompt' },
-        'selected-agent': {
-          model: 'provider/host-selected',
-          variant: 'host-variant',
-        },
-      },
-    };
+    const { constructorSpy: serviceSpy } = trackMarketplaceConstruction();
+    let hooks: Awaited<ReturnType<typeof plugin>> | undefined;
     try {
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: root,
+        worktree: root,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      expect(serviceSpy).toHaveBeenCalledTimes(1);
+      const hostConfig = {
+        agent: {
+          orchestrator: { displayName: 'Lead' },
+          Lead: { prompt: 'Visible host orchestrator prompt' },
+          'selected-agent': {
+            model: 'provider/host-selected',
+            variant: 'host-variant',
+          },
+        },
+      };
       await expect(
         hooks.tool?.marketplace_inspect?.execute({ action: 'status' }, {
           agent: 'Lead',
@@ -429,19 +666,24 @@ describe('plugin tool registration', () => {
           registryBridge: RegistryFactoryBridge;
         }
       ).registryBridge;
-      const initialStatus = registryBridge.marketplaceService.status();
+      const initialStatus = (
+        await requireMarketplaceService(registryBridge)
+      ).status();
       expect(initialStatus.liveAvailable).toBe(true);
       expect(initialStatus.reloadRequired).toBe(false);
       await hooks.config?.(hostConfig);
-      const replayStatus = registryBridge.marketplaceService.status();
+      const replayStatus = (
+        await requireMarketplaceService(registryBridge)
+      ).status();
       expect(replayStatus.reloadRequired).toBe(false);
       expect(replayStatus.diagnostics).not.toContain(
         'The current host agent snapshot is not trustworthy for desired marketplace status',
       );
       registryBridge.finalize(structuredClone(hostConfig) as never, {});
-      expect(registryBridge.marketplaceService.status().reloadRequired).toBe(
-        false,
-      );
+      expect(
+        (await requireMarketplaceService(registryBridge)).status()
+          .reloadRequired,
+      ).toBe(false);
       await expect(
         hooks.tool?.marketplace_inspect?.execute({ action: 'status' }, {
           agent: 'Lead',
@@ -494,9 +736,10 @@ describe('plugin tool registration', () => {
           },
         }),
       );
-      expect(registryBridge.marketplaceService.status().reloadRequired).toBe(
-        true,
-      );
+      expect(
+        (await requireMarketplaceService(registryBridge)).status()
+          .reloadRequired,
+      ).toBe(true);
       await hooks.config?.({
         agent: {
           explorer: { model: 'provider/inherited-model-drift' },
@@ -507,9 +750,10 @@ describe('plugin tool registration', () => {
           },
         },
       });
-      expect(registryBridge.marketplaceService.status().reloadRequired).toBe(
-        true,
-      );
+      expect(
+        (await requireMarketplaceService(registryBridge)).status()
+          .reloadRequired,
+      ).toBe(true);
       expect(hostConfig.agent).toHaveProperty('selected-agent');
       expect(hostConfig.agent).not.toHaveProperty('unselected-agent');
       expect(hostConfig.agent).not.toHaveProperty('changed_baseline');
@@ -556,12 +800,18 @@ describe('plugin tool registration', () => {
           registryBridge: RegistryFactoryBridge;
         }
       ).registryBridge;
-      expect(bridgeB.marketplaceService.status().reloadRequired).toBe(false);
+      expect(
+        (await requireMarketplaceService(bridgeB)).status().reloadRequired,
+      ).toBe(false);
       await generationB.dispose?.();
     } finally {
-      await hooks.dispose?.();
-      process.env = originalEnv;
-      await rm(root, { recursive: true, force: true });
+      try {
+        await hooks?.dispose?.();
+      } finally {
+        serviceSpy.mockRestore();
+        process.env = originalEnv;
+        await rm(root, { recursive: true, force: true });
+      }
     }
   });
 
@@ -642,7 +892,7 @@ describe('plugin tool registration', () => {
         }),
       );
 
-      const status = registryBridge.marketplaceService.status();
+      const status = (await requireMarketplaceService(registryBridge)).status();
       expect(status.reloadRequired).toBe(true);
       expect(status.diagnostics).toEqual([]);
     } finally {
@@ -840,9 +1090,10 @@ describe('plugin tool registration', () => {
     } as never);
     try {
       await hooks.config?.({ agent: {}, mcp: {} });
-      const marketplaceService = (
+      const marketplaceService = await (
         hooks as unknown as { registryBridge: RegistryFactoryBridge }
-      ).registryBridge.marketplaceService;
+      ).registryBridge.getMarketplaceService?.();
+      if (!marketplaceService) throw new Error('Marketplace is unavailable');
       const status = marketplaceService.status();
       expect(status.desiredPackageIds).toEqual(['team/runtime-preset']);
       expect(status.livePackages?.map(({ id }) => id)).toEqual([
