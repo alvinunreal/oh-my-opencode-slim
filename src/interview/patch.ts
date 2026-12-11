@@ -53,6 +53,14 @@ function parseHunks(patch: string): Hunk[] | { failedHunk: string } {
       return null;
     }
     const lines: HunkLine[] = [];
+    let lastBodyIndex = current.body.length - 1;
+    while (
+      lastBodyIndex >= 0 &&
+      (current.body[lastBodyIndex].length === 0 ||
+        current.body[lastBodyIndex].startsWith('\\'))
+    ) {
+      lastBodyIndex -= 1;
+    }
     for (let index = 0; index < current.body.length; index += 1) {
       const line = current.body[index];
       if (line.startsWith('\\')) {
@@ -64,10 +72,7 @@ function parseHunks(patch: string): Hunk[] | { failedHunk: string } {
         // empty line with more hunk body after it can only be that blank
         // context line; a trailing one is the patch's final newline or a
         // hunk separator and stays ignored.
-        const hasBodyAfter = current.body
-          .slice(index + 1)
-          .some((rest) => rest.length > 0 && !rest.startsWith('\\'));
-        if (hasBodyAfter) {
+        if (index < lastBodyIndex) {
           lines.push({ kind: ' ', text: '' });
         }
         continue;
