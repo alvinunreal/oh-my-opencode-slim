@@ -64,9 +64,15 @@ const REDACTION_RULES: RedactionRule[] = [
     },
   },
   // URL credentials scheme://user:password@ — mask ONLY the password;
-  // scheme://user@ without a password stays untouched.
+  // scheme://user@ without a password stays untouched. Neither userinfo
+  // half may contain an unencoded / ? # (RFC 3986: those delimit the
+  // path/query/fragment, so a conforming password carries them
+  // percent-encoded). Without that boundary, a plain host:port URL
+  // with an @ later in the path/query/fragment — e.g. a dev server's
+  // http://localhost:5173/@vite/client — reads "5173/" as a password
+  // and masks the port away.
   {
-    pattern: /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:@/]+:([^@\s]+)@/g,
+    pattern: /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:@/?#]+:([^@\s/?#]+)@/g,
     replace: (match, groups) =>
       groups.length === 0 || groups[0].length === 0
         ? maskWhole(match)
