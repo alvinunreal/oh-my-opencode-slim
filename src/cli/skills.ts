@@ -1,4 +1,5 @@
 import { AGENT_ALIASES } from '../config/constants';
+import { splitListFilter } from '../config/list-filter';
 import { CUSTOM_SKILLS } from './custom-skills-registry';
 
 /**
@@ -42,17 +43,25 @@ export function getSkillPermissionsForAgent(
     '*': agentName === 'orchestrator' ? 'allow' : 'deny',
   };
 
-  // If the user provided an explicit skill list (even empty), honor it
+  // If the user provided an explicit skill list (even empty), honor it.
+  // Exclusions win regardless of list order (docs/skills.md), so allows
+  // are applied first and denies second: a single in-order pass let a
+  // later plain name overwrite an earlier `!name`/`!*` exclusion.
   if (skillList) {
-    permissions['*'] = 'deny';
-    for (const name of skillList) {
-      if (name === '*') {
-        permissions['*'] = 'allow';
-      } else if (name.startsWith('!')) {
-        permissions[name.slice(1)] = 'deny';
-      } else if (!disabledSkills.has(name)) {
+    const { allow, deny } = splitListFilter(skillList);
+    // A wildcard exclusion (`!*`) blocks every grant, named ones
+    // included: leaving a named allow in the map would let the last
+    // matching rule re-grant that skill despite `'*': 'deny'`.
+    const wildcardDenied = deny.includes('*');
+    permissions['*'] =
+      !wildcardDenied && allow.includes('*') ? 'allow' : 'deny';
+    for (const name of allow) {
+      if (!wildcardDenied && name !== '*' && !disabledSkills.has(name)) {
         permissions[name] = 'allow';
       }
+    }
+    for (const name of deny) {
+      permissions[name] = 'deny';
     }
     for (const name of disabledSkills) {
       permissions[name] = 'deny';

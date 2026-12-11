@@ -50,6 +50,37 @@ describe('skills permissions', () => {
     const wildcardPerms = getSkillPermissionsForAgent('designer', ['*']);
     expect(wildcardPerms['*']).toBe('allow');
   });
+
+  it('exclusions win regardless of their position in the list', () => {
+    // Regression: a single in-order pass let a later plain name
+    // overwrite an earlier exclusion for the same skill.
+    expect(
+      getSkillPermissionsForAgent('oracle', ['!simplify', 'simplify']).simplify,
+    ).toBe('deny');
+    expect(
+      getSkillPermissionsForAgent('oracle', ['simplify', '!simplify']).simplify,
+    ).toBe('deny');
+    expect(getSkillPermissionsForAgent('oracle', ['!*', '*'])['*']).toBe(
+      'deny',
+    );
+    expect(getSkillPermissionsForAgent('oracle', ['*', '!*'])['*']).toBe(
+      'deny',
+    );
+    // A named exclusion still carves out of a wildcard allow.
+    const carved = getSkillPermissionsForAgent('oracle', ['!simplify', '*']);
+    expect(carved['*']).toBe('allow');
+    expect(carved.simplify).toBe('deny');
+    // A wildcard exclusion blocks named grants too, in either order:
+    // no named allow may survive for the last matching rule to grant.
+    for (const list of [
+      ['!*', 'simplify'],
+      ['simplify', '!*'],
+    ]) {
+      const blocked = getSkillPermissionsForAgent('oracle', list);
+      expect(blocked['*']).toBe('deny');
+      expect(blocked.simplify).not.toBe('allow');
+    }
+  });
 });
 
 describe('getSkillPermissionsForAgent with malformed disabledSkillNames', () => {
