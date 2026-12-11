@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { RGBA } from '@opentui/core';
-import { testRender } from '@opentui/solid';
+import { createElement, insert, setProp, testRender } from '@opentui/solid';
 import { createSignal } from 'solid-js';
 import sidebarFrameGolden from './sidebar-frame-golden.json';
 import type { ModelNamesCache } from './tui';
@@ -4550,6 +4550,130 @@ describe('sidebar model display names', () => {
     expect(block).not.toContain('provider');
     expect(block).not.toContain('name');
   });
+
+  test.each([true, false])(
+    'renderSidebar supports independent agentNameColor and modelColor overrides with compactSidebar=%s',
+    async (compactSidebar) => {
+      const snapshot = createSnapshot({
+        agentModels: { explorer: 'anthropic/claude-haiku' },
+        agentColors: { explorer: '#cc3388' },
+      });
+      const hex = (v: string) => RGBA.fromHex(v).toInts();
+      const renderColors = async (
+        colors?: Parameters<typeof renderSidebar>[13],
+      ) => {
+        const setup = await testRender(
+          () =>
+            renderSidebar(
+              snapshot,
+              'test',
+              rowTheme,
+              false,
+              compactSidebar,
+              () => 0,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              false,
+              undefined,
+              colors,
+            ) as never,
+          { width: 60, height: 24 },
+        );
+        try {
+          await setup.renderOnce();
+          const spans = setup
+            .captureSpans()
+            .lines.flatMap((line) => line.spans);
+          const fgOf = (s: string) =>
+            spans.find((span) => span.text.includes(s))?.fg.toInts();
+          return { name: fgOf('explorer'), model: fgOf('claude-haiku') };
+        } finally {
+          setup.renderer.destroy();
+        }
+      };
+
+      expect(await renderColors()).toEqual({
+        name: hex('#cc3388'),
+        model: hex('#cc3388'),
+      });
+      expect(
+        await renderColors({ agentNameColor: '#f5a742', modelColor: 'muted' }),
+      ).toEqual({ name: hex('#f5a742'), model: hex('#aaaaaa') });
+      expect(await renderColors({ modelColor: 'text' })).toEqual({
+        name: hex('#cc3388'),
+        model: hex('#ffffff'),
+      });
+    },
+  );
+
+  test.each([true, false])(
+    'renderSidebar omits outer vertical padding so host gap controls section spacing (open=%s)',
+    async (sidebarOpen) => {
+      const snapshot = createSnapshot({
+        agentModels: { explorer: 'anthropic/claude-haiku' },
+      });
+      const interaction = createSidebarInteraction(undefined);
+      if (!sidebarOpen) interaction.toggleOpen();
+
+      const standalone = await renderSidebarFrame(() =>
+        renderSidebar(
+          snapshot,
+          'test',
+          rowTheme,
+          false,
+          true,
+          () => 0,
+          undefined,
+          interaction,
+        ),
+      );
+      expect(standalone[0]).toContain('OMO-Slim');
+
+      const stacked = await renderSidebarFrame(() => {
+        const container = createElement('box');
+        setProp(container, 'width', '100%');
+        setProp(container, 'flexDirection', 'column');
+        setProp(container, 'gap', 1);
+
+        const top = createElement('text');
+        insert(top, 'Projects');
+        const bottom = createElement('text');
+        insert(bottom, 'Quota');
+
+        insert(container, [
+          top,
+          renderSidebar(
+            snapshot,
+            'test',
+            rowTheme,
+            false,
+            true,
+            () => 0,
+            undefined,
+            interaction,
+          ),
+          bottom,
+        ]);
+        return container;
+      });
+
+      const projectsIdx = stacked.findIndex((line) =>
+        line.includes('Projects'),
+      );
+      const headerIdx = stacked.findIndex((line) => line.includes('OMO-Slim'));
+      const lastSlimIdx = sidebarOpen
+        ? stacked.findIndex((line) => line.includes('explorer'))
+        : headerIdx;
+      const quotaIdx = stacked.findIndex((line) => line.includes('Quota'));
+
+      expect(projectsIdx).toBe(0);
+      expect(headerIdx - projectsIdx - 1).toBe(1);
+      expect(quotaIdx - lastSlimIdx - 1).toBe(1);
+    },
+  );
 
   test('an equal-content refetch keeps the current map; a change replaces it', () => {
     const current = new Map([['anthropic/claude-haiku', 'Claude Haiku']]);

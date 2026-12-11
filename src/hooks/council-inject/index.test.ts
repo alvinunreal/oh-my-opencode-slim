@@ -7,6 +7,21 @@ import {
   matchesCouncilTrigger,
 } from './index';
 
+const SEATS = ['councillor-alpha', 'councillor-beta'] as const;
+const isCaller = (agent: string) => agent === 'orchestrator';
+
+function blockFor(
+  wording: {
+    tool: string;
+    agentParam: string;
+    resumeParam: string;
+  },
+  seatNames: readonly string[] = SEATS,
+  synthesisAgent = 'council',
+): string {
+  return buildCouncilModeBlock({ wording, seatNames, synthesisAgent });
+}
+
 describe('matchesCouncilTrigger', () => {
   test('matches ASCII keywords with word boundaries', () => {
     expect(matchesCouncilTrigger('run a council on this')).toBe(true);
@@ -89,12 +104,13 @@ describe('matchesCouncilTrigger', () => {
 
   test('does not do negation parsing (recall-biased)', () => {
     expect(matchesCouncilTrigger('上次没用 council，这次来一次')).toBe(true);
+    expect(matchesCouncilTrigger('do not use council here')).toBe(true);
   });
 });
 
 describe('buildCouncilModeBlock', () => {
-  test('v2 wording renders the terse standing procedure', () => {
-    const block = buildCouncilModeBlock({
+  test('v2 wording renders the concrete two-seat procedure', () => {
+    const block = blockFor({
       tool: 'subagent',
       agentParam: 'agent',
       resumeParam: 'sessionID',
@@ -106,55 +122,59 @@ describe('buildCouncilModeBlock', () => {
     expect(block).toContain(
       'When the conversation calls for multi-model consensus',
     );
-    expect(block).not.toContain('INSTEAD of delegating');
-    // Positive-only dispatch (user directive): the parameter positively
-    // names the roster name — the substitution prohibition is redundant —
-    // and the preset-models fact removes the model-override motive without
-    // naming any parameter, on either flavor.
+    // The on-demand procedure publishes the concrete seat names.
     expect(block).toContain(
-      'Dispatch the question to every seat in the ## Council roster in parallel — one subagent() call per seat, agent=<exact roster name>; seats run their own preset models.',
+      'Ask these seats in parallel: councillor-alpha, councillor-beta',
     );
-    expect(block).toContain('agent=<exact roster name>');
-    expect(block).toContain('preset models');
-    // The synthesis call must show the prompt= parameter (the old static
-    // block omitted it, teaching the model a bad example).
-    expect(block).toMatch(
-      /subagent\(agent='council', description='[^']+', prompt=/,
-    );
-    // Harness assembly: the synthesis call carries only seat refs; the
-    // harness attaches the responses. Pinning both halves of the contract.
-    // Refs are the IDs the seat calls RETURN (P2: names would not resolve).
+    expect(block).toContain('use their preset models');
+    expect(block).not.toContain('## Council roster');
+    // The synthesis call names the configured synthesizer and its parameters.
+    expect(block).toMatch(/subagent\(agent='council', prompt=/);
+    // Harness assembly: the synthesis call carries only returned refs; the
+    // harness attaches the responses.
     expect(block).toContain("'Seats: <id, id>' line");
-    expect(block).toContain(`each seat's returned sessionID`);
-    expect(block).toContain('the harness attaches their responses');
-    expect(block).toContain('do not paste them');
-    // Seat names are not enumerated: the orchestrator's static seat pointer
-    // already lists them, and duplicating them here invites drift.
-    expect(block).not.toMatch(/councillor-/);
+    expect(block).toContain("every dispatched seat's returned sessionID");
+    expect(block).toContain(
+      'waits for all listed seats and attaches final replies',
+    );
   });
 
   test('v1 wording uses task/subagent_type', () => {
-    const block = buildCouncilModeBlock({
+    const block = blockFor({
       tool: 'task',
       agentParam: 'subagent_type',
       resumeParam: 'task_id',
     });
 
-    // The same flavor-neutral template in v1 vocabulary; the roster-gap
-    // language is v2-host guidance and must not leak here.
     expect(block).toContain(
-      'Dispatch the question to every seat in the ## Council roster in parallel — one task() call per seat, subagent_type=<exact roster name>; seats run their own preset models.',
+      'Ask these seats in parallel: councillor-alpha, councillor-beta',
     );
-    expect(block).toContain('subagent_type=<exact roster name>');
-    expect(block).not.toContain('hidden');
-    expect(block).toMatch(/task\(subagent_type='council', description=/);
     expect(block).not.toContain('subagent(');
-    // Same ref-passing contract as v2, in v1 vocabulary.
+    expect(block).toMatch(/task\(subagent_type='council', prompt=/);
     expect(block).toContain("'Seats: <id, id>' line");
-    expect(block).toContain(`each seat's returned task_id`);
-    expect(block).toContain('the harness attaches their responses');
-    expect(block).toContain('do not paste them');
-    expect(block).not.toMatch(/councillor-/);
+    expect(block).toContain("every dispatched seat's returned task_id");
+    expect(block).toContain(
+      'waits for all listed seats and attaches final replies',
+    );
+  });
+
+  test('a custom seat name is listed verbatim', () => {
+    const block = blockFor(
+      { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
+      ['ConfiguredSeat'],
+    );
+    expect(block).toContain('Ask these seats in parallel: ConfiguredSeat');
+    expect(block).not.toContain('councillor-alpha');
+  });
+
+  test('a custom synthesizer display name is targeted verbatim', () => {
+    const block = blockFor(
+      { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
+      SEATS,
+      'ArchitectureCouncil',
+    );
+    expect(block).toContain("agent='ArchitectureCouncil'");
+    expect(block).not.toContain("agent='council'");
   });
 
   test('ref-passing wording replaced the old paste-the-responses instruction', () => {
@@ -162,32 +182,27 @@ describe('buildCouncilModeBlock', () => {
       { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
       { tool: 'task', agentParam: 'subagent_type', resumeParam: 'task_id' },
     ]) {
-      const block = buildCouncilModeBlock(wording);
+      const block = blockFor(wording);
       expect(block).not.toContain('every seat response labeled');
       expect(block).not.toContain('Synthesize council report');
     }
   });
 
-  // Budget re-based to the block's new size: step 2's positive-only dispatch
-  // clause is the only growth (+75 v2 / +83 v1 chars, one-time cost on the
-  // first council trigger only). v1 is the longer flavor now — its
-  // `subagent_type=` parameter name exceeds v2's `agent=` — so the cap is
-  // v1's exact size.
-  test('rendered block stays within the 680-character budget for both flavors', () => {
-    expect(
-      buildCouncilModeBlock({
-        tool: 'subagent',
-        agentParam: 'agent',
-        resumeParam: 'sessionID',
-      }).length,
-    ).toBeLessThanOrEqual(680);
-    expect(
-      buildCouncilModeBlock({
-        tool: 'task',
-        agentParam: 'subagent_type',
-        resumeParam: 'task_id',
-      }).length,
-    ).toBeLessThanOrEqual(680);
+  test('two- and three-seat procedures fit 550 bytes including the wrapper', () => {
+    for (const seatNames of [
+      ['councillor-alpha', 'councillor-beta'],
+      ['councillor-alpha', 'councillor-beta', 'councillor-gamma'],
+    ]) {
+      for (const wording of [
+        { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' },
+        { tool: 'task', agentParam: 'subagent_type', resumeParam: 'task_id' },
+      ]) {
+        const block = blockFor(wording, seatNames, 'ArchitectureCouncil');
+        expect(
+          Buffer.byteLength(`<system-reminder>\n${block}\n</system-reminder>`),
+        ).toBeLessThanOrEqual(550);
+      }
+    }
   });
 
   test('block bytes are pure and stable across repeated renders and transforms (cache safety)', async () => {
@@ -200,12 +215,16 @@ describe('buildCouncilModeBlock', () => {
       { tool: 'task', agentParam: 'subagent_type', resumeParam: 'task_id' },
     ];
     for (const wording of wordings) {
-      // Pure function of the wording: repeated renders are byte-identical.
-      const block1 = buildCouncilModeBlock(wording);
-      const block2 = buildCouncilModeBlock(wording);
+      // Pure function of the options: repeated renders are byte-identical.
+      const block1 = blockFor(wording);
+      const block2 = blockFor(wording);
       expect(block1).toContain('## Council Mode');
       expect(block1).toBe(block2);
-      const hook = createCouncilInjectHook({ wording });
+      const hook = createCouncilInjectHook({
+        wording,
+        seatNames: SEATS,
+        synthesisAgent: 'council',
+      });
       const repeat = hook['experimental.chat.messages.transform'];
       const render = () => ({
         messages: [
@@ -216,10 +235,10 @@ describe('buildCouncilModeBlock', () => {
         ],
       });
       const first = render();
-      await repeat({}, first);
+      await repeat({}, first, undefined, isCaller);
       const second = render();
-      await repeat({}, second);
-      await repeat({}, second);
+      await repeat({}, second, undefined, isCaller);
+      await repeat({}, second, undefined, isCaller);
       // Same bytes at the same position on every first hit, and a repeated
       // transform on one payload never mutates them.
       expect(
@@ -239,8 +258,53 @@ describe('createCouncilInjectHook', () => {
       agentParam: 'agent',
       resumeParam: 'sessionID',
     },
+    seatNames: SEATS,
+    synthesisAgent: 'council',
   });
-  const transform = hook['experimental.chat.messages.transform'];
+  const transform = (_input: object, output: { messages: unknown[] }) =>
+    hook['experimental.chat.messages.transform'](
+      {},
+      output,
+      undefined,
+      isCaller,
+    );
+
+  test('checks the historical caller only for a genuine keyword match', async () => {
+    const message = (
+      agent: string,
+      text: string,
+      metadata?: Record<string, unknown>,
+    ) => ({
+      info: { agent, role: 'user', sessionID: 's1', metadata },
+      parts: [{ type: 'text', text }],
+    });
+    const output = {
+      messages: [
+        message('build', 'Review this'),
+        message('build', 'Council result', { source: 'subagent' }),
+        message('observer', 'Need a second opinion'),
+        message('build', 'Need a second opinion'),
+        message('plan', 'Need a council'),
+      ],
+    };
+    const checked: string[] = [];
+    const apply = () =>
+      hook['experimental.chat.messages.transform'](
+        {},
+        output,
+        undefined,
+        async (agent) => {
+          checked.push(agent);
+          return agent === 'build' || agent === 'plan';
+        },
+      );
+    await apply();
+    await apply();
+    expect(checked).toEqual(['observer', 'build']);
+    expect(output.messages.map(({ parts }) => parts.length)).toEqual([
+      1, 1, 1, 2, 1,
+    ]);
+  });
 
   test('appends the block only to matching orchestrator messages', async () => {
     const output = {
@@ -266,39 +330,47 @@ describe('createCouncilInjectHook', () => {
       metadata: { [COUNCIL_INJECT_METADATA_KEY]: true },
     });
     expect(injected.text).toContain('## Council Mode');
+    expect(injected.text).toContain('councillor-alpha, councillor-beta');
   });
 
-  test('council block persists across a specialist turn (issue #1640)', async () => {
+  test.each([
+    'get a consensus from multiple models',
+    'do not use council here',
+    'The docs say "run a council" in the log',
+  ])('matching prose injects without intent parsing: %s', async (text) => {
     const output = {
       messages: [
         {
           info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
-          parts: [{ type: 'text', text: 'run a council on this' }],
+          parts: [{ type: 'text', text }],
         },
       ],
     };
 
     await transform({}, output);
-    const anchorBytes = JSON.stringify(output.messages[0]);
-    expect(
-      output.messages[0].parts.some(
-        (part) => part.metadata?.[COUNCIL_INJECT_METADATA_KEY] === true,
-      ),
-    ).toBe(true);
 
-    output.messages.push({
-      info: { role: 'user', agent: 'explorer', sessionID: 's1' },
-      parts: [{ type: 'text', text: 'specialist turn' }],
-    });
+    expect(output.messages[0].parts.length).toBe(2);
+    expect(output.messages[0].parts[1]).toMatchObject({ synthetic: true });
+  });
+
+  test('fenced and inline code citations never inject', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            {
+              type: 'text',
+              text: 'The `council` key goes here:\n```jsonc\n"council": { "presets": {} }\n```',
+            },
+          ],
+        },
+      ],
+    };
+
     await transform({}, output);
 
-    expect(JSON.stringify(output.messages[0])).toBe(anchorBytes);
-    expect(
-      output.messages[0].parts.some(
-        (part) => part.metadata?.[COUNCIL_INJECT_METADATA_KEY] === true,
-      ),
-    ).toBe(true);
-    expect(output.messages[1].parts).toHaveLength(1);
+    expect(output.messages[0].parts.length).toBe(1);
   });
 
   test('scans every text part, not just the first', async () => {
@@ -340,6 +412,67 @@ describe('createCouncilInjectHook', () => {
     expect(output.messages[0].parts.length).toBe(2);
   });
 
+  test('the first eligible text part owns the slash-command veto', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            { type: 'text', synthetic: true, text: 'run a council' },
+            createInternalAgentTextPart('run a council'),
+            { type: 'text', text: '`config`\n /preset openai' },
+            { type: 'text', text: 'and get a second opinion' },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(4);
+  });
+
+  test('ineligible leading parts do not hide a later keyword', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            {
+              type: 'text',
+              synthetic: true,
+              text: 'prior reminder',
+            },
+            createInternalAgentTextPart('internal note'),
+            { type: 'text', text: 'please get a second opinion on this' },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(4);
+    expect(output.messages[0].parts[3]).toMatchObject({ synthetic: true });
+  });
+
+  test('does not inject onto non-orchestrator messages', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'explorer', sessionID: 's1' },
+          parts: [
+            { type: 'text', text: 'please get a second opinion on this' },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(1);
+  });
+
   test('does not inject onto internal initiator parts', async () => {
     const output = {
       messages: [
@@ -353,6 +486,96 @@ describe('createCouncilInjectHook', () => {
     await transform({}, output);
 
     expect(output.messages[0].parts.length).toBe(1);
+  });
+
+  test('synthetic keyword mentions never trigger', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [
+            { type: 'text', synthetic: true, text: 'run a council' },
+            { type: 'text', text: 'fix the parser' },
+          ],
+        },
+      ],
+    };
+
+    await transform({}, output);
+
+    expect(output.messages[0].parts.length).toBe(2);
+  });
+
+  test.each([false, true])(
+    'another session cannot trigger or suppress injection (tagged: %s)',
+    async (tagged) => {
+      const output = {
+        messages: [
+          {
+            info: { role: 'user', agent: 'orchestrator', sessionID: 'other' },
+            parts: [
+              { type: 'text', text: 'run a council on this' },
+              ...(tagged
+                ? [
+                    {
+                      type: 'text',
+                      synthetic: true,
+                      text: 'other session block',
+                      metadata: { [COUNCIL_INJECT_METADATA_KEY]: true },
+                    },
+                  ]
+                : []),
+            ],
+          },
+          {
+            info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+            parts: [{ type: 'text', text: 'please get a second opinion' }],
+          },
+        ],
+      };
+      const otherSessionBytes = JSON.stringify(output.messages[0]);
+
+      await transform({}, output);
+
+      expect(JSON.stringify(output.messages[0])).toBe(otherSessionBytes);
+      expect(output.messages[1].parts.length).toBe(2);
+      expect(output.messages[1].parts[1]).toMatchObject({
+        metadata: { [COUNCIL_INJECT_METADATA_KEY]: true },
+      });
+    },
+  );
+
+  test('council block persists across a specialist turn (issue #1640)', async () => {
+    const output = {
+      messages: [
+        {
+          info: { role: 'user', agent: 'orchestrator', sessionID: 's1' },
+          parts: [{ type: 'text', text: 'run a council on this' }],
+        },
+      ],
+    };
+
+    await transform({}, output);
+    const anchorBytes = JSON.stringify(output.messages[0]);
+    expect(
+      output.messages[0].parts.some(
+        (part) => part.metadata?.[COUNCIL_INJECT_METADATA_KEY] === true,
+      ),
+    ).toBe(true);
+
+    output.messages.push({
+      info: { role: 'user', agent: 'explorer', sessionID: 's1' },
+      parts: [{ type: 'text', text: 'specialist turn' }],
+    });
+    await transform({}, output);
+
+    expect(JSON.stringify(output.messages[0])).toBe(anchorBytes);
+    expect(
+      output.messages[0].parts.some(
+        (part) => part.metadata?.[COUNCIL_INJECT_METADATA_KEY] === true,
+      ),
+    ).toBe(true);
+    expect(output.messages[1].parts).toHaveLength(1);
   });
 
   test('is idempotent across repeated transforms on the same payload', async () => {

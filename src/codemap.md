@@ -151,7 +151,8 @@ Key event flows:
    - `message.updated` → cache usage telemetry
 
 3. **Tool Execution**:
-   - `tool.execute.before` → apply patch, path guards, and council seat resolution
+   - `tool.execute.before` → apply patch, path guards, and Council wrapper readiness
+   - Native `subagent` executor → cancellable Council seat join and verified evidence assembly
    - `tool.execute.after` → post-tool hooks (tool-loop-guard repeated-call warnings)
 
 4. **Chat Integration**:

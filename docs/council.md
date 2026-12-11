@@ -33,41 +33,39 @@ synthesizes their outputs into one answer.
 
 Each councillor in a preset is registered as a dynamic subagent named
 `councillor-<name>` (e.g. `councillor-alpha`, `councillor-beta`), each
-with its own configured model. The orchestrator dispatches all councillors
+with its own configured model. The primary agent dispatches all councillors
 in parallel via the host's native `subagent()` tool at depth 1, and each
 councillor appears as its own TUI pane.
 
 A seat session receives only the prompt it is dispatched with — nothing else
-from the parent conversation — so the orchestrator embeds a brief summary of
+from the parent conversation, so the primary embeds a brief summary of
 the needed context into each seat prompt. Councillors do have read-only
 codebase tools (read/glob/grep and friends); that boundary is enforced by
 permission config, never by prompt text.
 
-Once every councillor has responded (or the orchestrator's bounded wait on
-a silent seat expires — see [Failure behavior](#failure-behavior)), the
-orchestrator calls the council agent with the question plus a final
-`Seats: <id, id>` line listing the session IDs the seat dispatches returned;
-the harness resolves those IDs and attaches the full stored responses
-before the call runs, so the orchestrator never re-types the seat text
-itself. The
-council agent itself waits for no one: it has no tools and starts from
-whatever its context carries.
+After dispatching the seats, the primary calls the council agent with
+the question plus a final `Seats: <id, id>` line listing every returned
+session ID. The harness waits on those exact native child executions, then
+attaches each seat's verified final response before the synthesizer runs.
+The council agent receives the verified context directly and has no tools.
 
-> The seat hook reads each child session and its transcript from the host. It
-> only attaches answers attributable to a seat's newest prompt before synthesis
-> started (see [What you see](#what-you-see)).
+> The seat hook verifies each exact `ses_` reference against the calling
+> parent before waiting. It attaches only terminal answers from rounds older
+> than the synthesis call (see [What you see](#what-you-see)). Cancelling the
+> parent call cancels the join; it does not cancel the already-dispatched
+> seats.
 
 ### Who dispatches whom
 
-The **orchestrator** dispatches all councillor seats and the council
+The **primary agent** dispatches all councillor seats and the council
 synthesizer — the council agent itself dispatches nobody (it has no tools):
 
 ```text
-User / Orchestrator
+User / Primary agent
         |
         +--> subagent(): councillor-alpha (configured model)   } dispatched
         +--> subagent(): councillor-beta  (configured model)   } in parallel
-        +--> subagent(): councillor-gamma (configured model)   } by the orchestrator
+        +--> subagent(): councillor-gamma (configured model)   } by the primary
         |
         v
 subagent(agent='council', prompt=<question + 'Seats: <id, id>' line>)
@@ -134,14 +132,19 @@ Add a council model and at least one council preset to your plugin config:
 }
 ```
 
-Then ask for it in your message. Council Mode is **keyword-triggered**: the
-orchestrator's static prompt carries only the seat roster (a `## Council`
-line listing the seats), and the `council-inject` hook watches orchestrator
-user messages and injects the full Council Mode procedure **once** — on the
-first message that carries a trigger. The block then stays in history as a
-standing procedure: later triggers don't re-inject it, so the token cost is
-paid once per session, not per trigger. Code blocks and inline code are
-stripped before matching, and slash commands never trigger:
+Ask for a council in your message. Council Mode is **keyword-triggered**:
+`council-inject` attaches the procedure and exact seat names to the first
+matching user message attributed to a visible primary in the host's agent
+catalog. Slim Orchestrator is optional; OpenCode Build or a custom primary can
+use the same workflow. Native permissions still authorize every delegation,
+including dispatch to hidden seats. The seat list is not in the standing
+prompt; later matches reuse the first block.
+The matcher skips fenced and inline code and does not trigger on slash
+commands. An incidental or negated mention can also attach the procedure;
+the hook does not dispatch agents.
+
+If the native agent catalog lookup fails, the Council request stops before
+inference. Retry the request after the host recovers; no plugin reload is needed.
 
 - **English**: `council` / `@council`, `councillor`, `consensus`,
   `second opinion`, `roundtable`, `multiple opinions`, `multiple models`,
@@ -156,7 +159,7 @@ stripped before matching, and slash commands never trigger:
 - **فارسی**: `شورا`, `انجمن`, `میزگرد`, `اجماع`, `نظر دوم`, `چند مدل`, `چندعامله`
 
 ```text
-Run a council: what is the safest migration strategy for this schema change?
+What is the safest migration strategy for this schema change? Get a second opinion.
 ```
 
 ---
@@ -250,8 +253,8 @@ When `model` is an array, the councillor walks the chain in order:
 ```
 
 Entries are `provider/model` strings or `{ "id", "variant" }` objects. The
-councillor tries eligible entries in order as failures occur. The orchestrator
-retries an empty seat once.
+councillor tries eligible entries in order as failures occur. Terminal empty
+replies are marked as unusable; they are not retried by Council assembly.
 
 ---
 
@@ -334,31 +337,19 @@ prompt** (not the user prompt):
 
 ### Invocation
 
-Ask for consensus in your message — see the [trigger list](#quick-setup)
-above; the first trigger keyword in a session injects the Council Mode
-procedure (once — later triggers don't re-inject), and the orchestrator
-dispatches every councillor seat in parallel:
+Use a [trigger keyword](#quick-setup) in a message to the primary agent:
 
 ```text
 Should we use a job queue or an outbox pattern here? Get a council's opinion.
 ```
 
-The orchestrator may also run a council on its own for high-stakes or
-ambiguous decisions. The injection is keyword-triggered and paid once per
-session, so sessions that never ask pay zero tokens for the procedure.
-
-**Disabling injection.** Turn the keyword injection off entirely with
-`disabled_hooks: ["council-inject"]` (see
-[Hooks](configuration.md#hooks)). The council agent and councillor seats
-stay available — you can still dispatch them by name — but the automatic
-procedure injection no longer happens. The seat roster in the orchestrator
-prompt remains as the only static cost; with the hook disabled it grows a
-one-line manual dispatch hint (`Seats: ... — dispatch via <tool>() when the
-user asks for consensus.`) because no procedure block will ever appear.
+Set `disabled_hooks: ["council-inject"]` to skip the keyword-triggered seat list
+and procedure. Seats remain callable by their exact IDs when permitted.
+Slim still attaches their replies automatically when the synthesizer is called
+with a `Seats:` line of child session IDs.
 
 **Disabling the council.** Listing `council` in `disabled_agents` disables
-the whole chain (council agent, councillor seats, seat pointer, keyword
-injection). Without council config at all, the chain is never built.
+the whole chain. Without council config, the chain is never built.
 
 ### What you see
 
@@ -368,21 +359,24 @@ still dispatchable by name). The OMO-Slim sidebar also hides `council`,
 `councillor`, and every `councillor-<seat>` row by default; set
 `sidebarShowHiddenAgents: true` to render those rows. As they complete,
 their responses stream into
-the panes. Once all councillors have responded (or failed), the
-orchestrator calls the council agent with a `Seats: <id, id>` line of the
-dispatch-returned session IDs, and
-the harness attaches the collected responses to that call; the council
-agent synthesizes the report.
+the panes. The primary calls the council agent with a `Seats: <id, id>`
+line of the dispatch-returned session IDs. The harness waits for those native
+executions to settle, then attaches the collected terminal responses to that
+single call; the council agent synthesizes the report.
 
 The resolver reads host sessions in both `native` and `off` modes. Only exact
-`ses_` IDs belonging to the calling parent resolve. A seat still working on
-its latest prompt reports `[no response — still running]`. Unreadable sessions
-and prompts admitted at or after synthesis started get a `[no response — …]`
-placeholder instead of historical text.
+`ses_` IDs belonging to the calling parent resolve. A seat that is still
+working after its native wait resolves, an unreadable session, or a prompt
+admitted at or after the synthesis call prevents synthesis. A verified
+terminal failure or empty reply is marked alongside successful seats. When
+no seat has usable text, the call errors without creating a synthesizer.
+
+The join covers the listed references. It cannot discover an omitted seat or
+deduplicate a later independent synthesis call with the same references.
 
 ### Output
 
-Council responses include:
+The default synthesis prompt asks for:
 
 1. **Council Response** — the synthesized final answer.
 2. **Per-Councillor Details** — each seat's key insight or failure status,
@@ -391,13 +385,20 @@ Council responses include:
    remaining uncertainty, next action, and the consensus level among responding
    seats (`unanimous`, `majority`, or `split`).
 
+Set `agents.council.prompt` to choose a different format. Slim does not add the
+default report headings to a replacement prompt.
+
 ### Failure behavior
 
 | Scenario | Behavior |
 |----------|----------|
-| Some councillors fail | Synthesize from the successful ones; failed seats are marked in the report |
-| All councillors fail | The report lists every seat as failed; there is no synthesized answer to present |
-| Empty seat response | Retried once, then marked as failed if still empty |
+| Some councillors fail | After every seat settles, synthesize from the successful ones; failed seats are marked in the report |
+| All councillors fail | The harness returns an error before creating the synthesizer; there is no synthesized answer |
+| Empty seat response | Marked as failed; a call with no usable reply does not start synthesis |
+| Seat still running | The native join waits for completion; no early synthesis or placeholder fallback |
+| Seat state unreadable | The call errors before synthesis; unknown evidence is never treated as a failed seat |
+| Missing `Seats:` line | The call errors before synthesis; the dispatched references must be listed |
+| Parent call cancelled | The join stops; no synthesizer child is created from that call |
 
 ---
 

@@ -750,6 +750,7 @@ describe('switchPresetOnDisk', () => {
     const state = getPresetSelectionState(projectDir);
     expect(state).toEqual({
       effective: 'local',
+      effectiveSource: 'project',
       project: 'local',
       global: 'global',
       projectAvailable: ['global', 'local'],
@@ -995,8 +996,9 @@ describe('switchPresetOnDisk', () => {
     expect(result.message).toContain('inheritance cycle detected');
   });
 
-  test('fails when the user config file is missing', () => {
-    fs.rmSync(path.join(tempDir, 'xdg-config', 'opencode'), {
+  test('creates oh-my-opencode-slim.jsonc when the user config file is missing', () => {
+    const xdgOpencodeDir = path.join(tempDir, 'xdg-config', 'opencode');
+    fs.rmSync(xdgOpencodeDir, {
       recursive: true,
       force: true,
     });
@@ -1009,9 +1011,14 @@ describe('switchPresetOnDisk', () => {
 
     const result = switchPresetOnDisk(tempDir, 'cheap', config);
 
-    expect(result.ok).toBe(false);
-    expect(result.message).toContain('No user config file was found');
-    expect(result.message).not.toContain('Saved preset');
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain('Saved preset "cheap"');
+    const createdPath = path.join(xdgOpencodeDir, 'oh-my-opencode-slim.jsonc');
+    expect(fs.existsSync(createdPath)).toBe(true);
+    const persisted = JSON.parse(fs.readFileSync(createdPath, 'utf-8')) as {
+      preset?: string;
+    };
+    expect(persisted.preset).toBe('cheap');
   });
 
   test('fails when the user config file is malformed', () => {
@@ -1369,6 +1376,29 @@ describe('writePreset', () => {
       ),
     ) as { presets?: Record<string, unknown> };
     expect(persisted.presets?.scout).toEqual({ oracle: { model: 'new' } });
+  });
+
+  test('creates oh-my-opencode-slim.jsonc when no user config file exists', () => {
+    fs.rmSync(path.join(tempDir, 'xdg-config', 'opencode'), {
+      recursive: true,
+      force: true,
+    });
+    const configDir = path.join(tempDir, 'missing-opencode-config');
+    process.env.OPENCODE_CONFIG_DIR = configDir;
+
+    const ok = writePreset(tempDir, 'scout', {
+      explorer: { model: 'openai/gpt-6-luna' },
+    });
+
+    expect(ok).toBe(true);
+    const createdPath = path.join(configDir, 'oh-my-opencode-slim.jsonc');
+    expect(fs.existsSync(createdPath)).toBe(true);
+    const persisted = JSON.parse(fs.readFileSync(createdPath, 'utf-8')) as {
+      presets?: Record<string, unknown>;
+    };
+    expect(persisted.presets?.scout).toEqual({
+      explorer: { model: 'openai/gpt-6-luna' },
+    });
   });
 
   test('writes into a freshly empty user config', () => {

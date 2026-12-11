@@ -15,7 +15,8 @@ The companion system consists of two main components following a **Producer-Cons
   - Maintains state in a JSON file at `~/.local/share/opencode/storage/oh-my-opencode-slim/companion-state.json`
   - Uses a stable per-project manager identity within each OpenCode process so multiple project scopes coexist instead of overwriting one `proc_<pid>` row
   - Reads one machine-wide attachment record per companion-enabled TUI process; stale records use PID plus start-time identity on Linux and PID-only liveness elsewhere
-  - Keeps each project row only while that project's TUI has a live attachment
+  - A Desktop-service host (`app.name === 'desktop'`, `opencode-cli serve --service` under the Electron app) runs no TUI process, so each project manager writes its own per-directory record (`<pid>-<sha256(cwd)[:12]>.json`) instead; the record shape, liveness rules and disposal semantics match the TUI record (#1993)
+  - Keeps each project row only while that project has a live TUI or Desktop-service attachment
   - Prunes rows whose owning OpenCode process is dead on state writes
   - Drops its project row after eight consecutive unattached poll ticks
   - Reconciles the singleton binary on the preset poll tick; one spawn attempt is made per attachment-PID set and retried only after all attachments detach or a new TUI PID appears
@@ -23,7 +24,8 @@ The companion system consists of two main components following a **Producer-Cons
   - Publishes the current/available preset catalog for the active project
   - Maintains a bounded (64) history of previously opened project directories and their last observed preset catalog; never scans disk for repositories
   - Consumes typed preset requests from the native Companion and applies them through the shared preset-switch domain
-  - For remembered/offline targets, routes writes only through a live TypeScript manager, checks registered absolute paths, directory accessibility, and invalid JSONC before any preset mutation; returns explicit rejection feedback without changing the relay's config
+  - For remembered/offline targets, routes writes only through a live TypeScript manager, checks registered absolute paths, directory accessibility, and invalid JSONC before any preset mutation; rejection feedback requires a known target row and never changes the relay's config
+  - Publishes an offline target's feedback, relay completion ID, and queue acknowledgement in one locked state update, including during disposal. A replacement in the same process can finish the update without reapplying the edit. A newer target row wins. Success requires a readable target with the same scoped selection and, for Inherit, the same source and no local pin; a failed check never blocks the acknowledgement.
   - Implements a locking mechanism for concurrent state writes
 
 - **Cold cleanup (`runtime.ts`)**: dependency-free state path, manager identity,
@@ -93,6 +95,7 @@ TUI plugin → per-process attachment → CompanionManager poll
 
 2. **TUI attachment**
    - Only the loaded OMOS TUI plugin with its `tui` gate enabled attaches; headless serve/run and ACP/editor clients do not
+   - Exception: a Desktop-service host attaches per directory from the server plugin itself (see the design note above); the attachment is released when its manager exits or is replaced
    - A companion-enabled TUI writes `<storage>/oh-my-opencode-slim/tui-attach/<pid>.json` on load
    - V2 writes the record before awaited setup work to minimize a reload gap
    - Dispose best-effort deletes only that TUI process's record

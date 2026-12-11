@@ -51,6 +51,39 @@ const AgentColorSchema = z.union([
   z.enum(AGENT_THEME_COLORS),
 ]);
 
+const SIDEBAR_COLOR_TOKENS = [
+  'agent',
+  'text',
+  'muted',
+  ...AGENT_THEME_COLORS,
+] as const;
+
+const SidebarColorSchema = z.union([
+  z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, 'Expected a six-digit hex color (#RRGGBB)'),
+  z.enum(SIDEBAR_COLOR_TOKENS),
+]);
+
+export type SidebarColor = z.infer<typeof SidebarColorSchema>;
+
+const SidebarConfigSchema = z
+  .object({
+    enabled: z
+      .boolean()
+      .optional()
+      .describe(
+        'Master switch for the OMOS TUI sidebar surface (the agent list it renders and its state file). When false, the plugin never registers or renders the sidebar and writes no sidebar state; the other OMOS TUI surfaces (/preset, /killall, /subagent, update notice) are unaffected, and the native host sidebar is untouched. Defaults to true.',
+      ),
+    agentNameColor: SidebarColorSchema.optional().describe(
+      'Override color for agent names in the OMOS TUI sidebar independently of model labels and OpenCode prompt styling. Accepts #RRGGBB, "agent" (follow each agent\'s resolved color), "text", "muted", or a theme token (primary, secondary, accent, success, warning, error, info). Unset keeps each agent\'s resolved color.',
+    ),
+    modelColor: SidebarColorSchema.optional().describe(
+      'Override color for model labels in the OMOS TUI sidebar (both compact rows and expanded model detail rows) independently of agent names. Accepts #RRGGBB, "agent" (follow each agent\'s resolved color), "text", "muted", or a theme token (primary, secondary, accent, success, warning, error, info). Unset keeps each agent\'s resolved color.',
+    ),
+  })
+  .strict();
+
 // Agent override configuration (distinct from SDK's AgentConfig)
 const ModelInheritanceSourceSchema = z.enum(['session', 'orchestrator']);
 
@@ -774,7 +807,12 @@ export const AcpAgentConfigSchema = z
     cwd: z.string().min(1).optional(),
     description: z.string().min(1).optional(),
     prompt: z.string().min(1).optional(),
-    orchestratorPrompt: z.string().min(1).optional(),
+    orchestratorPrompt: z
+      .union([z.string().min(1), z.literal(false)])
+      .optional()
+      .describe(
+        'Orchestrator routing guidance for this ACP wrapper. Omitted appends the generated lane block; a string replaces it; false appends nothing. The wrapper agent and its tools are unchanged.',
+      ),
     wrapperModel: ProviderModelIdSchema.optional(),
     timeoutMs: z
       .number()
@@ -852,6 +890,12 @@ const RawPluginConfigSchema = z
       .describe(
         'Hide undeclared OpenCode general and explore subagents in favor of Slim specialists. Set false to leave the host roster untouched. Default true.',
       ),
+    freshForIndependentWork: z
+      .boolean()
+      .optional()
+      .describe(
+        'Opt-in native v2 subagent policy: omit sessionID for a new deliverable, investigation, or verification scope, and keep it for same-deliverable follow-ups and explicit resumes. Defaults to false.',
+      ),
     questionTimeoutMs: z
       .union([z.literal(0), z.number().int().min(60_000).max(2_147_483_647)])
       .optional()
@@ -877,10 +921,10 @@ const RawPluginConfigSchema = z
         'Render internal Council agents (council, councillor, and the dynamic councillor-<seat> agents) as rows in the OMOS TUI sidebar. Defaults to false: those agents stay hidden from the sidebar because their seats are internal orchestration surfaces. When true, each row shows its model and status dot like any other agent; agent registration, availability, and the host agent picker are unchanged.',
       ),
     sidebar: z
-      .boolean()
+      .union([z.boolean(), SidebarConfigSchema])
       .optional()
       .describe(
-        'Master switch for the OMOS TUI sidebar surface (the agent list it renders and its state file). When false, the plugin never registers or renders the sidebar and writes no sidebar state; the other OMOS TUI surfaces (/preset, /killall, /subagent, update notice) are unaffected, and the native host sidebar is untouched. Defaults to true.',
+        'Master switch or styling options for the OMOS TUI sidebar surface (the agent list it renders and its state file). Pass false (or { enabled: false }) to never register or render the sidebar and write no sidebar state; the other OMOS TUI surfaces (/preset, /killall, /subagent, update notice) are unaffected, and the native host sidebar is untouched. Pass an object with agentNameColor and/or modelColor to style sidebar agent names and model labels independently. Defaults to true.',
       ),
     liveConfigRefresh: z
       .boolean()
@@ -906,9 +950,8 @@ const RawPluginConfigSchema = z
       .array(z.string())
       .optional()
       .describe(
-        'Agent names to disable completely. ' +
-          'Disabled agents are not instantiated and cannot be delegated to. ' +
-          'Orchestrator and council internal agents (councillor) cannot be disabled. ' +
+        'Slim agent names to omit from registration. Native agent definitions are unaffected. ' +
+          'Disabling orchestrator removes the Slim primary. OpenCode selects the default. ' +
           "By default, 'observer' is disabled. Remove it from this list and configure a vision-capable model to enable.",
       ),
     image_routing: z

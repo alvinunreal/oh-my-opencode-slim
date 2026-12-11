@@ -83,21 +83,20 @@ const displayNameMap = new Map<string, string>();
 // ... populate from orchestrator and all subagents ...
 injectDisplayNames(orchestrator, displayNameMap);
 
-// 5. Append the static council seat pointer when dynamic councillors exist
-//    (the full dispatch block is injected per-message by the council-inject
-//    hook on keyword-triggered turns — see src/hooks/council-inject/)
-// 6. Return agents array [orchestrator, ...allSubAgents]
+// 5. Return agents array [orchestrator, ...allSubAgents]. Council seat names
+//    are provided by the keyword-triggered hook, not the registered prompt.
 return [orchestrator, ...allSubAgents];
 ```
 
 ### Council Synthesis Flow
 
 The council agent is a synthesis-only specialist:
-- Receives raw responses from multiple councillors (different models) via orchestrator dispatch
+- Receives seat replies automatically assembled by Slim from the
+  Orchestrator's `Seats:` session IDs
 - Has NO tools - cannot read, glob, grep, or run shell commands
-- Uses one report format: Council Response, Per-Councillor Details, and Council Summary
-- `ensureCouncilPrompt()` restores that format only when an override drops it and
-  keeps the host compaction exception without duplication
+- Defaults to Council Response, Per-Councillor Details, and Council Summary.
+  Replacing the prompt replaces those sections; the Slim registry retains only
+  the host checkpoint exception.
 
 ### Model Resolution and Fallback
 

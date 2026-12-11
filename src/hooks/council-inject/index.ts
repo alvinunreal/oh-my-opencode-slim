@@ -4,7 +4,7 @@
  *
  * The full Council Mode dispatch procedure is NOT part of the orchestrator's
  * static prompt: it is appended as a tagged synthetic part only to
- * orchestrator user messages whose text matches a council trigger (e.g.
+ * eligible primary user messages whose text matches a council trigger (e.g.
  * "@council", "consensus", "共识"). Messages without a trigger never carry
  * the block, so a session that never asks for a council pays zero tokens
  * for it.
@@ -38,8 +38,9 @@ import {
 } from '../cache-safe-injection';
 import type { MessageTransformView } from '../message-transform-view';
 import { resolveView } from '../message-transform-view';
+import { COUNCIL_INJECT_METADATA_KEY } from '../prompt-tags';
 
-export const COUNCIL_INJECT_METADATA_KEY = 'oh-my-opencode-slim.councilInject';
+export { COUNCIL_INJECT_METADATA_KEY } from '../prompt-tags';
 
 /**
  * Council trigger keywords across every supported language (English,
@@ -76,70 +77,79 @@ export function matchesCouncilTrigger(text: string): boolean {
   return COUNCIL_TRIGGER_PATTERN.test(clean);
 }
 
-/** Delegation wording subset needed to render the dispatch examples.
- * Structurally typed so the hooks layer does not import from src/v2. */
-export interface CouncilWording {
-  tool: string;
-  agentParam: string;
-  /** The session-ID parameter name the seat dispatches return (v2
-   * `sessionID`, v1 `task_id`) — step 4 names it so the model knows
-   * exactly which value to list on the Seats line. */
-  resumeParam: string;
+/** Construction-time Council identity for the injected procedure. */
+export interface CouncilModeOptions {
+  /** Native delegation wording for the host flavor. Structurally typed so
+   * the hooks layer does not import from src/v2. */
+  wording: {
+    tool: string;
+    agentParam: string;
+    /** The session-ID parameter name the seat dispatches return (v2
+     * `sessionID`, v1 `task_id`) — step 4 names it so the model knows
+     * exactly which value to list on the Seats line. */
+    resumeParam: string;
+  };
+  /** Effective seat agent names (configured display names included). The
+   * keyword-triggered procedure is the only publisher of the seat list. */
+  seatNames: readonly string[];
+  /** Effective council synthesizer agent name (configured display name/ID). */
+  synthesisAgent: string;
 }
 
 /**
- * Build the Council Mode dispatch block. Pure function of the delegation
- * vocabulary — a construction-time constant, so the rendered bytes are
- * stable for the lifetime of the plugin generation.
+ * Build the Council Mode dispatch block. Pure function of the construction-
+ * time options, so the rendered bytes are stable for the lifetime of the
+ * plugin generation.
  *
- * Deliberately terse: the orchestrator is a strong model, seat names live
- * in the orchestrator's static seat pointer, and the tool schemas document
- * themselves, so the block only carries what the model cannot infer —
- * the gate condition, the dispatch shape, and the councillors' capability
- * boundary. The gate sentence is descriptive, not restrictive ("when the
- * conversation calls for it"), so weaker models still run the procedure
- * on a genuine ask while stronger models can decline incidental mentions.
+ * Deliberately terse: seat names are published here on demand, and the tool
+ * schemas document themselves, so the block only carries what the model
+ * cannot infer — the gate condition, the dispatch shape with concrete
+ * targets, and the councillors' capability boundary. The gate sentence is
+ * descriptive, not restrictive ("when the
+ * conversation calls for it"), so weaker models still run the procedure on
+ * a genuine ask while stronger models can decline incidental mentions.
  */
-export function buildCouncilModeBlock(wording: CouncilWording): string {
+export function buildCouncilModeBlock(options: CouncilModeOptions): string {
+  const { wording, seatNames, synthesisAgent } = options;
   return [
     '## Council Mode',
     '',
     'When the conversation calls for multi-model consensus, run this procedure:',
-    '1. Embed a brief summary of needed context into each seat prompt (seats receive only their prompt).',
-    `2. Dispatch the question to every seat in the ## Council roster in parallel — one ${wording.tool}() call per seat, ${wording.agentParam}=<exact roster name>; seats run their own preset models.`,
-    '3. Collect all responses; retry an empty seat once; mark failed seats; do not wait on stragglers.',
-    `4. Call ${wording.tool}(${wording.agentParam}='council', description='Council synthesis', prompt=<question + final 'Seats: <id, id>' line listing each seat's returned ${wording.resumeParam}>) — the harness attaches their responses; do not paste them.`,
+    '1. Give each seat the question and relevant context.',
+    `2. Ask these seats in parallel: ${seatNames.join(', ')}; use their preset models.`,
+    `3. List every dispatched seat's returned ${wording.resumeParam} in one final 'Seats: <id, id>' line.`,
+    `4. Call ${wording.tool}(${wording.agentParam}='${synthesisAgent}', prompt=<question + that line>); the harness waits for all listed seats and attaches final replies.`,
   ].join('\n');
-}
-
-interface CouncilInjectOptions {
-  /** Native delegation wording for the host flavor (construction-time). */
-  wording: CouncilWording;
 }
 
 /**
  * Creates the experimental.chat.messages.transform hook for keyword-triggered
  * Council Mode injection. Runs right before sending to API (no UI display).
- * Injection eligibility is per-message: only the FIRST orchestrator-authored
+ * Injection eligibility is per-message: only the FIRST eligible primary's
  * message whose text matches a council trigger carries the block — later
  * triggering messages reuse the block already planted in history (first-hit,
  * one block per transcript).
  *
  * `view` is an internal wiring argument (see ../message-transform-view): the
  * root transform passes the request-local view so the latest-user lookup and
- * both user scans reuse one traversal. When omitted the hook builds its own
- * view; `resolveView` rebuilds when the view's identity or length no longer
+ * user scans reuse one traversal. When omitted the hook builds its own view;
+ * `resolveView` rebuilds when the view's identity or length no longer
  * matches the array.
  */
-export function createCouncilInjectHook(options: CouncilInjectOptions) {
-  const block = formatSystemReminder(buildCouncilModeBlock(options.wording));
+export function createCouncilInjectHook(options: CouncilModeOptions) {
+  const block = formatSystemReminder(buildCouncilModeBlock(options));
 
   return {
     'experimental.chat.messages.transform': async (
       _input: Record<string, never>,
       output: { messages?: unknown },
       view?: MessageTransformView,
+      isCaller?: (
+        agent: string,
+        messageID?: string,
+      ) => boolean | Promise<boolean>,
     ): Promise<void> => {
+      if (!isCaller) return;
       const messages = Array.isArray(output.messages) ? output.messages : [];
 
       const resolved = resolveView(view, messages);
@@ -155,7 +165,6 @@ export function createCouncilInjectHook(options: CouncilInjectOptions) {
       // same output object transformed twice), add nothing anywhere.
       const alreadyInjected = resolved.userMessages.some(
         (message) =>
-          message.info.agent === 'orchestrator' &&
           message.info.sessionID === sessionID &&
           hasTaggedPart(message, COUNCIL_INJECT_METADATA_KEY),
       );
@@ -163,14 +172,12 @@ export function createCouncilInjectHook(options: CouncilInjectOptions) {
         return;
       }
 
-      let injected = false;
       for (const message of resolved.userMessages) {
-        if (injected) {
-          break;
-        }
+        const { agent, metadata } = message.info;
         if (
-          message.info.agent !== 'orchestrator' ||
-          message.info.sessionID !== sessionID
+          !agent ||
+          message.info.sessionID !== sessionID ||
+          metadata?.source === 'subagent'
         ) {
           continue;
         }
@@ -206,12 +213,15 @@ export function createCouncilInjectHook(options: CouncilInjectOptions) {
 
         // Scan every eligible text part (not just the first): a trigger in
         // any part of a multi-part message still injects.
-        if (eligibleTexts.some((text) => matchesCouncilTrigger(text))) {
+        if (
+          eligibleTexts.some(matchesCouncilTrigger) &&
+          (await isCaller(agent, message.info.id))
+        ) {
           appendTaggedSyntheticPart(message, {
             text: block,
             metadataKey: COUNCIL_INJECT_METADATA_KEY,
           });
-          injected = true;
+          return;
         }
       }
     },

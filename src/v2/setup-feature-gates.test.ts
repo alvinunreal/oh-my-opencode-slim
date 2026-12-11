@@ -20,6 +20,9 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as agentFactory from '../agents';
+import { CUSTOM_SKILLS } from '../cli/custom-skills-registry';
+import { DISABLED_HOOKS_VALUES } from '../config/schema';
+import { MarketplaceStore } from '../marketplace/store';
 import * as configWatch from './config-watch';
 import { sessionPresetRpc } from './preset-rpc';
 import { createV2Setup } from './setup';
@@ -44,6 +47,7 @@ function makeCtx(
   const skillCallbacks = new Set<(draft: unknown) => void>();
   const contextHooks: Array<(event: never) => Promise<void>> = [];
   const promptHooks: Array<(event: never) => Promise<void>> = [];
+  const retryHooks: Array<(event: never) => Promise<void>> = [];
   const toolAdds: string[] = [];
   const eventTypes: string[][] = [];
   const storageCalls = { get: 0, set: 0, remove: 0, scan: 0 };
@@ -175,6 +179,7 @@ function makeCtx(
         hooks.push(`session:${name}`);
         if (name === 'context') contextHooks.push(cb);
         if (name === 'prompt') promptHooks.push(cb);
+        if (name === 'retry') retryHooks.push(cb);
         return reg(`session.hook:${name}`);
       },
     },
@@ -229,9 +234,11 @@ function makeCtx(
     toolUpdates,
     beforeHooks,
     subagentTools,
+    skillCallbacks,
     hooks,
     contextHooks,
     promptHooks,
+    retryHooks,
     toolAdds,
     eventTypes,
     storageCalls,
@@ -549,6 +556,117 @@ describe('v2 setup feature gates', () => {
     }
   }, 20_000);
 
+  test.each(['built-in', 'selected Marketplace'] as const)(
+    'off with static fallback retries the %s chain',
+    async (source) => {
+      const marketplace = source === 'selected Marketplace';
+      const agent = marketplace ? 'market-agent' : 'orchestrator';
+      const models = ['test/primary', { id: 'test/backup', variant: 'high' }];
+      if (marketplace) {
+        new MarketplaceStore({ pluginVersion: '3.0.2' }).install({
+          manifest: {
+            schemaVersion: 2,
+            id: 'team/market',
+            version: '1.0.0',
+            displayName: 'Marketplace fixture',
+            description: 'Static fallback regression',
+            agentName: 'market-agent',
+            prompt: 'Marketplace prompt',
+            skills: [],
+            mcps: [],
+            tools: ['read'],
+            author: { name: 'Test author' },
+            tags: [],
+            license: 'MIT',
+            compatibility: { plugin: '>=1.0.0' },
+            model: {
+              source: 'explicit',
+              candidates: models,
+            },
+            routing: {
+              description: 'Marketplace lane',
+              when: 'Marketplace task',
+              keywords: ['marketplace'],
+            },
+          },
+        } as never);
+      }
+      await writeProjectConfig({
+        companion: { enabled: false },
+        backgroundJobs: { mode: 'off' },
+        tui: false,
+        liveConfigRefresh: false,
+        fallback: { enabled: true, maxRetries: 0, retryDelayMs: 0 },
+        agents: {
+          [agent]: marketplace
+            ? { model: 'test/primary', displayName: 'MarketVisible' }
+            : { model: models },
+        },
+        ...(marketplace
+          ? {
+              preset: 'market',
+              presets: {
+                market: { marketplace: { agents: ['team/market'] } },
+              },
+            }
+          : {}),
+      });
+      const { ctx, promptHooks, retryHooks } = makeCtx(projectDir);
+      if (marketplace) {
+        ctx.session.update = async () => ({});
+        ctx.session.get = async () => ({
+          id: 'ses_static_fallback',
+          parentID: 'ses_parent',
+          directory: projectDir,
+          agent,
+        });
+      }
+      const switches: Array<{ sessionID: string; model: unknown }> = [];
+      ctx.session.switchModel = async (input) => {
+        switches.push(input);
+      };
+      const inferenceViews = spyOn(agentFactory, 'createAgentInferenceViews');
+      let cleanup: (() => Promise<void>) | undefined;
+      try {
+        cleanup = await createV2Setup()(ctx);
+        const prompt = promptHooks[0];
+        const retry = retryHooks[0];
+        if (!prompt || !retry)
+          throw new Error('prompt/retry hook not captured');
+        await prompt({
+          sessionID: 'ses_static_fallback',
+          messageID: 'msg_static_fallback',
+          prompt: { text: 'hello' },
+        } as never);
+        const event = {
+          sessionID: 'ses_static_fallback',
+          agent,
+          model: { providerID: 'test', id: 'primary' },
+          error: {
+            type: 'provider.rate-limit',
+            status: 429,
+            message: 'rate limit',
+          },
+          decision: { retry: false },
+        };
+        await retry(event as never);
+        expect(switches).toEqual([
+          {
+            sessionID: 'ses_static_fallback',
+            model: { providerID: 'test', id: 'backup', variant: 'high' },
+          },
+        ]);
+        expect(event.decision).toEqual({ retry: true, delay: 0 });
+        // Static retry consumes the registered chain, including its variant.
+        if (!marketplace) expect(inferenceViews).toHaveBeenCalledTimes(0);
+      } finally {
+        inferenceViews.mockRestore();
+        await cleanup?.();
+      }
+    },
+    20_000,
+  );
+
   test('a sidebar consumer keeps the profile seed', async () => {
     await writeProjectConfig({
       companion: { enabled: false },
@@ -597,6 +715,119 @@ describe('v2 setup feature gates', () => {
       ]);
     } finally {
       await cleanup();
+    }
+  }, 20_000);
+
+  test.each([false, true])(
+    'minimal setup with image relay %s keeps only consumed request hooks',
+    async (auto) => {
+      await writeProjectConfig({
+        backgroundJobs: { mode: 'off' },
+        tui: false,
+        marketplace: { enabled: false },
+        interview: { enabled: false },
+        disabled_agents: [
+          'orchestrator',
+          'explorer',
+          'oracle',
+          'designer',
+          'fixer',
+        ],
+        disabled_hooks: DISABLED_HOOKS_VALUES,
+        disabled_commands: ['deepwork', 'reflect'],
+        disabled_skills: CUSTOM_SKILLS.map(({ name }) => name),
+        image_routing: auto ? 'auto' : 'direct',
+      });
+      const { ctx, hooks, skillCallbacks } = makeCtx(projectDir);
+      const cleanup = await createV2Setup()(ctx);
+      try {
+        expect(hooks.filter((hook) => hook.startsWith('session:'))).toEqual(
+          auto ? ['session:prompt', 'session:context'] : ['session:prompt'],
+        );
+        expect(hooks).not.toContain('tool:execute.before');
+        expect(hooks).not.toContain('tool:execute.after');
+        expect(skillCallbacks.size).toBe(0);
+      } finally {
+        await cleanup();
+      }
+    },
+    20_000,
+  );
+
+  test('Council recovers from a catalog failure without sending an unshaped request', async () => {
+    await writeProjectConfig({
+      backgroundJobs: { mode: 'off' },
+      tui: false,
+      marketplace: { enabled: false },
+      interview: { enabled: false },
+      disabled_agents: ['orchestrator', 'observer'],
+      disabled_hooks: DISABLED_HOOKS_VALUES.filter(
+        (name) => name !== 'council-inject',
+      ),
+      disabled_commands: ['deepwork', 'reflect'],
+      council: { presets: { default: { alpha: { model: 'test/seat' } } } },
+    });
+    const { ctx, contextHooks } = makeCtx(projectDir);
+    const list = spyOn(ctx.agent, 'list')
+      .mockRejectedValueOnce(new Error('temporary host catalog failure'))
+      .mockResolvedValue({ data: [{ id: 'build', mode: 'primary' }] });
+    ctx.session.update = async () => ({});
+    const inputs: string[] = [];
+    const messageID = (index: number) => `msg_catalog_${index}`;
+    ctx.session.context = async () =>
+      inputs.map((text, index) => ({
+        id: messageID(index),
+        type: 'user',
+        text,
+      }));
+
+    const request = () => ({
+      sessionID: 'ses_catalog_recovery',
+      agent: 'build',
+      model: {},
+      system: [],
+      tools: {},
+      messages: inputs.map((text, index) => ({
+        id: messageID(index),
+        role: 'user',
+        content: [{ type: 'text', text }],
+      })),
+    });
+
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const context = contextHooks[0];
+      if (!context) throw new Error('session:context hook not captured');
+      inputs.push('Review the design.');
+      await context(request() as never);
+      expect(list).not.toHaveBeenCalled();
+
+      inputs.push('Get a second opinion.', 'Ask the council.');
+      const failed = request();
+      await expect(context(failed as never)).rejects.toThrow(
+        'Council agent catalog unavailable',
+      );
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(failed.messages.every(({ content }) => content.length === 1)).toBe(
+        true,
+      );
+
+      const recovered = request();
+      await context(recovered as never);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(recovered.messages[1].content[1]?.text).toContain(
+        '## Council Mode',
+      );
+      expect(recovered.messages[0].content).toEqual(failed.messages[0].content);
+      expect(recovered.messages[2].content).toHaveLength(1);
+
+      const replay = request();
+      await context(replay as never);
+      expect(replay).toEqual(recovered);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await cleanup();
+      list.mockRestore();
     }
   }, 20_000);
 

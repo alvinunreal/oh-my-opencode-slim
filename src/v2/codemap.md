@@ -1,10 +1,10 @@
 # OpenCode 2 adapter
 
-Slim requires **OpenCode 2.3.0+**. `src/plugin.ts` exports `{ id, setup }`
+Slim requires **OpenCode 2.4.3+**. `src/plugin.ts` exports `{ id, setup }`
 and loads `setup.ts`, which adapts the shared factory's V1-shaped hooks into
 OpenCode 2 registrations. This is an internal calling convention, not a V1
 runtime entry point. `types.ts` mirrors the consumed Promise hook surface;
-`mirror-conformance.ts` checks it against `@opencode/plugin` 2.3.2 at typecheck.
+`mirror-conformance.ts` checks it against `@opencode/plugin` 2.4.3 at typecheck.
 That pin is not integration coverage for every provider or unreleased host.
 
 [Installation](../../docs/installation.md) covers package loading and upgrades;
@@ -45,9 +45,10 @@ shared factory's session operations without inventing successful results:
 
 | Shared factory call | Native contract |
 |---|---|
-| `session.get` | Native identity/state lookup |
+| `session.get` | Native identity/state lookup; forwards the read abort signal |
+| `experimental_v2.wait` | Native `session.wait` idle barrier with the caller's signal |
 | `session.abort` | `session.interrupt({sessionID, resume: false})`; acceptance does not prove cleanup |
-| `session.messages` | `session.context`, retaining relevant finish/error data and lifecycle markers |
+| `session.messages` | `session.context`, retaining finish/error data and lifecycle markers; full-context reads forward the abort signal |
 | `session.prompt` | Steer by default; `noReply` means queue with `resume: false` |
 | `session.update` | Update title |
 | `session.list` | Consume cursor pages through the terminal page within 1,000 sessions / four seconds; never return an incomplete inventory |
@@ -66,17 +67,15 @@ shares native command-marker submission between command and Interview paths.
   inference policy, and tracks internal admissions separately. Native
   `session.model.request` can stamp the Copilot internal-initiator header only
   for supported request kinds when `chat-headers` is enabled.
-- `context` replays command markers, applies the active message transforms and
-  shapes system and request options. User attribution uses native identity or
-  stored `agent-switched` markers when absent; already-attributed completion
-  notices no longer trigger a history read for retired observer timestamps.
-  Interview has one V2 owner in `interview-bridge.ts`.
-- `generate` reuses idempotent system/profile shaping for a matching warm-up
-  prefix; it does not replay turn-dependent message transforms. Title requests
-  do not get Orchestrator instructions. The adapter collapses system text parts
-  for provider compatibility; native segmentation/instruction metadata does not
-  survive that text seam for later custom hooks.
-- `compaction` strips Slim-tagged reminders without discarding native replay
+- `context` replays command markers, applies active message transforms and sets
+  inference options. Native identity or stored `agent-switched` markers provide
+  user attribution. Council checks historical caller IDs against the native
+  primary catalog on demand. Agent aliases do not rewrite user text.
+- `generate` is only registered for inference options and does not replay
+  message transforms.
+  The host owns system construction and serialization in both hooks. Slim does
+  not append another Orchestrator prompt or flatten native system parts.
+- With tagged injectors enabled, `compaction` strips their reminders without discarding native replay
   metadata or results. Council follows the host checkpoint template instead of
   its normal report format. When tagged content is present, the context bridge
   copies the last eligible part for one ephemeral cache hint, skipping volatile
@@ -90,8 +89,13 @@ shares native command-marker submission between command and Interview paths.
 `delegation.ts` normalizes native `subagent` parameters for shared before/after
 hooks, translating edits back. Before-hook rejection reaches the host. After
 hooks preserve error versus completion and are omitted when no consumer or
-preset admission capture needs them. Council's `Seats:` rewrite reads verified
-host results on demand, independently of Slim task controls.
+preset admission capture needs them. Council's executor wrapper joins the
+listed seats through native `session.wait` with the tool call's abort signal,
+then re-reads owned terminal evidence before dispatch. Preset admission is
+consumed before the join; the finalized Council predicate also guards calls
+until registry replay installs the wrapper. Missing waits, unknown evidence,
+and an empty successful set reject synthesis. This works independently of
+Slim task controls and adds no child-job ledger.
 
 `event-subscription.ts` freezes the needed event types. `event-adapter.ts`
 passes raw events first and maps their `data` to the shared consumers' shapes:
@@ -112,9 +116,11 @@ passes raw events first and maps their `data` to the shared consumers' shapes:
 
 `session-presets.ts` persists resolved inference bundles, not permissions.
 `backgroundJobs.mode: "off"` defaults `sessionPresetRouting` off: no store,
-profile bridge, session RPC or executor wrapper. A sidebar/retry consumer can
-still need profiles; with none, even the startup seed is skipped. Foreign
-native targets do not receive Slim bindings or chains.
+profile bridge, session RPC or preset executor wrapper. Council's join remains
+active when Council is configured. Only routing, the sidebar, or
+fallback with live config refresh or selected Marketplace agents need a profile
+seed. Otherwise fallback uses the finalized registry's chains. Foreign native
+targets do not receive Slim bindings or chains.
 
 `admission-view.ts` shares validated identity and binding facts with profile
 capture. Direct children inherit the parent's bundle before their first

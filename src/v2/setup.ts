@@ -4,13 +4,12 @@
  * Returns the `setup(ctx)` function v2 calls via `default.setup`. The setup
  * wraps the existing v1 factory (reusing ALL build logic) and translates the
  * returned v1 `Hooks` into v2 registrations: agent/tool/command transforms,
- * a single session context hook (system/messages transforms, chat.message
- * tracking, and interview + generic command marker dispatch), the native
+ * a single session context hook (messages transform, chat.message tracking,
+ * and interview + generic command marker dispatch), the native
  * `session.prompt` hook (once-per-admission chat.message fidelity), the
  * native `session.model.request` hook (v1 chat.headers — Copilot
- * initiator header), tool execute hooks, and the event stream. Session
- * hooks register unconditionally on full contexts: a
- * registration failure fails setup loudly. Domain transforms
+ * initiator header), tool execute hooks, and the event stream. Required
+ * hook registration failures fail setup loudly. Domain transforms
  * (agent/tool/mcp/command) stay independently try/catch-guarded.
  */
 
@@ -18,6 +17,7 @@ import path from 'node:path';
 import type { RegistryFactoryBridge } from '../agents/registry-bridge';
 import {
   buildBundledSkillInfos,
+  hasLegacySkillSyncState,
   removeLegacySkillSyncState,
 } from '../cli/custom-skills';
 import { BUILTIN_OPENCODE_SUBAGENTS_TO_DISABLE } from '../config/constants';
@@ -43,10 +43,13 @@ import {
   isCopilotProvider,
 } from '../hooks/chat-headers';
 import { isCommandEnabled } from '../hooks/command-hook-utils';
-import { COUNCIL_INJECT_METADATA_KEY } from '../hooks/council-inject';
-import { GOAL_POINTER_METADATA_KEY } from '../hooks/deepwork-goal';
+import type { createCouncilSeatHook } from '../hooks/council-seats';
 import type { ForegroundFallbackManager } from '../hooks/foreground-fallback';
-import { PHASE_REMINDER_METADATA_KEY } from '../hooks/phase-reminder';
+import {
+  COUNCIL_INJECT_METADATA_KEY,
+  GOAL_POINTER_METADATA_KEY,
+  PHASE_REMINDER_METADATA_KEY,
+} from '../hooks/prompt-tags';
 import { appendRefusalCorrections } from '../hooks/refusal-corrections';
 import { BACKGROUND_JOB_BOARD_METADATA_KEY } from '../hooks/volatile-message';
 import { OhMyOpenCodeLite } from '../index';
@@ -71,10 +74,7 @@ import {
   SLIM_INTERNAL_INITIATOR_MARKER,
 } from '../utils/internal-initiator';
 import { initLogger, log } from '../utils/logger';
-import {
-  type ModelImageCapabilityCache,
-  modelExistsInCatalog,
-} from '../utils/model-image-capability';
+import type { ModelImageCapabilityCache } from '../utils/model-image-capability';
 import { OperationTimeoutError, withTimeout } from '../utils/session';
 import {
   adaptTool,
@@ -97,9 +97,11 @@ import {
   subagentArgsToV1,
   toolNameToV1,
   v1ArgsToSubagent,
+  wrapCouncilSubagent,
 } from './delegation';
 import { mapV2EventToV1 } from './event-adapter';
 import { buildV2EventSubscriptionTypes } from './event-subscription';
+import { appendFreshDelegationPolicy } from './fresh-delegation';
 import {
   INTERNAL_SYNTHETIC_MESSAGE_PREFIX,
   isInternalAdmission,
@@ -123,6 +125,8 @@ import type {
 } from './session-presets';
 import {
   createSessionSubmit,
+  MARKER_PREFIX,
+  type MarkerMatch,
   replayMarkerExpansions,
   type V1CommandBeforeHook,
   type V2CommandSubmit,
@@ -136,7 +140,6 @@ import type {
   V2PermissionRule,
   V2SessionCompactionEvent,
   V2SessionContextEvent,
-  V2SessionGenerateEvent,
   V2SessionModelRequestEvent,
   V2SessionPromptEvent,
   V2ToolAfterEvent,
@@ -150,24 +153,20 @@ export function wrapCommandMarker(name: string, args: string): string {
   return `<omos-cmd-command data-name="${name}">${args}</omos-cmd-command>`;
 }
 
-// Whole-text anchored: v2 writes the marker as the entire submitted prompt,
-// so whole-text anchoring is the contract. A user-typed embedded marker must
-// not hijack dispatch in the merged session context hook.
-const COMMAND_MARKER_PATTERN =
-  /^\s*<omos-cmd-command\s+data-name="([\w.-]+)">([\s\S]*?)<\/omos-cmd-command>\s*$/;
-
-export interface ParsedCommandMarker {
-  name: string;
-  args: string;
-}
+// v2 writes the marker as the entire submitted prompt, so it must end the
+// text and only MARKER_PREFIX annotations may precede it. A user-typed
+// embedded marker must not hijack dispatch in the merged context hook.
+const COMMAND_MARKER_PATTERN = new RegExp(
+  String.raw`${MARKER_PREFIX}<omos-cmd-command\s+data-name="([\w.-]+)">([\s\S]*?)<\/omos-cmd-command>\s*$`,
+  'u',
+);
 
 /** Parse the generic command marker from a message text, if present. */
-export function parseCommandMarker(
-  text: string,
-): ParsedCommandMarker | undefined {
+export function parseCommandMarker(text: string): MarkerMatch | undefined {
   const match = text.match(COMMAND_MARKER_PATTERN);
   if (!match) return undefined;
-  return { name: match[1], args: match[2] };
+  const [, prefix, name, args] = match;
+  return { name, args, ...(prefix.trim() ? { prefix } : {}) };
 }
 
 /** Register one v1 synth command on a v2 command draft. Uses `add` when
@@ -246,7 +245,7 @@ export type V1ChatMessageInput = {
 export interface V2SessionContextHandlerDeps {
   /** Interview bridge handleContext (transcript projection + /interview
    * marker dispatch). */
-  interviewHandleContext: (event: V2SessionContextEvent) => Promise<void>;
+  interviewHandleContext?: (event: V2SessionContextEvent) => Promise<void>;
   /** v1 `command.execute.before` hook (generic command marker dispatch). */
   commandBefore?: V1CommandBeforeHook;
   /** v1 `chat.message` hook (per-request context emulation). Omitted when
@@ -269,11 +268,6 @@ export interface V2SessionContextHandlerDeps {
   sessionContext?: (
     sessionID: string,
   ) => Promise<Array<Record<string, unknown>> | undefined>;
-  /** v1 `experimental.chat.system.transform` hook. */
-  systemTransform?: (
-    input: unknown,
-    output: { system: string[] },
-  ) => Promise<void>;
   /** v1 `experimental.chat.messages.transform` hook. The second `hints`
    * argument carries request-scoped facts the v1 signature has no slot for
    * (currently the model this exact request will run on, so image routing
@@ -283,14 +277,23 @@ export interface V2SessionContextHandlerDeps {
     output: {
       messages: Array<{ info: { role: string }; parts: unknown[] }>;
     },
-    hints?: { model?: { providerID: string; id: string } },
+    hints?: {
+      model?: { providerID: string; id: string };
+      isCouncilCaller?: (
+        agent: string,
+        messageID?: string,
+      ) => boolean | Promise<boolean>;
+    },
   ) => Promise<void>;
+  isCouncilCaller?: (sessionID: string, agent: string) => Promise<boolean>;
   refusalRecovery?: ForegroundFallbackManager['refusalRecovery'];
   /** Session-frozen runtime profile application: mutates ONLY the request
    * `options` record (temperature/provider options) for a captured child
    * session. Never touches system/messages/tools. */
   applyRuntimeProfile?: (event: V2SessionContextEvent) => void | Promise<void>;
 }
+
+class CouncilCatalogUnavailableError extends Error {}
 
 /** Keep primary options not superseded by the host's variant defaults. */
 function withoutVariantSettings(
@@ -317,20 +320,23 @@ function withoutVariantSettings(
 
 /**
  * Map each stored user-message id to the agent that owned it at send time,
- * walking the compaction-bounded history stream: durable `agent-switched`
- * markers are the only source — a preceding marker is authoritative,
- * `previous` seeds a window-start pre-segment, and a marker without one
- * (pre-2026-08-10 rows) leaves its pre-segment unmapped. Callers apply
- * `map.get(id) ?? event.agent`: misses degrade, never fabricate. Pure and
- * stateless — rebuilt per request, restart-safe by construction.
+ * walking the compaction-bounded history. A switch marker closes the prior
+ * segment; the first assistant step records the actual agent for a batch
+ * without an explicit selection. For the open batch (including multiple
+ * promoted steers), the request provides the same agent the step will record.
  */
 export function attributeAgentsByHistory(
   history: ReadonlyArray<Record<string, unknown>> | undefined,
-): Map<string, string> {
-  const attribution = new Map<string, string>();
+  requestAgent?: string,
+): Map<string, string | undefined> {
+  const attribution = new Map<string, string | undefined>();
   if (!Array.isArray(history)) return attribution;
   let current: string | undefined;
   let segment: string[] = [];
+  const attribute = (agent: string | undefined) => {
+    for (const id of segment) attribution.set(id, agent);
+    segment = [];
+  };
   for (const entry of history) {
     if (!isRecord(entry)) continue;
     if (entry.type === 'agent-switched') {
@@ -339,10 +345,7 @@ export function attributeAgentsByHistory(
         (typeof entry.previous === 'string' && entry.previous
           ? entry.previous
           : undefined);
-      if (seed !== undefined) {
-        for (const id of segment) attribution.set(id, seed);
-      }
-      segment = [];
+      attribute(seed);
       if (typeof entry.agent === 'string' && entry.agent) {
         current = entry.agent;
       }
@@ -350,76 +353,42 @@ export function attributeAgentsByHistory(
     }
     if (entry.type === 'user' && typeof entry.id === 'string') {
       segment.push(entry.id);
+    } else if (entry.type === 'assistant' && typeof entry.agent === 'string') {
+      attribute(current ?? entry.agent);
     }
   }
-  if (current !== undefined) {
-    for (const id of segment) attribution.set(id, current);
-  }
+  attribute(current ?? requestAgent);
   return attribution;
-}
-
-/** The request-shaping steps shared by the `context` and `generate` session
- * hooks: the v1 system transform and the session-frozen runtime profile. */
-type ShapingStepDeps = Pick<
-  V2SessionContextHandlerDeps,
-  'systemTransform' | 'applyRuntimeProfile'
->;
-
-/** System transform step: v2 SystemPart[] -> v1 string[] -> mutate -> back.
- * Shared verbatim by both hooks so the shaped system bytes are identical;
- * the per-step guard and log line match the original context handler. */
-async function applySystemTransform(
-  event: V2SessionContextEvent,
-  deps: Pick<ShapingStepDeps, 'systemTransform'>,
-): Promise<void> {
-  if (deps.systemTransform && Array.isArray(event.system)) {
-    try {
-      const sysStrings = event.system.map((s) => s.text ?? '');
-      await deps.systemTransform(
-        // Forward the request-scoped agent so the transform can tell a
-        // real orchestrator request from an auxiliary (title/compaction)
-        // request running in the same session. When absent, the transform
-        // falls back to a structural heuristic.
-        { sessionID: event.sessionID, agent: event.agent },
-        { system: sysStrings },
-      );
-      event.system = sysStrings.map((text) => ({
-        type: 'text' as const,
-        text,
-      }));
-    } catch (err) {
-      log('[v2] system transform bridge failed', String(err));
-    }
-  }
 }
 
 /** Session-frozen runtime-profile step: a captured child session gets its
  * profile's temperature/provider options on the request `options` record.
  * Model/variant travel through session.switchModel at capture time;
- * system/messages/tools stay byte-stable. */
+ * system/messages/tools stay byte-stable. Shared by the `context` and
+ * `generate` hooks so both request kinds see identical options. */
 async function applyRuntimeProfileStep(
   event: V2SessionContextEvent,
-  deps: Pick<ShapingStepDeps, 'applyRuntimeProfile'>,
+  applyRuntimeProfile: V2SessionContextHandlerDeps['applyRuntimeProfile'],
 ): Promise<void> {
-  if (deps.applyRuntimeProfile) {
-    try {
-      await deps.applyRuntimeProfile(event);
-    } catch (err) {
-      log('[v2] runtime profile apply failed', String(err));
-    }
+  if (!applyRuntimeProfile) return;
+  try {
+    await applyRuntimeProfile(event);
+  } catch (err) {
+    log('[v2] runtime profile apply failed', String(err));
   }
 }
 
 /** Build the single `ctx.session.hook("context")` handler: interview marker
  * bridge, generic command marker dispatch, chat.message agent tracking, and
- * the v1 system/messages transforms — each independently try/catch-guarded. */
+ * the v1 messages transform — each independently try/catch-guarded. The
+ * native system parts are host-owned and never rewritten. */
 export function createSessionContextHandler(
   deps: V2SessionContextHandlerDeps,
 ): (event: V2SessionContextEvent) => Promise<void> {
   return async (event) => {
     // Interview marker bridge (transcript projection + /interview).
     try {
-      await deps.interviewHandleContext(event);
+      await deps.interviewHandleContext?.(event);
     } catch (err) {
       log('[v2] interview context bridge failed', String(err));
     }
@@ -468,15 +437,16 @@ export function createSessionContextHandler(
         log('[v2] chat.message bridge failed', String(err));
       }
     }
-    // System transform: v2 SystemPart[] -> v1 string[] -> mutate -> back.
-    await applySystemTransform(event, deps);
     // Messages transform: v2 Message.content -> v1 {info, parts} -> back.
     // Pass the full v2 message as `info` (preserves id/metadata identity;
     // isMessageWithParts only needs info.role + parts) with content as
     // `parts` (shared ref so in-place part edits propagate). The transform
     // can splice/reorder/replace the array, so rebuild event.messages from
     // the transformed v1messages rather than index-based content copy-back.
-    if (deps.messagesTransform && Array.isArray(event.messages)) {
+    if (
+      (deps.messagesTransform || deps.refusalRecovery) &&
+      Array.isArray(event.messages)
+    ) {
       // Transcript identity enrichment (v2-only): stamp missing session IDs
       // on every role; reconstruct each user message's agent per request
       // from durable `agent-switched` markers in stored history (same
@@ -488,8 +458,11 @@ export function createSessionContextHandler(
       // part metadata). Idempotent across context events.
       let storedHistory: Array<Record<string, unknown>> | undefined;
       if (
+        deps.messagesTransform &&
         event.messages.some(
-          (message) => message.role === 'user' && message.agent === undefined,
+          (message) =>
+            message.role === 'user' &&
+            (deps.isCouncilCaller || message.agent === undefined),
         )
       ) {
         try {
@@ -498,7 +471,7 @@ export function createSessionContextHandler(
           log('[v2] session.context attribution read failed', String(err));
         }
       }
-      const attribution = attributeAgentsByHistory(storedHistory);
+      const attribution = attributeAgentsByHistory(storedHistory, event.agent);
       for (const message of event.messages) {
         if (message.sessionID === undefined) {
           message.sessionID = event.sessionID;
@@ -558,15 +531,26 @@ export function createSessionContextHandler(
           ),
         }));
         const requestModel = v1ModelFromContext(event.model);
-        await deps.messagesTransform(
+        const isCouncilCaller = deps.isCouncilCaller;
+        await deps.messagesTransform?.(
           {},
           { messages: v1messages },
-          requestModel
+          requestModel || isCouncilCaller
             ? {
-                model: {
-                  providerID: requestModel.providerID,
-                  id: requestModel.modelID,
-                },
+                ...(requestModel && {
+                  model: {
+                    providerID: requestModel.providerID,
+                    id: requestModel.modelID,
+                  },
+                }),
+                ...(isCouncilCaller && {
+                  isCouncilCaller: (_agent, id) => {
+                    const caller = id ? attribution.get(id) : undefined;
+                    return caller
+                      ? isCouncilCaller(event.sessionID, caller)
+                      : false;
+                  },
+                }),
               }
             : undefined,
         );
@@ -648,36 +632,13 @@ export function createSessionContextHandler(
           }
         }
       } catch (err) {
+        // Sending the trigger without its block would make recovery rewrite history.
+        if (err instanceof CouncilCatalogUnavailableError) throw err;
         log('[v2] messages transform bridge failed', String(err));
       }
     }
     // Session-frozen runtime profile (options record only).
-    await applyRuntimeProfileStep(event, deps);
-  };
-}
-
-/** Build the `ctx.session.hook("generate")` handler (issue #1934).
- *
- * Upstream fires `session.generate` requests through the `generate` session
- * hook instead of `context`, with the identical mutable
- * `system`/`messages`/`options`/`tools` payload built from the same
- * `SessionModelRequest.baseTranscript` as the primary loop. Without a
- * bridge, a warm-up generate request never received the orchestrator system
- * prompt, `collapseSystemInPlace`, or the session-frozen runtime-profile
- * options, and its prompt prefix could not match the primary request (a
- * provider cache miss on every such request). Only the two idempotent
- * shaping steps replay here: messages shaping is turn-state dependent
- * (injection gates, volatile tails, per-turn breakpoints) and is NOT
- * replayed, and `title`/`compaction` stay unshaped on purpose so
- * orchestrator instructions never enter title/summarization requests. The
- * shaped system bytes are intentionally identical to the primary path —
- * that byte parity is the point of the bridge. */
-export function createSessionGenerateHandler(
-  deps: ShapingStepDeps,
-): (event: V2SessionGenerateEvent) => Promise<void> {
-  return async (event) => {
-    await applySystemTransform(event, deps);
-    await applyRuntimeProfileStep(event, deps);
+    await applyRuntimeProfileStep(event, deps.applyRuntimeProfile);
   };
 }
 
@@ -1141,7 +1102,7 @@ export interface V2PermissionRulesOptions {
   /** Effective default agent for agentless root sessions (`opencode run`
    * without `--agent`). Resolved only after a host session lookup confirms
    * the stored session record exists and has no `parentID`. */
-  defaultAgent?: () => string | undefined;
+  defaultAgent?: () => string | undefined | Promise<string | undefined>;
   /** Injectable degradation sink (tests observe the one-time warning
    * without mocking the logger). */
   onUnavailable?: () => void;
@@ -1201,12 +1162,105 @@ async function readFinalizedAgentPermissions(
   });
 }
 
-/** Host-registered agent ids, unwrapping the `{ location, data }` envelope.
- * Missing or malformed responses yield no ids; read failures propagate. */
-async function listHostAgentIds(
+function isPermissionEffect(
+  value: unknown,
+): value is V2PermissionRule['effect'] {
+  return value === 'allow' || value === 'ask' || value === 'deny';
+}
+
+function parseOpenCodePermissionRules(raw: unknown): V2PermissionRule[] {
+  if (isPermissionEffect(raw)) {
+    return [{ action: '*', resource: '*', effect: raw }];
+  }
+  if (Array.isArray(raw)) {
+    return raw.flatMap((entry) =>
+      isRecord(entry) &&
+      typeof entry.action === 'string' &&
+      typeof entry.resource === 'string' &&
+      isPermissionEffect(entry.effect)
+        ? [
+            {
+              action: entry.action,
+              resource: entry.resource,
+              effect: entry.effect,
+            },
+          ]
+        : [],
+    );
+  }
+  if (!isRecord(raw)) return [];
+  const rules: V2PermissionRule[] = [];
+  for (const [tool, value] of Object.entries(raw)) {
+    if (isPermissionEffect(value)) {
+      for (const target of v1PermKeyToV2(tool)) {
+        rules.push({ ...target, effect: value });
+      }
+    } else if (isRecord(value)) {
+      for (const [resource, effect] of Object.entries(value)) {
+        if (!isPermissionEffect(effect)) continue;
+        for (const target of v1PermKeyToV2(tool)) {
+          rules.push({ action: target.action, resource, effect });
+        }
+      }
+    }
+  }
+  return rules;
+}
+
+function readHostConfigPermissionContext(
+  directory: string,
+  agent: string,
+  identities: Readonly<Record<string, string>>,
+): {
+  globalRules: V2PermissionRule[];
+  perAgentRules: V2PermissionRule[];
+} {
+  try {
+    const merged = loadMergedOpenCodeConfig(directory);
+    const globalRules = [
+      ...parseOpenCodePermissionRules(merged.permission),
+      ...parseOpenCodePermissionRules(merged.permissions),
+    ];
+    if (globalRules.length === 0) {
+      return { globalRules: [], perAgentRules: [] };
+    }
+    // Canonical agent rules come before display-alias rules so the visible
+    // agent's own override wins under last-match-wins without leaking back
+    // onto the canonical identity.
+    const candidateNames: string[] = [];
+    for (const [canonical, display] of Object.entries(identities)) {
+      if (
+        display === agent &&
+        canonical !== agent &&
+        !candidateNames.includes(canonical)
+      ) {
+        candidateNames.push(canonical);
+      }
+    }
+    if (!candidateNames.includes(agent)) candidateNames.push(agent);
+    const perAgentRules: V2PermissionRule[] = [];
+    for (const section of [merged.agent, merged.agents]) {
+      if (!isRecord(section)) continue;
+      for (const name of candidateNames) {
+        const entry = section[name];
+        if (!isRecord(entry)) continue;
+        perAgentRules.push(
+          ...parseOpenCodePermissionRules(entry.permission),
+          ...parseOpenCodePermissionRules(entry.permissions),
+        );
+      }
+    }
+    return { globalRules, perAgentRules };
+  } catch {
+    return { globalRules: [], perAgentRules: [] };
+  }
+}
+
+/** Finalized host agent inventory, in native default-first order. */
+async function listHostAgents(
   agentApi: Partial<Pick<V2Context['agent'], 'list'>> | undefined,
-): Promise<ReadonlySet<string>> {
-  if (typeof agentApi?.list !== 'function') return new Set();
+): Promise<Array<Record<string, unknown> & { id: string }>> {
+  if (typeof agentApi?.list !== 'function') return [];
   const response = await withTimeout(
     agentApi.list(),
     PERMISSION_RULES_OPERATION_TIMEOUT_MS,
@@ -1216,11 +1270,16 @@ async function listHostAgentIds(
     isRecord(response) && Array.isArray(response.data)
       ? response.data
       : response;
-  if (!Array.isArray(listed)) return new Set();
-  return new Set(
-    listed.flatMap((entry) =>
-      isRecord(entry) && typeof entry.id === 'string' ? [entry.id] : [],
-    ),
+  if (!Array.isArray(listed)) return [];
+  return listed.filter(
+    (entry): entry is Record<string, unknown> & { id: string } =>
+      isRecord(entry) && typeof entry.id === 'string',
+  );
+}
+
+function isVisiblePrimary(agent: Record<string, unknown>): boolean {
+  return (
+    agent.hidden !== true && (agent.mode === 'primary' || agent.mode === 'all')
   );
 }
 
@@ -1277,6 +1336,9 @@ export function createPermissionRulesBridge(
    * unavailable; known managed identities fail closed on update failures.
    * Marketplace setups also require identity and policy resolution. */
   ensurePromptPermission(sessionID: string): Promise<void>;
+  /** null means a verified root; undefined means ancestry is unknown. */
+  parentOf(sessionID: string): Promise<string | null | undefined>;
+  verifyRequestAgent(sessionID: string, agent: string): Promise<void>;
   dispose(): Promise<void>;
 } {
   /** sessionIDs whose rules application was handled (strictly once per
@@ -1387,11 +1449,9 @@ export function createPermissionRulesBridge(
     }
   }
 
-  function rejectDirectRootMarketplaceAgent(
-    identity: PermissionSessionIdentity,
-  ): never {
+  function rejectDirectRootMarketplaceAgent(agent: string): never {
     throw new Error(
-      `direct root marketplace agent '${identity.agent}' cannot be admitted because its permission ceiling cannot be enforced without replacing root session permissions`,
+      `direct root marketplace agent '${agent}' cannot be admitted because its permission ceiling cannot be enforced without replacing root session permissions`,
     );
   }
 
@@ -1404,7 +1464,7 @@ export function createPermissionRulesBridge(
       identity.agent &&
       options.marketplaceAgentNames?.().has(identity.agent)
     ) {
-      rejectDirectRootMarketplaceAgent(identity);
+      rejectDirectRootMarketplaceAgent(identity.agent);
     }
   }
 
@@ -1594,52 +1654,12 @@ export function createPermissionRulesBridge(
     }
   }
 
-  async function ensurePromptPermission(sessionID: string): Promise<void> {
-    if (disposed) throw new Error('permission rules bridge is disposed');
-    const initialIdentity = identities.get(sessionID);
-    if (initialIdentity)
-      rejectDirectRootMarketplaceAgentIfNeeded(initialIdentity);
-    if (initialIdentity?.state === 'managed') {
-      await enforceKnownIdentity(sessionID, initialIdentity);
-      return;
-    }
-    if (initialIdentity?.state === 'unmanaged') {
-      if (marketplacePolicyRequired() && initialIdentity.parentID) {
-        const admitted = await isAdmittedChildAgent(initialIdentity.agent);
-        if (disposed) throw new Error('permission rules bridge is disposed');
-        const current = identities.get(sessionID);
-        if (current !== initialIdentity) {
-          if (!current && marketplacePolicyRequired()) rejectUnknownIdentity();
-          return ensurePromptPermission(sessionID);
-        }
-        if (!admitted) rejectUnknownIdentity();
-      }
-      return;
-    }
-
+  async function loadSessionIdentity(sessionID: string) {
     const getSession = session?.get;
-    if (typeof getSession !== 'function') {
-      // Marketplace roots cannot be distinguished from ordinary roots
-      // without an observed identity or a host lookup, so unknown prompts
-      // fail closed once marketplace policy is active.
-      if (
-        marketplacePolicyRequired() &&
-        (!initialIdentity ||
-          initialIdentity.state === 'unknown' ||
-          Boolean(initialIdentity.parentID))
-      ) {
-        rejectUnknownIdentity();
-      }
-      warnUnknownIdentity();
-      return;
-    }
+    if (disposed || typeof getSession !== 'function') return;
     let pendingLookup = pendingIdentityLookups.get(sessionID);
     if (!pendingLookup) {
-      if (pendingIdentityLookups.size >= MAX_PENDING_PERMISSION_UPDATES) {
-        if (marketplacePolicyRequired()) rejectUnknownIdentity();
-        warnUnknownIdentity();
-        return;
-      }
+      if (pendingIdentityLookups.size >= MAX_PENDING_PERMISSION_UPDATES) return;
       pendingLookup = { invalidated: false };
       pendingIdentityLookups.set(sessionID, pendingLookup);
       const lookup = pendingLookup;
@@ -1660,40 +1680,15 @@ export function createPermissionRulesBridge(
             ((typeof record.id === 'string' && record.id.length > 0) ||
               (typeof record.sessionID === 'string' &&
                 record.sessionID.length > 0));
-          const fallbackRootAgent =
-            hasStoredSessionId &&
-            !Object.hasOwn(record, 'parentID') &&
-            typeof record.agent !== 'string'
-              ? options.defaultAgent
-                ? options.defaultAgent()
-                : 'orchestrator'
-              : undefined;
-          const resolvedRootDefaultAgent =
-            typeof fallbackRootAgent === 'string' &&
-            fallbackRootAgent.length > 0
-              ? fallbackRootAgent
-              : undefined;
-          if (
-            !isRecord(record) ||
-            (!Object.hasOwn(record, 'parentID') &&
-              typeof record.agent !== 'string' &&
-              !resolvedRootDefaultAgent)
-          ) {
-            if (marketplacePolicyRequired()) rejectUnknownIdentity();
-            warnUnknownIdentity();
-            return;
+          if (!isRecord(record)) return;
+          const identity = identityFromPayload(record, 'lookup');
+          if (!identity.parentID && !identity.agent) {
+            if (!hasStoredSessionId) return;
+            identity.state = 'unmanaged';
           }
-          const identity = identityFromPayload(
-            resolvedRootDefaultAgent
-              ? { ...record, agent: resolvedRootDefaultAgent }
-              : record,
-            'lookup',
-          );
           cacheIdentity(sessionID, identity, lookup);
         } catch (err) {
-          if (!lookup.invalidated) {
-            if (marketplacePolicyRequired()) rejectUnknownIdentity();
-            warnUnknownIdentity();
+          if (!lookup.invalidated && !disposed) {
             log(
               '[v2][permission-rules] session identity lookup failed',
               String(err),
@@ -1707,16 +1702,37 @@ export function createPermissionRulesBridge(
       })();
     }
     await pendingLookup.operation;
+    return identities.get(sessionID);
+  }
+
+  async function parentOf(sessionID: string) {
+    const known = identities.get(sessionID);
+    const identity =
+      known?.parentKnown || known === null
+        ? known
+        : await loadSessionIdentity(sessionID);
+    return identity?.parentKnown ? (identity.parentID ?? null) : undefined;
+  }
+
+  async function ensurePromptPermission(sessionID: string): Promise<void> {
     if (disposed) throw new Error('permission rules bridge is disposed');
-    const current = identities.get(sessionID);
+    const known = identities.get(sessionID);
+    const current =
+      known && known.state !== 'unknown'
+        ? known
+        : await loadSessionIdentity(sessionID);
+    if (disposed) throw new Error('permission rules bridge is disposed');
     if (current) rejectDirectRootMarketplaceAgentIfNeeded(current);
     if (current?.state === 'managed') {
       await enforceKnownIdentity(sessionID, current);
     } else if (current?.state === 'unknown' || current === null || !current) {
       if (marketplacePolicyRequired()) rejectUnknownIdentity();
       warnUnknownIdentity();
-    } else if (marketplacePolicyRequired() && current.parentID !== undefined) {
-      const admitted = await isAdmittedChildAgent(current.agent);
+    } else if (marketplacePolicyRequired()) {
+      if (!current.parentID && current.agent) return;
+      const admitted = current.parentID
+        ? await isAdmittedChildAgent(current.agent)
+        : await options.defaultAgent?.();
       if (disposed) throw new Error('permission rules bridge is disposed');
       const latest = identities.get(sessionID);
       if (latest !== current) {
@@ -1724,6 +1740,13 @@ export function createPermissionRulesBridge(
         return ensurePromptPermission(sessionID);
       }
       if (!admitted) rejectUnknownIdentity();
+      if (!current.parentID && typeof admitted === 'string') {
+        // The native default is a live selection, never a stored identity.
+        rejectDirectRootMarketplaceAgentIfNeeded({
+          ...current,
+          agent: admitted,
+        });
+      }
     }
   }
 
@@ -1746,6 +1769,13 @@ export function createPermissionRulesBridge(
     observeSessionCreated: observeEvent,
     ensurePromptPermission,
     refreshPluginAgents,
+    parentOf,
+    async verifyRequestAgent(sessionID, agent) {
+      if (!options.marketplaceAgentNames?.().has(agent)) return;
+      const parent = await parentOf(sessionID);
+      if (parent === undefined) rejectUnknownIdentity();
+      if (parent === null) rejectDirectRootMarketplaceAgent(agent);
+    },
     dispose() {
       if (disposal) return disposal;
       disposed = true;
@@ -2831,10 +2861,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // swapped here and projected to the sidebar through the existing
       // tui-state writer. Failure is honest: no swap, one logged cause.
       //
-      // Only consumers that read a runtime profile pay for the seed:
-      // session-preset routing, the sidebar projection, or the native retry
-      // fallback. Otherwise every agent keeps its startup-registered static
-      // settings, including request options and `inheritModelFrom`.
+      // Static fallback uses finalized chains; keep refreshing for active
+      // Marketplace candidates and live config without seeding unused views.
       let currentProfiles: V2AgentRuntimeProfiles = {};
       let registeredProfiles: V2AgentRuntimeProfiles = {};
       // Host model catalog cache for stale-pin invalidation (issue #1689).
@@ -2846,7 +2874,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const runtimeProfilesNeeded =
         presetRoutingEnabled ||
         sidebarEnabled ||
-        typeof v1Hooks['v2.session.retry'] === 'function';
+        ((liveRefreshEnabled || registryBridge.hasSelectedMarketplaceAgents) &&
+          typeof v1Hooks['v2.session.retry'] === 'function');
       const factoryRefreshProfiles = v1Hooks['v2.refreshProfiles'] as
         | ((options?: {
             allowInvalidFallback?: boolean;
@@ -2995,9 +3024,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             );
           }
         } else {
-          log(
-            '[v2] runtime profiles not seeded: no preset, sidebar or retry consumer',
-          );
+          log('[v2] runtime profiles not seeded: no active profile consumer');
         }
       } catch (err) {
         log('[v2] config watcher registration failed', String(err));
@@ -3069,6 +3096,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     directory,
                     schemaFor(def),
                     ctx.permission,
+                    name === 'ast_grep_search' || name === 'ast_grep_replace'
+                      ? ctx.session
+                      : undefined,
                   ),
                 );
               } catch (err) {
@@ -3081,6 +3111,23 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         }
       } catch (err) {
         log('[v2] tool.transform failed', String(err));
+      }
+
+      // Opt-in delegation policy lives in the native subagent tool
+      // description. It registers independently of Slim task controls and
+      // session-preset routing, which may both be off.
+      if (pluginConfig.freshForIndependentWork) {
+        try {
+          const reg = await ctx.tool.transform((draft) => {
+            draft.update(DELEGATION_TOOL_V2, (tool) => {
+              tool.description = appendFreshDelegationPolicy(tool.description);
+            });
+          });
+          disposers.push(() => reg.dispose());
+          log('[v2] fresh delegation policy applied');
+        } catch (err) {
+          log('[v2] fresh delegation policy failed', String(err));
+        }
       }
 
       log('[v2] mcp servers registered', { count: Object.keys(mcps).length });
@@ -3174,58 +3221,54 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               disabled,
               pluginConfig.autoinvoke_skills,
             );
-            if (infos.length === 0) {
-              log(
-                '[v2] bundled skill registration produced no skills (check package root)',
-                { packageRoot },
-              );
-            }
-            // A host resolves `transform` on callback *registration*; the
-            // callback body may not have run when the await returns. The
-            // handle is therefore disposed unconditionally — the one step
-            // that must not depend on the callback having run.
-            let legacyMigrated = false;
-            const reg = await ctx.skill.transform((draft) => {
-              // v1-era drafts expose {source,list}, not add — probe before use.
-              if (typeof draft.add !== 'function') {
-                log(
-                  '[v2] ctx.skill draft lacks add(); bundled skills not registered',
-                );
-                return;
-              }
-              for (const info of infos) draft.add(info);
-              log('[v2] bundled skills registered in-process', {
-                count: infos.length,
-                disabled: disabled.length,
-              });
-              if (!legacyMigrated) {
-                try {
-                  const legacy = removeLegacySkillSyncState(
-                    undefined,
-                    disabled,
+            if (infos.length > 0 || hasLegacySkillSyncState()) {
+              // A host resolves `transform` on callback *registration*; the
+              // callback body may not have run when the await returns. The
+              // handle is therefore disposed unconditionally — the one step
+              // that must not depend on the callback having run.
+              let legacyMigrated = false;
+              const reg = await ctx.skill.transform((draft) => {
+                // v1-era drafts expose {source,list}, not add — probe before use.
+                if (typeof draft.add !== 'function') {
+                  log(
+                    '[v2] ctx.skill draft lacks add(); bundled skills not registered',
                   );
-                  // Latch only on success: a throwing cleanup is transient and
-                  // must be retried by a later rebuild. An unreadable manifest
-                  // returns normally, so it still latches and is not retried.
-                  legacyMigrated = true;
-                  if (legacy.kept.length > 0 || legacy.backedUp.length > 0) {
-                    log(
-                      '[v2] legacy skill copies: kept customized (shadow the in-process registration), backed up disabled',
-                      { kept: legacy.kept, backedUp: legacy.backedUp },
-                    );
-                  }
-                  if (legacy.manifestUnreadable) {
-                    log(
-                      '[v2] legacy skills manifest unreadable — stale copies may shadow registrations; remove ~/.config/opencode/.oh-my-opencode-slim manually',
-                    );
-                  }
-                } catch (err) {
-                  log('[v2] legacy skill cleanup failed', String(err));
+                  return;
                 }
+                for (const info of infos) draft.add(info);
+                log('[v2] bundled skills registered in-process', {
+                  count: infos.length,
+                  disabled: disabled.length,
+                });
+                if (!legacyMigrated) {
+                  try {
+                    const legacy = removeLegacySkillSyncState(
+                      undefined,
+                      disabled,
+                    );
+                    // Latch only on success: a throwing cleanup is transient and
+                    // must be retried by a later rebuild. An unreadable manifest
+                    // returns normally, so it still latches and is not retried.
+                    legacyMigrated = true;
+                    if (legacy.kept.length > 0 || legacy.backedUp.length > 0) {
+                      log(
+                        '[v2] legacy skill copies: kept customized (shadow the in-process registration), backed up disabled',
+                        { kept: legacy.kept, backedUp: legacy.backedUp },
+                      );
+                    }
+                    if (legacy.manifestUnreadable) {
+                      log(
+                        '[v2] legacy skills manifest unreadable — stale copies may shadow registrations; remove ~/.config/opencode/.oh-my-opencode-slim manually',
+                      );
+                    }
+                  } catch (err) {
+                    log('[v2] legacy skill cleanup failed', String(err));
+                  }
+                }
+              });
+              if (typeof reg?.dispose === 'function') {
+                disposers.push(() => reg.dispose());
               }
-            });
-            if (typeof reg?.dispose === 'function') {
-              disposers.push(() => reg.dispose());
             }
           }
         } else {
@@ -3237,28 +3280,45 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         log('[v2] bundled skill registration failed', String(err));
       }
 
-      // ── Session context hook: command markers + system/messages transforms ──
+      // ── Session context hook: command markers + messages transform ──
       // One registration handles: the interview marker bridge, generic command
       // marker dispatch (deepwork/reflect), chat.message agent tracking
       // (or agent/model discovery when the native prompt hook is active), and
-      // the v1 system/messages transforms.
+      // the v1 messages transform. System parts stay host-owned.
       const commandBefore = v1Hooks['command.execute.before'] as
         | V1CommandBeforeHook
         | undefined;
-      const systemTransform = v1Hooks['experimental.chat.system.transform'] as
-        | ((i: unknown, o: { system: string[] }) => Promise<void>)
-        | undefined;
       const messagesTransform = v1Hooks[
         'experimental.chat.messages.transform'
-      ] as
-        | ((
-            i: unknown,
-            o: {
-              messages: Array<{ info: { role: string }; parts: unknown[] }>;
-            },
-            hints?: { model?: { providerID: string; id: string } },
-          ) => Promise<void>)
-        | undefined;
+      ] as V2SessionContextHandlerDeps['messagesTransform'];
+      const refusalRecovery = v1Hooks[
+        'v2.refusalRecovery'
+      ] as V2SessionContextHandlerDeps['refusalRecovery'];
+      let councilCallers: Promise<ReadonlySet<string>> | undefined;
+      const isCouncilCaller =
+        v1Hooks['v2.hasCouncilInject'] === true
+          ? async (sessionID: string, agent: string) => {
+              if ((await permissionRulesBridge?.parentOf(sessionID)) !== null)
+                return false;
+              // The first trigger snapshots the finalized native directory for
+              // this generation. Ordinary turns do not read the agent catalog.
+              councilCallers ??= listHostAgents(ctx.agent)
+                .then(
+                  (agents) =>
+                    new Set(
+                      agents.filter(isVisiblePrimary).map(({ id }) => id),
+                    ),
+                )
+                .catch((cause) => {
+                  councilCallers = undefined;
+                  throw new CouncilCatalogUnavailableError(
+                    'Council agent catalog unavailable. Retry the request.',
+                    { cause },
+                  );
+                });
+              return (await councilCallers).has(agent);
+            }
+          : undefined;
       const chatMessage = v1Hooks['chat.message'] as
         | ((i: V1ChatMessageInput, o: unknown) => Promise<void>)
         | undefined;
@@ -3273,7 +3333,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // fabricate a marking (a marking requires the session's CURRENT
       // trailing user message id to match). Clearing would only add a
       // churn path keyed on events this bridge does not otherwise need.
-      const chatHeaderStates = new Map<string, ChatHeaderSessionState>();
+      const chatHeaderStates = chatHeadersHook
+        ? new Map<string, ChatHeaderSessionState>()
+        : undefined;
 
       // Session-frozen runtime profiles: freeze the current profile for each
       // newly seen plugin CHILD session, switching host defaults before the
@@ -3323,6 +3385,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       if (presetRoutingEnabled) {
         const presets = sessionPresets;
         if (!presets) throw new Error('Session preset routing unavailable');
+        const { modelExistsInCatalog } = await import(
+          '../utils/model-image-capability'
+        );
         sessionProfileBridge = createSessionProfileBridge({
           profiles: () => currentProfiles,
           profilesForSession: async (sessionID) =>
@@ -3356,17 +3421,16 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         // context hook's per-request chat.message emulation narrows to
         // agent/model discovery (registration is unconditional on full
         // contexts — a registration failure fails setup).
-        if (chatMessage) {
+        {
           const noteExternalPromptIntent = v1Hooks[
             'v2.noteExternalPromptIntent'
           ] as ((sessionID: string, messageID: string) => void) | undefined;
-          const bridge = createSessionPromptBridge(
-            chatMessage,
-            noteExternalPromptIntent,
-          );
+          const bridge = chatMessage
+            ? createSessionPromptBridge(chatMessage, noteExternalPromptIntent)
+            : undefined;
           promptBridge = bridge;
           const promptReg = await ctx.session.hook('prompt', async (event) => {
-            bridge.observePromptIntent(event);
+            bridge?.observePromptIntent(event);
             if (!permissionSnapshotReady) {
               await withTimeout(
                 permissionSnapshotReadiness,
@@ -3423,7 +3487,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   : undefined,
               );
             }
-            await bridge.handlePrompt(event);
+            await bridge?.handlePrompt(event);
           });
           stopPermissionPromptAdmission = boundedPermissionStop(
             () => promptReg.dispose(),
@@ -3507,6 +3571,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         // its own startup registry settings instead.
         const applyRuntimeProfile = async (event: V2SessionContextEvent) => {
           const profiles = sessionProfileBridge;
+          if (!profiles && staticRequestOptions.size === 0) return;
           const binding =
             profiles?.effectiveBinding(event.sessionID) ??
             sessionPresets?.peek(event.sessionID);
@@ -3544,56 +3609,60 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             }
           }
         };
-        const handler = createSessionContextHandler({
-          // Interview marker bridge (transcript projection + /interview);
-          // a no-op when the interview subsystem is disabled by config.
-          interviewHandleContext: interviewBridge
-            ? (event) => interviewBridge.handleContext(event)
-            : async () => {},
-          commandBefore,
-          chatMessage: undefined,
-          observeContextAgent: promptBridge?.observeContext,
-          // chat.headers: trailing user-message marker state for the
-          // model.request bridge below.
-          ...(chatHeadersHook
-            ? {
-                observeChatHeaders: (event: V2SessionContextEvent) =>
-                  observeChatHeaderState(chatHeaderStates, event),
-              }
-            : {}),
-          // Per-message agent attribution source: durable agent-switched
-          // markers in the stored, compaction-bounded history stream.
-          sessionContext: sessionContextRead,
-          systemTransform,
-          messagesTransform,
-          refusalRecovery: v1Hooks[
-            'v2.refusalRecovery'
-          ] as ForegroundFallbackManager['refusalRecovery'],
-          applyRuntimeProfile,
-        });
-        const reg = await ctx.session.hook('context', handler);
-        disposers.push(() => reg.dispose());
-        log('[v2] session context hook registered');
+        // Native activation batches can defer the agent transform until setup
+        // returns; a not-yet-populated options map does not mean it is empty.
+        const requestOptionsNeeded =
+          presetRoutingEnabled ||
+          !permissionSnapshotReady ||
+          staticRequestOptions.size > 0;
+        if (
+          interviewBridge ||
+          commandBefore ||
+          promptBridge ||
+          chatHeaderStates ||
+          messagesTransform ||
+          refusalRecovery ||
+          requestOptionsNeeded
+        ) {
+          const handler = createSessionContextHandler({
+            interviewHandleContext: interviewBridge
+              ? (event) => interviewBridge.handleContext(event)
+              : undefined,
+            commandBefore,
+            observeContextAgent: promptBridge?.observeContext,
+            observeChatHeaders: chatHeaderStates
+              ? (event) => observeChatHeaderState(chatHeaderStates, event)
+              : undefined,
+            sessionContext: sessionContextRead,
+            messagesTransform,
+            isCouncilCaller,
+            refusalRecovery,
+            applyRuntimeProfile: requestOptionsNeeded
+              ? applyRuntimeProfile
+              : undefined,
+          });
+          const reg = await ctx.session.hook('context', handler);
+          disposers.push(() => reg.dispose());
+          log('[v2] session context hook registered');
+        }
 
         // v2 session.generate: auxiliary generate requests (e.g. warm-up)
-        // get the same system/profile shaping as the primary loop so their
-        // prompt prefix stays cacheable — see createSessionGenerateHandler.
-        const generateReg = await ctx.session.hook(
-          'generate',
-          createSessionGenerateHandler({
-            systemTransform,
-            applyRuntimeProfile,
-          }),
-        );
-        disposers.push(() => generateReg.dispose());
-        log('[v2] generate bridge registered (session.generate)');
+        // get the same session-frozen runtime-profile options as the primary
+        // loop. System parts and messages stay exactly as the host built
+        // them: the host owns prompt assembly and serialization.
+        if (requestOptionsNeeded) {
+          const reg = await ctx.session.hook('generate', (event) =>
+            applyRuntimeProfileStep(event, applyRuntimeProfile),
+          );
+          disposers.push(() => reg.dispose());
+        }
 
         // v1 chat.headers → v2 session.model.request (per-provider-request
         // HTTP headers; registered unconditionally when the v1
         // hook exists — a failure fails setup rather than silently skipping
         // the Copilot initiator header).
-        if (chatHeadersHook || registryBridge.hasSelectedMarketplaceAgents) {
-          const headers = chatHeadersHook
+        if (chatHeaderStates || registryBridge.hasSelectedMarketplaceAgents) {
+          const headers = chatHeaderStates
             ? createChatHeadersBridge(chatHeaderStates)
             : undefined;
           const headerReg = await ctx.session.hook(
@@ -3608,6 +3677,12 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   );
                 }
                 if (permissionSnapshotFailure) throw permissionSnapshotFailure;
+                if (event.kind === 'primary') {
+                  await permissionRulesBridge?.verifyRequestAgent(
+                    event.sessionID,
+                    event.agent,
+                  );
+                }
                 await registryBridge.verifyMarketplaceSkills();
               }
               await headers?.(event);
@@ -3620,15 +3695,15 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         // v2 native compaction hook: strip the plugin's tagged
         // synthetic injections from the host's summarization request so
         // the compacted transcript never bakes volatile board/status
-        // content. Registered unconditionally — a failure
-        // fails setup (tagged content baking into the compacted transcript
-        // is a correctness issue, not a summary-quality nicety).
-        const compactionReg = await ctx.session.hook(
-          'compaction',
-          createSessionCompactionBridge(),
-        );
-        disposers.push(() => compactionReg.dispose());
-        log('[v2] compaction bridge registered (session.compaction)');
+        // content. Install only alongside a tagged injector.
+        if (v1Hooks['v2.hasPromptTags'] === true) {
+          const reg = await ctx.session.hook(
+            'compaction',
+            createSessionCompactionBridge(),
+          );
+          disposers.push(() => reg.dispose());
+          log('[v2] compaction bridge registered (session.compaction)');
+        }
 
         const retryHook = v1Hooks['v2.session.retry'] as
           | ForegroundFallbackManager['handleV2Retry']
@@ -3681,12 +3756,20 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 };
               }) => string | undefined)
             | undefined;
+          const councilSeats = v1Hooks['v2.councilSeats'] as
+            | ReturnType<typeof createCouncilSeatHook>
+            | undefined;
+          const prepareCouncil = councilSeats?.prepare;
           const captures = presetRoutingEnabled
             ? new Map<string, SessionTeamAdmission>()
             : undefined;
           const captureKey = (parentID: string, callID: string) =>
             JSON.stringify([parentID, callID]);
           let nativePresetWrapperReady = false;
+          let councilWrapperReady = false;
+          disposers.push(() => {
+            councilWrapperReady = false;
+          });
           if (captures) disposers.push(() => captures.clear());
           const rememberCapture = (
             key: string,
@@ -3832,9 +3915,18 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             after,
             resolvePresetRouting,
           );
-          if (before) {
+          if (before || councilSeats) {
             const reg = await ctx.tool.hook('execute.before', async (event) => {
               try {
+                if (
+                  event.tool === DELEGATION_TOOL_V2 &&
+                  isRecord(event.input) &&
+                  typeof event.input.agent === 'string' &&
+                  councilSeats?.isCouncilAgent(event.input.agent) &&
+                  !councilWrapperReady
+                ) {
+                  throw new Error('Native Council seat wrapper unavailable');
+                }
                 await bridges.beforeBridge(event as never);
               } catch (err) {
                 captures?.delete(captureKey(event.sessionID, event.id));
@@ -3859,28 +3951,45 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             });
             disposers.push(() => reg.dispose());
           }
-          // Native delegation keeps session-frozen preset routing. Off leaves
-          // the host executor untouched.
-          if (before && presetRoutingEnabled) {
+          // The preset wrapper consumes admission before Council's native join;
+          // no call capture is retained while the discussion is still running.
+          if ((before && presetRoutingEnabled) || prepareCouncil) {
             try {
-              const { wrapSessionPresetSubagent } = await import(
-                './session-presets'
-              );
+              const wrapSessionPresetSubagent =
+                before && presetRoutingEnabled
+                  ? (await import('./session-presets'))
+                      .wrapSessionPresetSubagent
+                  : undefined;
               const presets = sessionPresets;
               const profiles = sessionProfileBridge;
-              if (!presets || !profiles)
+              if (wrapSessionPresetSubagent && (!presets || !profiles))
                 throw new Error('Session preset routing unavailable');
               const wrapped = new WeakSet<object>();
               const reg = await ctx.tool.transform((draft) => {
                 nativePresetWrapperReady = false;
+                councilWrapperReady = false;
                 try {
                   draft.update(DELEGATION_TOOL_V2, (tool) => {
-                    if (tool.execute && wrapped.has(tool.execute)) {
-                      nativePresetWrapperReady = true;
+                    if (!tool.execute) return;
+                    if (wrapped.has(tool.execute)) {
+                      nativePresetWrapperReady = Boolean(
+                        wrapSessionPresetSubagent,
+                      );
+                      councilWrapperReady = Boolean(prepareCouncil);
+                      return;
                     }
-                    if (tool.execute && !wrapped.has(tool.execute)) {
-                      const execute = wrapSessionPresetSubagent({
-                        execute: tool.execute,
+                    let execute = tool.execute;
+                    if (prepareCouncil) {
+                      execute = wrapCouncilSubagent({
+                        execute,
+                        prepare: prepareCouncil,
+                      });
+                    }
+                    // Preset admission must be consumed before Council's join,
+                    // so its capture is not retained for the whole discussion.
+                    if (wrapSessionPresetSubagent && presets && profiles) {
+                      execute = wrapSessionPresetSubagent({
+                        execute,
                         presets,
                         capture: captureTeam,
                         effectiveBinding: profiles.effectiveBinding,
@@ -3898,18 +4007,22 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                             record,
                           ),
                       });
-                      wrapped.add(execute);
-                      tool.execute = execute;
                       nativePresetWrapperReady = true;
                     }
+                    wrapped.add(execute);
+                    tool.execute = execute;
+                    councilWrapperReady = Boolean(prepareCouncil);
                   });
                 } catch (err) {
-                  log('[v2] preset wrapper failed', String(err));
+                  nativePresetWrapperReady = false;
+                  councilWrapperReady = false;
+                  log('[v2] delegation wrapper failed', String(err));
                 }
               });
               disposers.push(() => reg.dispose());
             } catch (err) {
               nativePresetWrapperReady = false;
+              councilWrapperReady = false;
               log('[v2] tool transform registration failed', String(err));
             }
           }
@@ -3919,6 +4032,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           });
         } catch (err) {
           log('[v2] tool.hook registration failed', String(err));
+          if (v1Hooks['v2.councilSeats']) throw err;
         }
 
         // ── Event stream ──
@@ -3953,7 +4067,17 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       agent,
                     );
                     if (finalized) {
-                      return registry.compileChildPermissions(agent, finalized);
+                      const hostPermissionContext =
+                        readHostConfigPermissionContext(
+                          directory,
+                          agent,
+                          registry.identities,
+                        );
+                      return registry.compileChildPermissions(
+                        agent,
+                        finalized,
+                        hostPermissionContext,
+                      );
                     }
                   } catch (err) {
                     log(
@@ -3976,7 +4100,10 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     ]),
                   );
                 },
-                hostAgentNames: () => listHostAgentIds(ctx.agent),
+                hostAgentNames: async () =>
+                  new Set(
+                    (await listHostAgents(ctx.agent)).map(({ id }) => id),
+                  ),
                 knownAgentNames: () => {
                   const names = new Set<string>(pluginAgents);
                   for (const [name, config] of Object.entries(
@@ -3998,21 +4125,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   }
                   return names;
                 },
-                defaultAgent: () => {
-                  try {
-                    const merged = loadMergedOpenCodeConfig(directory);
-                    if (
-                      typeof merged.default_agent === 'string' &&
-                      merged.default_agent.trim().length > 0
-                    ) {
-                      return merged.default_agent.trim();
-                    }
-                  } catch {
-                    // Fall back to the plugin's registered default primary agent.
-                  }
-                  const registry = finalizedRegistry;
-                  return registry?.identities.orchestrator ?? 'orchestrator';
-                },
+                defaultAgent: async () =>
+                  (await listHostAgents(ctx.agent)).find(isVisiblePrimary)?.id,
               });
               const permissionBridge = permissionRulesBridge;
               disposers.push(() => permissionBridge.dispose());

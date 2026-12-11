@@ -520,29 +520,6 @@ describe('plugin tool registration', () => {
       expect(visiblePrompt).toContain('@SelectedVisible');
       expect(visiblePrompt).not.toContain('@unselected-agent');
       expect(visiblePrompt?.match(/<Marketplace agents>/g)).toHaveLength(1);
-      await hooks['chat.message']?.(
-        {
-          sessionID: 'marketplace-system-transform',
-          agent: 'orchestrator',
-          model: { providerID: 'provider', modelID: 'main' },
-        } as never,
-        {} as never,
-      );
-      const system = [
-        [
-          'You are powered by the model named provider/main.',
-          '<env>',
-          '  Working directory: /tmp',
-          '</env>',
-        ].join('\n'),
-      ];
-      await hooks['experimental.chat.system.transform']?.(
-        { sessionID: 'marketplace-system-transform' } as never,
-        { system } as never,
-      );
-      expect(system.join('\n')).toContain('Visible host orchestrator prompt');
-      expect(system.join('\n')).toContain('@SelectedVisible');
-      expect(system.join('\n')).not.toContain('@unselected-agent');
       const switchModel = mock(async () => ({}));
       const retry = async (id: string) => {
         await hooks['v2.session.retry']?.(
@@ -1528,7 +1505,9 @@ describe('plugin reload generation cleanup', () => {
         { tool: 'read', sessionID: 'guards-on', callID: 'c-2' } as never,
         rescueOutput as never,
       );
-      expect(rescueOutput.args.filePath).toBe(`${projectDir}/src/app.ts`);
+      expect(rescueOutput.args.filePath).toBe(
+        path.resolve(projectDir, 'src/app.ts'),
+      );
 
       // search-path-guard rejects grep on a missing path.
       await expect(
@@ -2581,6 +2560,7 @@ describe('plugin config model inheritance', () => {
       directory: configDir,
       worktree: configDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
+      experimental_v2: { wait: async () => {} },
       hostFlavor,
     } as never);
   }
@@ -3067,19 +3047,30 @@ describe('plugin config model inheritance', () => {
               role: 'user',
               agent: 'orchestrator',
             },
-            parts: [{ type: 'text', text: 'get a consensus on this' }],
+            parts: [{ type: 'text', text: 'run a council on this design' }],
           },
         ],
       };
       try {
-        await hooks['experimental.chat.messages.transform']?.(
-          {},
-          transcript as never,
-        );
-        const injected = transcript.messages[0].parts.some((part) =>
+        const transform = hooks['experimental.chat.messages.transform'] as
+          | ((
+              input: object,
+              output: typeof transcript,
+              hints: { isCouncilCaller: (agent: string) => boolean },
+            ) => Promise<void>)
+          | undefined;
+        await transform?.({}, transcript, {
+          isCouncilCaller: (agent) => agent === 'orchestrator',
+        });
+        const injected = transcript.messages[0].parts.find((part) =>
           isTaggedPart(part as never, COUNCIL_INJECT_METADATA_KEY),
         );
-        expect(injected).toBe(expected);
+        expect(injected !== undefined).toBe(expected);
+        if (expected) {
+          expect(injected?.text).toContain(
+            'Ask these seats in parallel: councillor-alpha',
+          );
+        }
       } finally {
         await hooks.dispose?.();
       }
@@ -3098,28 +3089,26 @@ describe('plugin config model inheritance', () => {
       await hooks.config?.({
         agent: { council: { displayName: 'HostJudge' } },
       });
-      const prompt = 'Question?\nSeats: earl-1';
-      for (const [name, expected] of [
-        [
-          'HostJudge',
-          'Question?\n\n## Seat: earl-1\n[no response — unresolved ref]',
-        ],
-        ['PluginJudge', prompt],
-        [
-          'council',
-          'Question?\n\n## Seat: earl-1\n[no response — unresolved ref]',
-        ],
-      ]) {
-        const output = { args: { subagent_type: name, prompt } };
-        await hooks['tool.execute.before']?.(
+      const prompt = 'Question without refs';
+      for (const [name, recognized] of [
+        ['HostJudge', true],
+        ['PluginJudge', false],
+        ['council', true],
+      ] as const) {
+        const prepared = hooks['v2.councilSeats']?.prepare(
+          { agent: name, prompt },
           {
-            tool: 'task',
             sessionID: 'ses_parent',
-            callID: `call_${name}`,
+            signal: new AbortController().signal,
           },
-          output,
         );
-        expect(output.args.prompt).toBe(expected);
+        if (!recognized) {
+          expect(await prepared).toEqual({ agent: name, prompt });
+          continue;
+        }
+        await expect(prepared).rejects.toThrow(
+          'Council synthesis requires a final Seats: line',
+        );
       }
     } finally {
       await hooks.dispose?.();
@@ -3389,169 +3378,6 @@ describe('plugin config model inheritance', () => {
     } finally {
       await hooks.dispose?.();
       disableChain.mockRestore();
-    }
-  });
-});
-
-describe('system.transform orchestrator injection', () => {
-  let originalEnv: typeof process.env;
-  const configDirs: string[] = [];
-
-  beforeEach(() => {
-    originalEnv = { ...process.env };
-  });
-
-  afterEach(async () => {
-    process.env = originalEnv;
-    while (configDirs.length > 0) {
-      const configDir = configDirs.pop();
-      if (configDir) {
-        await rm(configDir, { recursive: true, force: true });
-      }
-    }
-  });
-
-  async function loadPluginWithOrchestratorSession(
-    config: Record<string, unknown> = {},
-  ) {
-    const configDir = await mkdtemp(
-      path.join(os.tmpdir(), 'oh-my-system-transform-'),
-    );
-    configDirs.push(configDir);
-    await Bun.write(
-      `${configDir}/oh-my-opencode-slim.json`,
-      JSON.stringify(config),
-    );
-    process.env = {
-      ...originalEnv,
-      OPENCODE_CONFIG_DIR: configDir,
-      XDG_CONFIG_HOME: configDir,
-      XDG_DATA_HOME: `${configDir}/data`,
-      XDG_CACHE_HOME: `${configDir}/cache`,
-      OPENCODE_LOG_DIR: `${configDir}/logs`,
-    };
-    const client = createPluginClient(async () => ({}));
-    const hooks = await plugin({
-      client,
-      directory: configDir,
-      worktree: configDir,
-      serverUrl: new URL('http://127.0.0.1:4096'),
-    } as never);
-    // Session tracked as orchestrator (how chat.message records it).
-    await hooks['chat.message']?.(
-      {
-        sessionID: 'ses-orc',
-        agent: 'orchestrator',
-        model: { providerID: 'test', modelID: 'm' },
-      } as never,
-      {} as never,
-    );
-    return hooks;
-  }
-
-  const ENV_BLOCK = [
-    'You are powered by the model named test/m.',
-    '<env>',
-    '  Working directory: /tmp',
-    '</env>',
-  ].join('\n');
-
-  test('does not duplicate a custom orchestrator prompt already present', async () => {
-    // Configure a REAL custom replacement without default-prompt markers:
-    // the effective prompt is this string, and the dedup must key on it.
-    const customPrompt = 'Mi prompt custom sin marcadores.';
-    const hooks = await loadPluginWithOrchestratorSession({
-      agents: { orchestrator: { prompt: customPrompt } },
-    });
-    try {
-      const system = [`${ENV_BLOCK}\n\n${customPrompt}`];
-      await hooks['experimental.chat.system.transform']?.(
-        { sessionID: 'ses-orc' } as never,
-        { system } as never,
-      );
-      // Exactly one copy of the effective prompt (split = parts + 1) and
-      // no default-prompt content appended after it.
-      expect(system[0]?.split(customPrompt).length).toBe(2);
-      expect(system[0]).toBe(`${ENV_BLOCK}\n\n${customPrompt}`);
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('skips auxiliary requests (title/compaction) in an orchestrator session', async () => {
-    const hooks = await loadPluginWithOrchestratorSession();
-    try {
-      // Title/compaction requests carry their own short system and no
-      // environment block.
-      const system = [
-        'You are a title generator. You output ONLY a thread title.',
-      ];
-      await hooks['experimental.chat.system.transform']?.(
-        { sessionID: 'ses-orc' } as never,
-        { system } as never,
-      );
-      expect(system[0]).not.toContain('<Role>');
-      expect(system[0]).toBe(
-        'You are a title generator. You output ONLY a thread title.',
-      );
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('injects on a main chat request in an orchestrator session', async () => {
-    const hooks = await loadPluginWithOrchestratorSession();
-    try {
-      const system = [ENV_BLOCK];
-      await hooks['experimental.chat.system.transform']?.(
-        { sessionID: 'ses-orc' } as never,
-        { system } as never,
-      );
-      expect(system[0]).toContain('<Role>');
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('collapses the v2.0.5 identity part spliced at system[1] after the orchestrator prompt', async () => {
-    // OpenCode v2.0.5 core splices a "# Your Model" identity part at
-    // system[1] (packages/core/src/plugin/identity.ts). The transform
-    // must keep appending the orchestrator prompt to system[0] and
-    // collapse deterministically regardless.
-    const hooks = await loadPluginWithOrchestratorSession();
-    try {
-      const system = [
-        'You are an agent powered by OpenCode.\n<env>Working directory: /tmp</env>',
-        '# Your Model\n- Name: GLM\n- Provider ID: zhipuai\n- Model ID: glm-5.3',
-      ];
-      await hooks['experimental.chat.system.transform']?.(
-        { sessionID: 'ses-orc', agent: 'orchestrator' } as never,
-        { system } as never,
-      );
-      expect(system).toHaveLength(1);
-      expect(system[0]).toContain('# Your Model');
-      const identityAt = (system[0] as string).indexOf('# Your Model');
-      const orchestratorAt = (system[0] as string).indexOf('<Role>');
-      expect(orchestratorAt).toBeGreaterThan(-1);
-      expect(identityAt).toBeGreaterThan(orchestratorAt);
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('request-scoped agent overrides session tracking', async () => {
-    const hooks = await loadPluginWithOrchestratorSession();
-    try {
-      // v2 bridge forwards the request agent: an auxiliary request says
-      // its real agent even though the session is tracked as orchestrator.
-      const system = [ENV_BLOCK];
-      await hooks['experimental.chat.system.transform']?.(
-        { sessionID: 'ses-orc', agent: 'title' } as never,
-        { system } as never,
-      );
-      expect(system[0]).not.toContain('<Role>');
-    } finally {
-      await hooks.dispose?.();
     }
   });
 });

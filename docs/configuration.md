@@ -1,7 +1,7 @@
 # Configuration Reference
 
 Core settings, feature switches, and configuration precedence for the current
-OpenCode 2.3+ plugin. The generated
+OpenCode 2.4.3+ plugin. The generated
 [`oh-my-opencode-slim.schema.json`](../oh-my-opencode-slim.schema.json) lists
 accepted fields and types. Feature-specific settings live in the guides linked
 below; they are not separate configuration systems.
@@ -57,9 +57,9 @@ refresh costs.
 
 ## Minimal Setup
 
-Merge this into an existing Council/Observer configuration. Keep your
-vision-capable Observer model and `council.presets`; this example changes feature
-selection, not your model lineup:
+Merge this into an existing Council/Observer configuration to use those
+specialists with OpenCode's own primary agent. Keep your vision-capable
+Observer model and `council.presets`:
 
 ```jsonc
 {
@@ -70,15 +70,22 @@ selection, not your model lineup:
   "interview": { "enabled": false },
   "marketplace": { "enabled": false },
   "companion": { "enabled": false },
-  "disabled_agents": ["explorer", "oracle", "designer", "fixer"],
+  "disabled_agents": [
+    "orchestrator", "explorer", "oracle", "designer", "fixer", "councillor"
+  ],
+  "replaceBuiltinSubagents": false,
   "agents": {
-    "orchestrator": { "skills": [] },
     "observer": { "skills": [] },
     "council": { "skills": [] },
     "councillor": { "skills": [] }
   },
   "disabled_mcps": ["context7", "gh_grep"],
-  "disabled_commands": ["deepwork", "reflect"],
+  "disabled_commands": ["deepwork"],
+  "disabled_skills": [
+    "simplify", "codemap", "clonedeps", "deepwork", "verification-planning",
+    "step-back", "deanchor", "ai-estimates", "reflect", "oh-my-opencode-slim",
+    "worktrees"
+  ],
   "disabled_hooks": [
     "phase-reminder", "foreground-fallback", "deepwork-goal", "chat-headers",
     "cache-monitor", "tool-loop-guard", "search-path-guard",
@@ -88,9 +95,15 @@ selection, not your model lineup:
 }
 ```
 
-Native subagents, completion delivery, Council seat assembly and Observer remain
-available. Disabled implementations are not constructed. Previously evaluated
-ESM modules cannot be unloaded; restart the host to measure cold-start savings.
+OpenCode selects the default primary. Set `default_agent` in `opencode.json[c]`
+to choose it explicitly, and switch any existing session that still selects the
+removed Slim Orchestrator. A native agent with the same ID is not removed.
+Use [native delegation permissions](#native-delegation-permissions) to restrict
+which specialists that primary can call. Keep `council-inject` for keyword
+invocation. Observer's `auto` relay works from a non-vision primary; set
+`image_routing: "direct"` to leave images inline and delegate files manually.
+Restarts are required to measure cold-start savings: an already evaluated ESM
+module stays loaded even after its hooks are disposed.
 
 ### Implied switches
 
@@ -115,12 +128,13 @@ active, or as an explicit veto against a nearer layer enabling that feature.
 | `preset` | Unset | Select startup agent configuration from `presets` |
 | `presets` | Unset | Named agent configurations; optional single-parent `extends` |
 | `agents` | Unset | Overrides shared across presets; unknown safe names define custom specialists |
-| `setDefaultAgent` | `true` | Set the native default to Orchestrator when unset or pointing at a subagent |
+| `setDefaultAgent` | `true` | Use the enabled Slim Orchestrator as the default unless a native default supersedes it. This switch does not disable the agent |
 | `backgroundJobs.mode` | `"native"` | `native` registers Slim task controls; `off` registers none. Both use native execution |
 | `sessionPresetRouting` | Follows task mode | Independently enable persisted per-session inference bindings; `native` defaults on, `off` defaults off |
 | `replaceBuiltinSubagents` | `true` | Hide undeclared native `general`/`explore`; `false` keeps their host configuration |
+| `freshForIndependentWork` | `false` | Native v2 `subagent` guidance: omit `sessionID` for a new deliverable, investigation, or verification scope; keep it for same-deliverable follow-ups and explicit resumes |
 | `tui` | `true` | Enable all Slim TUI surfaces and server-side sidebar recording |
-| `sidebar` | `true` | Sidebar and its state only; other TUI features remain enabled |
+| `sidebar` | `true` | Sidebar switch (`boolean`) or object `{ enabled?, agentNameColor?, modelColor? }` for independent sidebar-local colors; other TUI features remain enabled when off |
 | `compactSidebar` | `true` | Compact rather than expanded sidebar layout |
 | `sidebarShowHiddenAgents` | `false` | Show Council internals as sidebar rows; registration and native agent visibility are unchanged |
 | `liveConfigRefresh` | `true` | Watch configuration candidates for inference-profile refresh; no watcher is created without a consumer |
@@ -139,6 +153,12 @@ questions that permit custom responses, never permissions or closed-choice
 requests. Restart the TUI after changing it; an already-open question is not
 re-armed on restart.
 
+`freshForIndependentWork` appends one guideline to the native v2 `subagent` tool
+description. It never inspects or rewrites delegation arguments: the host starts
+a fresh child when `sessionID` is omitted and continues the exact child when it
+is present, so explicit resume keeps working. Reload the plugin after changing
+this setting; starting a new session alone does not reload it.
+
 Observer is disabled by default. Removing it from `disabled_agents` enables the
 agent; configure a model that accepts images. When `image_routing` is omitted,
 it resolves to `auto` with Observer enabled and `direct` otherwise. Explicit
@@ -152,7 +172,7 @@ saved by this relay.
 
 | Option | Effect |
 |---|---|
-| `disabled_agents` | Remove named specialists; default `["observer"]`. Orchestrator and bare Councillor are protected |
+| `disabled_agents` | Omit named Slim agents; default `["observer"]`. Includes `orchestrator`; disabling bare `councillor` leaves `councillor-<seat>` agents available |
 | `disabled_tools` | Skip Slim tool registration and implementation loading; native tools are unaffected |
 | `disabled_hooks` | Stop the named interception/injection/observation hooks; see [Hooks](#hooks) |
 | `disabled_commands` | Remove only the named Slim command; see [Slash Commands](#slash-commands) |
@@ -290,6 +310,15 @@ color tokens such as `info` or `primary`. The v2 plugin API does not expose the
 legacy design setting (`experimental.new-designs: false`), so automatic shades
 may differ from native colors in that mode.
 
+To style sidebar agent names and model labels independently without changing
+OpenCode's prompt status line, set `sidebar` to an object with
+`agentNameColor` and/or `modelColor` (e.g.
+`{ "agentNameColor": "#f5a742", "modelColor": "muted" }`). Each field accepts
+`#RRGGBB`, `"agent"` (default: follow each agent's resolved color), `"text"`,
+`"muted"`, or a theme token (`primary`, `secondary`, `accent`, `success`,
+`warning`, `error`, `info`). Omitting a field keeps the agent's color for that
+surface.
+
 ## Prompt Overriding
 
 Create replacement or append files under
@@ -323,6 +352,11 @@ file prompts coexist, Slim warns that inline wins. Append text follows that
 base, separated by two newlines. File and append inputs can come from different
 locations. User-authored content is not shortened by stock prompt changes.
 
+OpenCode owns the final registered `system` and renders the request. A native
+`agent/orchestrator.md` replacement does not get Slim's prompt appended again.
+Replacing the Slim base prompt leaves configured routing hints in place.
+Neither form of replacement changes the keyword-triggered Council hook.
+
 ### Host Vocabulary in Custom Prompts
 
 Use native `subagent`, `agent` and `sessionID` names in every supplied prompt:
@@ -341,6 +375,10 @@ Non-Orchestrator agents can add routing guidance under a project-specific
 section of the Orchestrator prompt. Use this for cross-agent policy rather than
 repeating `description`. It is omitted for disabled agents. Start the guidance
 with `@<agent-name>`; setting it on Orchestrator is rejected.
+
+For an ACP wrapper, `acpAgents.<name>.orchestratorPrompt` accepts a string to
+replace the default routing block, or `false` to omit it while keeping the
+wrapper and `acp_run` available.
 
 ## Custom Agents
 
@@ -502,7 +540,7 @@ ownership and limits; [Tools](tools.md#background-task-control) owns tool usage.
 | `disabled_hooks` value | What is stopped |
 |---|---|
 | `phase-reminder` | Fixed-anchor workflow reminder on the first eligible Orchestrator message |
-| `council-inject` | First-keyword Council procedure injection; seat assembly remains active |
+| `council-inject` | First-keyword injection of the seat names and procedure; automatic seat assembly remains active |
 | `deepwork-goal` | Disk progress-pointer reminder, once per compaction epoch |
 | `foreground-fallback` | Model-chain manager and retry intervention |
 | `chat-headers` | Slim Copilot internal-initiator HTTP header |

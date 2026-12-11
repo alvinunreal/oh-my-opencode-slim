@@ -165,7 +165,7 @@ describe('resolveWindowsCommand', () => {
         ['', ''].join(path.delimiter),
         '.CMD',
       );
-      expect(resolved?.file).toBe(marker);
+      expect(resolved?.file).toBe(path.resolve(marker));
       expect(resolved?.viaCmdShell).toBe(true);
     } finally {
       rmSync(marker, { force: true });

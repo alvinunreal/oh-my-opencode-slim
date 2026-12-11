@@ -1,29 +1,14 @@
 /**
- * v2 `session.generate` shaping bridge (issue #1934).
- *
- * Upstream fires auxiliary `session.generate` requests through the
- * `generate` session hook, not `context`, with the same mutable
- * system/messages/options payload built from the primary request's base
- * transcript. Coverage:
- * - registration: the bridge installs alongside `context` and is captured
- *   from setup (not a private helper call), so wiring drift fails here
- * - byte parity: the same request fed to the context callback and to the
- *   generate callback yields identical `system` bytes and `options`
- * - the transform's own agent gate still holds: an auxiliary agent
- *   (`title`) running through `generate` never receives the orchestrator
- *   prompt, only the host's collapsed system bytes
- * - messages are deliberately NOT shaped by the generate path
+ * Capture the real setup callbacks: context and generate preserve native
+ * system parts and apply inference options; only context shapes messages.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import { PHASE_REMINDER_METADATA_KEY } from '../hooks/phase-reminder';
 import { createV2Setup } from './setup';
-import type {
-  V2Context,
-  V2SessionContextEvent,
-  V2SessionGenerateEvent,
-} from './types';
+import type { V2Context, V2SessionContextEvent } from './types';
 
 /** Event stream that never yields (the pump parks until dispose). */
 function neverIterable(): AsyncIterable<Record<string, unknown>> {
@@ -39,36 +24,32 @@ function neverIterable(): AsyncIterable<Record<string, unknown>> {
   };
 }
 
-type ShapeCb = (event: {
-  sessionID: string;
-  agent: string;
-  model: Record<string, unknown>;
-  options?: Record<string, unknown>;
-  system: Array<{ type: 'text'; text: string }>;
-  messages: Array<Record<string, unknown>>;
-  tools: Record<string, unknown>;
-}) => Promise<void>;
+type ShapeCb = (event: V2SessionContextEvent) => Promise<void>;
 
-/** Host-provided base system (core env block + any other entry). The v1
- * system transform appends the orchestrator prompt to `system[0]` and then
- * collapses the array. */
+// Native baseTranscript shape: registered agent.system followed by joined
+// instructions, with host-owned cache hints and instruction source metadata.
 const HOST_SYSTEM = [
-  { type: 'text' as const, text: '<env>fixture</env>' },
-  { type: 'text' as const, text: 'host system rules' },
+  {
+    type: 'text' as const,
+    text: 'host agent system prompt',
+    cache: { type: 'ephemeral' },
+  },
+  {
+    type: 'text' as const,
+    text: '<env>fixture</env>\n\nhost system rules',
+    cache: { type: 'persistent' },
+    metadata: {
+      experimental: {
+        instructions: [
+          { key: 'env', text: '<env>fixture</env>' },
+          { key: 'AGENTS.md', text: 'host system rules' },
+        ],
+      },
+    },
+  },
 ];
 
-function makeRequest(
-  agent: string,
-  overrides: Record<string, unknown> = {},
-): {
-  sessionID: string;
-  agent: string;
-  model: Record<string, unknown>;
-  options: Record<string, unknown>;
-  system: Array<{ type: 'text'; text: string }>;
-  messages: Array<Record<string, unknown>>;
-  tools: Record<string, unknown>;
-} {
+function makeRequest(agent: string) {
   return {
     sessionID: 'ses_gen_shape',
     agent,
@@ -76,8 +57,8 @@ function makeRequest(
       id: 'claude-sonnet-4.6',
       providerID: 'github-copilot',
     },
-    options: {},
-    system: HOST_SYSTEM.map((part) => ({ ...part })),
+    options: { hostOption: 'keep' } as Record<string, unknown>,
+    system: structuredClone(HOST_SYSTEM),
     messages: [
       {
         id: 'msg_1',
@@ -88,7 +69,6 @@ function makeRequest(
       },
     ],
     tools: {},
-    ...overrides,
   };
 }
 
@@ -106,9 +86,7 @@ describe('createV2Setup generate hook shaping', () => {
     configDir = path.join(fixtureRoot, 'config');
     logDir = path.join(fixtureRoot, 'logs');
     await mkdir(configDir, { recursive: true });
-    // Minimal hermetic fixture (mirrors setup-compaction.test.ts): companion
-    // disabled, plus orchestrator request options so the runtime-profile step
-    // has bytes to apply (the parity assertion must not be vacuous).
+    // Real configured inference options make profile parity non-vacuous.
     await Bun.write(
       path.join(configDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
@@ -201,78 +179,88 @@ describe('createV2Setup generate hook shaping', () => {
     };
   }
 
-  test('generate shapes system/options byte-identically to context', async () => {
-    const { ctx, hooks, getContextCb, getGenerateCb } = makeCtx();
+  test.each(['orchestrator', 'title'])(
+    '%s: context and generate preserve native system references and options parity',
+    async (agent) => {
+      const { ctx, hooks, getContextCb, getGenerateCb } = makeCtx();
+      const cleanup = await createV2Setup()(ctx);
+      try {
+        expect(hooks).toContain('context');
+        expect(hooks).toContain('generate');
+        const contextCb = getContextCb();
+        const generateCb = getGenerateCb();
+        if (!contextCb || !generateCb) {
+          throw new Error('session hooks not captured');
+        }
+
+        const contextEvent = makeRequest(agent);
+        const generateEvent = makeRequest(agent);
+        const systems = [contextEvent.system, generateEvent.system];
+        const parts = systems.map((system) => [...system]);
+        const bytes = systems.map((system) => JSON.stringify(system));
+        const cache = systems.map((system) => system.map((part) => part.cache));
+        const metadata = systems.map((system) =>
+          system.map((part) => part.metadata),
+        );
+
+        await contextCb(contextEvent);
+        await generateCb(generateEvent);
+
+        for (const [index, event] of [contextEvent, generateEvent].entries()) {
+          expect(event.system).toBe(systems[index]);
+          expect(event.system).toEqual(HOST_SYSTEM);
+          expect(JSON.stringify(event.system)).toBe(bytes[index]);
+          for (const [partIndex, part] of event.system.entries()) {
+            expect(part).toBe(parts[index]?.[partIndex]);
+            expect(part.cache).toBe(cache[index]?.[partIndex]);
+            expect(part.metadata).toBe(metadata[index]?.[partIndex]);
+          }
+        }
+        expect(generateEvent.system).toEqual(contextEvent.system);
+        const expectedOptions =
+          agent === 'orchestrator'
+            ? { hostOption: 'keep', textVerbosity: 'low', temperature: 0.3 }
+            : { hostOption: 'keep' };
+        expect(contextEvent.options).toEqual(expectedOptions);
+        expect(generateEvent.options).toEqual(expectedOptions);
+      } finally {
+        await cleanup();
+      }
+    },
+    20_000,
+  );
+
+  test('context still shapes messages while generate preserves them', async () => {
+    const { ctx, getContextCb, getGenerateCb } = makeCtx();
     const cleanup = await createV2Setup()(ctx);
     try {
-      expect(hooks).toContain('context');
-      expect(hooks).toContain('generate');
       const contextCb = getContextCb();
       const generateCb = getGenerateCb();
-      expect(contextCb).toBeFunction();
-      expect(generateCb).toBeFunction();
       if (!contextCb || !generateCb) {
         throw new Error('session hooks not captured');
       }
 
       const contextEvent = makeRequest('orchestrator');
       const generateEvent = makeRequest('orchestrator');
-      await contextCb(contextEvent as unknown as V2SessionContextEvent);
-      await generateCb(generateEvent as unknown as V2SessionGenerateEvent);
+      const messages = generateEvent.messages;
+      const message = messages[0];
+      const content = message?.content;
+      const part = content?.[0];
+      const bytes = JSON.stringify(messages);
+      const tools = generateEvent.tools;
 
-      // Same host system in, same shaped system out — this is the cache
-      // parity the bridge exists for (issue #1934).
-      expect(generateEvent.system).toEqual(contextEvent.system);
-      expect(generateEvent.options).toEqual(contextEvent.options);
-      // The runtime-profile step actually ran (not a vacuous parity pass).
-      expect(contextEvent.options).toEqual({
-        textVerbosity: 'low',
-        temperature: 0.3,
-      });
-      // Both paths took the orchestrator branch (prompt injected, array
-      // collapsed to the host core's single system message).
-      expect(contextEvent.system.length).toBe(1);
-      expect(contextEvent.system[0]?.text).toContain('<Workflow>');
-      expect(contextEvent.system[0]?.text).not.toContain('<Agents>');
-    } finally {
-      await cleanup();
-    }
-  }, 20_000);
+      await contextCb(contextEvent);
+      await generateCb(generateEvent);
 
-  test('an auxiliary generate agent never receives the orchestrator prompt', async () => {
-    const { ctx, getGenerateCb } = makeCtx();
-    const cleanup = await createV2Setup()(ctx);
-    try {
-      const generateCb = getGenerateCb();
-      expect(generateCb).toBeFunction();
-      if (!generateCb) throw new Error('generate hook not captured');
-
-      const event = makeRequest('title');
-      await generateCb(event as unknown as V2SessionGenerateEvent);
-
-      // The transform's own request-agent gate still holds through the
-      // generate bridge: only the host's system entries (collapsed), no
-      // orchestrator instructions.
-      expect(event.system).toEqual([
-        { type: 'text', text: '<env>fixture</env>\n\nhost system rules' },
-      ]);
-      expect(event.system[0]?.text).not.toContain('<Workflow>');
-    } finally {
-      await cleanup();
-    }
-  }, 20_000);
-
-  test('generate leaves messages untouched (turn-state shaping is not replayed)', async () => {
-    const { ctx, getGenerateCb } = makeCtx();
-    const cleanup = await createV2Setup()(ctx);
-    try {
-      const generateCb = getGenerateCb();
-      if (!generateCb) throw new Error('generate hook not captured');
-
-      const event = makeRequest('orchestrator');
-      const before = JSON.stringify(event.messages);
-      await generateCb(event as unknown as V2SessionGenerateEvent);
-      expect(JSON.stringify(event.messages)).toBe(before);
+      expect(JSON.stringify(contextEvent.messages)).toContain(
+        PHASE_REMINDER_METADATA_KEY,
+      );
+      expect(generateEvent.messages).toBe(messages);
+      expect(generateEvent.messages[0]).toBe(message);
+      expect(generateEvent.messages[0]?.content).toBe(content);
+      expect(generateEvent.messages[0]?.content[0]).toBe(part);
+      expect(JSON.stringify(generateEvent.messages)).toBe(bytes);
+      expect(generateEvent.tools).toBe(tools);
     } finally {
       await cleanup();
     }

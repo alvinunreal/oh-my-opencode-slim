@@ -1069,93 +1069,98 @@ describe('answers awaiting agent incorporation', () => {
 });
 
 describe('completed interview service turns', () => {
-  test('keeps pending answers when history append fails after sending', async () => {
-    const harness = await createHarness();
-    const interviewId = await startInterview(harness);
-    await harness.service.submitState('ses-submit', {
-      summary: 'Append failure spec',
-      questions: [{ id: 'q-1', question: 'Platform?' }],
-    });
-    await harness.service.notifyTurnStatus('ses-submit');
-    harness.notifyCalls.length = 0;
-    const documentPath = (await harness.service.getInterviewState(interviewId))
-      .interview.markdownPath;
-    await fs.chmod(documentPath, 0o444);
-    try {
-      await harness.service.submitAnswers(interviewId, [
-        { questionId: 'q-1', answer: 'Web' },
-      ]);
-      const pendingState = await harness.service.getInterviewState(interviewId);
-      expect(pendingState.mode).toBe('awaiting-agent');
-      expect(pendingState.lastParseError).toContain(
-        'saving their history failed',
-      );
-      await harness.service.handleEvent({
-        event: {
-          type: 'session.status',
-          properties: { sessionID: 'ses-submit', status: { type: 'busy' } },
-        },
+  test.skipIf(process.platform === 'win32' || (process.getuid?.() ?? 0) === 0)(
+    'keeps pending answers when history append fails after sending',
+    async () => {
+      const harness = await createHarness();
+      const interviewId = await startInterview(harness);
+      await harness.service.submitState('ses-submit', {
+        summary: 'Append failure spec',
+        questions: [{ id: 'q-1', question: 'Platform?' }],
       });
-      await harness.service.handleEvent({
-        event: {
-          type: 'session.status',
-          properties: { sessionID: 'ses-submit', status: { type: 'idle' } },
-        },
-      });
-      await harness.service.handleEvent({
-        event: {
-          type: 'session.status',
-          properties: { sessionID: 'ses-submit', status: { type: 'idle' } },
-        },
-      });
-      expect(
-        harness.notifyCalls.filter((text) =>
-          text.includes('Q&A history failed'),
-        ),
-      ).toHaveLength(1);
-      const output = { parts: [] as Array<{ type: string; text?: string }> };
-      await harness.service.handleCommandExecuteBefore(
-        { command: 'implement', sessionID: 'ses-submit', arguments: '' },
-        output,
-      );
-      expect(
-        harness.notifyCalls.filter((text) =>
-          text.includes('Q&A history failed'),
-        ),
-      ).toHaveLength(1);
-    } finally {
-      await fs.chmod(documentPath, 0o644);
-    }
+      await harness.service.notifyTurnStatus('ses-submit');
+      harness.notifyCalls.length = 0;
+      const documentPath = (
+        await harness.service.getInterviewState(interviewId)
+      ).interview.markdownPath;
+      await fs.chmod(documentPath, 0o444);
+      try {
+        await harness.service.submitAnswers(interviewId, [
+          { questionId: 'q-1', answer: 'Web' },
+        ]);
+        const pendingState =
+          await harness.service.getInterviewState(interviewId);
+        expect(pendingState.mode).toBe('awaiting-agent');
+        expect(pendingState.lastParseError).toContain(
+          'saving their history failed',
+        );
+        await harness.service.handleEvent({
+          event: {
+            type: 'session.status',
+            properties: { sessionID: 'ses-submit', status: { type: 'busy' } },
+          },
+        });
+        await harness.service.handleEvent({
+          event: {
+            type: 'session.status',
+            properties: { sessionID: 'ses-submit', status: { type: 'idle' } },
+          },
+        });
+        await harness.service.handleEvent({
+          event: {
+            type: 'session.status',
+            properties: { sessionID: 'ses-submit', status: { type: 'idle' } },
+          },
+        });
+        expect(
+          harness.notifyCalls.filter((text) =>
+            text.includes('Q&A history failed'),
+          ),
+        ).toHaveLength(1);
+        const output = { parts: [] as Array<{ type: string; text?: string }> };
+        await harness.service.handleCommandExecuteBefore(
+          { command: 'implement', sessionID: 'ses-submit', arguments: '' },
+          output,
+        );
+        expect(
+          harness.notifyCalls.filter((text) =>
+            text.includes('Q&A history failed'),
+          ),
+        ).toHaveLength(1);
+      } finally {
+        await fs.chmod(documentPath, 0o644);
+      }
 
-    await Promise.all([
-      harness.service.submitState('ses-submit', {
-        summary: 'Append failure spec updated',
-        patch:
-          '@@ -1,1 +1,1 @@\n-Append failure spec\n+Append failure spec updated',
-        questions: [],
-      }),
-      harness.service.submitState('ses-submit', {
-        summary: 'Append failure spec updated',
-        patch:
-          '@@ -1,1 +1,1 @@\n-Append failure spec\n+Append failure spec updated',
-        questions: [],
-      }),
-    ]);
-    await harness.service.handleEvent({
-      event: {
-        type: 'session.status',
-        properties: { sessionID: 'ses-submit', status: { type: 'idle' } },
-      },
-    });
-    expect(
-      harness.notifyCalls.some((text) => text.includes('Spec updated')),
-    ).toBe(true);
-    const saved = await fs.readFile(documentPath, 'utf8');
-    expect(saved.match(/A: Web/g)).toHaveLength(1);
-    expect(
-      (await harness.service.getInterviewState(interviewId)).lastParseError,
-    ).toBeUndefined();
-  });
+      await Promise.all([
+        harness.service.submitState('ses-submit', {
+          summary: 'Append failure spec updated',
+          patch:
+            '@@ -1,1 +1,1 @@\n-Append failure spec\n+Append failure spec updated',
+          questions: [],
+        }),
+        harness.service.submitState('ses-submit', {
+          summary: 'Append failure spec updated',
+          patch:
+            '@@ -1,1 +1,1 @@\n-Append failure spec\n+Append failure spec updated',
+          questions: [],
+        }),
+      ]);
+      await harness.service.handleEvent({
+        event: {
+          type: 'session.status',
+          properties: { sessionID: 'ses-submit', status: { type: 'idle' } },
+        },
+      });
+      expect(
+        harness.notifyCalls.some((text) => text.includes('Spec updated')),
+      ).toBe(true);
+      const saved = await fs.readFile(documentPath, 'utf8');
+      expect(saved.match(/A: Web/g)).toHaveLength(1);
+      expect(
+        (await harness.service.getInterviewState(interviewId)).lastParseError,
+      ).toBeUndefined();
+    },
+  );
 
   test('busy rejection preserves completion and implementation access', async () => {
     const harness = await createHarness();

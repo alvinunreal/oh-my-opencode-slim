@@ -22,6 +22,22 @@ export type V1CommandBeforeHook = (
   output: { parts: CommandPart[] },
 ) => Promise<void>;
 
+/**
+ * Source for what may precede a command marker (capture group 1). Other
+ * plugins' context hooks can annotate the user text before ours runs, e.g.
+ * `§12§ ` tags or `<!-- +5m -->` comments. Letters outside HTML comments are
+ * rejected so that a marker quoted after typed prose never dispatches.
+ * Patterns built from this need the `u` flag.
+ */
+export const MARKER_PREFIX = String.raw`^((?:<!--(?:(?!-->)[\s\S])*-->|[^\p{L}<])*)`;
+
+export interface MarkerMatch {
+  name: string;
+  args: string;
+  /** Non-blank annotation found before the marker; kept on expansion. */
+  prefix?: string;
+}
+
 const commandExpansions = new WeakMap<
   V1CommandBeforeHook,
   LRUCache<string, Promise<CommandPart[]>>
@@ -30,7 +46,7 @@ const commandExpansions = new WeakMap<
 export async function replayMarkerExpansions(
   event: V2SessionContextEvent,
   commandBefore: V1CommandBeforeHook,
-  parse: (text: string) => { name: string; args: string } | undefined,
+  parse: (text: string) => MarkerMatch | undefined,
   mayRun: (index: number) => boolean = () => true,
   beforeRun?: () => void,
 ): Promise<void> {
@@ -49,8 +65,11 @@ export async function replayMarkerExpansions(
       cache = new LRUCache({ max: 512 });
       commandExpansions.set(commandBefore, cache);
     }
+    const prefix = parsed.prefix ?? '';
+    // Keyed without the annotation, which may differ between rebuilds.
     const key =
-      message.id && JSON.stringify([event.sessionID, message.id, text]);
+      message.id &&
+      JSON.stringify([event.sessionID, message.id, text.slice(prefix.length)]);
     let expansion = key ? cache.get(key) : undefined;
     if (!expansion && mayRun(index)) {
       beforeRun?.();
@@ -70,9 +89,15 @@ export async function replayMarkerExpansions(
       throw error;
     });
     const otherParts = message.content.filter((_, i) => i !== markerIndex);
-    message.content = parts?.length
-      ? [...parts.map((part) => ({ ...part })), ...otherParts]
-      : [{ type: 'text', text: parsed.args }, ...otherParts];
+    const expanded = parts?.length
+      ? parts.map((part) => ({ ...part }))
+      : [{ type: 'text', text: parsed.args }];
+    if (prefix) {
+      const first = expanded.find((part) => part.type === 'text');
+      if (first) first.text = `${prefix}${first.text ?? ''}`;
+      else expanded.unshift({ type: 'text', text: prefix });
+    }
+    message.content = [...expanded, ...otherParts];
   }
 }
 
