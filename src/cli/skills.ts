@@ -49,9 +49,14 @@ export function getSkillPermissionsForAgent(
   // later plain name overwrite an earlier `!name`/`!*` exclusion.
   if (skillList) {
     const { allow, deny } = splitListFilter(skillList);
-    permissions['*'] = allow.includes('*') ? 'allow' : 'deny';
+    // A wildcard exclusion (`!*`) blocks every grant, named ones
+    // included: leaving a named allow in the map would let the last
+    // matching rule re-grant that skill despite `'*': 'deny'`.
+    const wildcardDenied = deny.includes('*');
+    permissions['*'] =
+      !wildcardDenied && allow.includes('*') ? 'allow' : 'deny';
     for (const name of allow) {
-      if (name !== '*' && !disabledSkills.has(name)) {
+      if (!wildcardDenied && name !== '*' && !disabledSkills.has(name)) {
         permissions[name] = 'allow';
       }
     }

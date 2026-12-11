@@ -55,12 +55,10 @@ describe('skills permissions', () => {
     // Regression: a single in-order pass let a later plain name
     // overwrite an earlier exclusion for the same skill.
     expect(
-      getSkillPermissionsForAgent('oracle', ['!simplify', 'simplify'])
-        .simplify,
+      getSkillPermissionsForAgent('oracle', ['!simplify', 'simplify']).simplify,
     ).toBe('deny');
     expect(
-      getSkillPermissionsForAgent('oracle', ['simplify', '!simplify'])
-        .simplify,
+      getSkillPermissionsForAgent('oracle', ['simplify', '!simplify']).simplify,
     ).toBe('deny');
     expect(getSkillPermissionsForAgent('oracle', ['!*', '*'])['*']).toBe(
       'deny',
@@ -72,6 +70,16 @@ describe('skills permissions', () => {
     const carved = getSkillPermissionsForAgent('oracle', ['!simplify', '*']);
     expect(carved['*']).toBe('allow');
     expect(carved.simplify).toBe('deny');
+    // A wildcard exclusion blocks named grants too, in either order:
+    // no named allow may survive for the last matching rule to grant.
+    for (const list of [
+      ['!*', 'simplify'],
+      ['simplify', '!*'],
+    ]) {
+      const blocked = getSkillPermissionsForAgent('oracle', list);
+      expect(blocked['*']).toBe('deny');
+      expect(blocked.simplify).not.toBe('allow');
+    }
   });
 });
 
