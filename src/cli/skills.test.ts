@@ -50,6 +50,29 @@ describe('skills permissions', () => {
     const wildcardPerms = getSkillPermissionsForAgent('designer', ['*']);
     expect(wildcardPerms['*']).toBe('allow');
   });
+
+  it('exclusions win regardless of their position in the list', () => {
+    // Regression: a single in-order pass let a later plain name
+    // overwrite an earlier exclusion for the same skill.
+    expect(
+      getSkillPermissionsForAgent('oracle', ['!simplify', 'simplify'])
+        .simplify,
+    ).toBe('deny');
+    expect(
+      getSkillPermissionsForAgent('oracle', ['simplify', '!simplify'])
+        .simplify,
+    ).toBe('deny');
+    expect(getSkillPermissionsForAgent('oracle', ['!*', '*'])['*']).toBe(
+      'deny',
+    );
+    expect(getSkillPermissionsForAgent('oracle', ['*', '!*'])['*']).toBe(
+      'deny',
+    );
+    // A named exclusion still carves out of a wildcard allow.
+    const carved = getSkillPermissionsForAgent('oracle', ['!simplify', '*']);
+    expect(carved['*']).toBe('allow');
+    expect(carved.simplify).toBe('deny');
+  });
 });
 
 describe('getSkillPermissionsForAgent with malformed disabledSkillNames', () => {
