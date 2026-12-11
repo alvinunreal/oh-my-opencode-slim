@@ -88,6 +88,21 @@ describe('applyUnifiedDiff', () => {
     expect(applied.ok).toBe(false);
   });
 
+  test('treats an empty line as a blank context line', () => {
+    const patch = [
+      '@@ -1,4 +1,4 @@',
+      ' # T',
+      '',
+      '-alpha',
+      '+beta',
+      ' keep',
+    ].join('\n');
+    expect(applyUnifiedDiff('# T\n\nalpha\nkeep', patch)).toEqual({
+      ok: true,
+      text: '# T\n\nbeta\nkeep',
+    });
+  });
+
   test('rejects a trailing header-only hunk without changing the source', () => {
     const patch = ['@@ -1,1 +1,1 @@', '-a', '+changed', '@@ -3,1 +3,1 @@'].join(
       '\n',

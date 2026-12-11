@@ -53,8 +53,23 @@ function parseHunks(patch: string): Hunk[] | { failedHunk: string } {
       return null;
     }
     const lines: HunkLine[] = [];
-    for (const line of current.body) {
-      if (line.length === 0 || line.startsWith('\\')) {
+    for (let index = 0; index < current.body.length; index += 1) {
+      const line = current.body[index];
+      if (line.startsWith('\\')) {
+        continue;
+      }
+      if (line.length === 0) {
+        // A blank context line is ' ' in a strict diff, but models often
+        // emit it empty, and dropping it breaks the context match. An
+        // empty line with more hunk body after it can only be that blank
+        // context line; a trailing one is the patch's final newline or a
+        // hunk separator and stays ignored.
+        const hasBodyAfter = current.body
+          .slice(index + 1)
+          .some((rest) => rest.length > 0 && !rest.startsWith('\\'));
+        if (hasBodyAfter) {
+          lines.push({ kind: ' ', text: '' });
+        }
         continue;
       }
       const kind = line[0];
