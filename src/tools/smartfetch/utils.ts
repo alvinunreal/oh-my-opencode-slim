@@ -426,12 +426,17 @@ export function inferCanonicalUrlFromText(content: string, finalUrl: string) {
 }
 
 export function extractHeadingsFromMarkdown(content: string) {
-  const headings = content
-    .split(/\r?\n/)
-    .filter((line) => /^#{1,6}\s+/.test(line))
-    .map((line) => cleanHeadingText(line.replace(/^#{1,6}\s+/, '')))
-    .filter(Boolean)
-    .slice(0, 12);
+  const headings: string[] = [];
+  // Share the cleaner's fence handling, including list-item openers.
+  mapOutsideCodeBlocks(content, (outside) => {
+    for (const line of outside.split(/\r?\n/)) {
+      if (headings.length === 12) break;
+      if (!/^#{1,6}\s+/.test(line)) continue;
+      const heading = cleanHeadingText(line.replace(/^#{1,6}\s+/, ''));
+      if (heading) headings.push(heading);
+    }
+    return outside;
+  });
   return headings.length ? headings : undefined;
 }
 
