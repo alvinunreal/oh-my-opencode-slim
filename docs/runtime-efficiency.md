@@ -69,6 +69,10 @@ hook, tool or utility barrels:
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
   removes its unusable wrapper agents. Each wrapper can omit its generated
   routing prompt without removing the tool.
+- Selected Marketplace packages initialize at startup. With an empty selection,
+  management tools stay registered and resolve one shared service on the first
+  validated, authorized, non-aborted call; failed initialization can be retried.
+  This shifts startup work to first use, not an end-to-end speedup.
 - The image relay loads only for `image_routing: "auto"`. Phase reminders
   require the Slim Orchestrator. Deepwork goal and Council injections load
   only when enabled.
