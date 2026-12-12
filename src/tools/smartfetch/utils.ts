@@ -94,39 +94,48 @@ function mapOutsideCodeBlocks(
   input: string,
   transform: (value: string) => string,
 ) {
-  // A backtick fence closes only on a run at least as long as the opener, so
-  // a block fenced with four backticks can hold ``` lines. Scanning runs
-  // (instead of a backreference regex) keeps this linear on hostile input.
+  // Only fence lines close a block, with the same marker and at least the
+  // opening length. Inline runs and shorter fences remain code. The optional
+  // list marker accounts for a fence beginning on the first list-item line.
   let output = '';
   let last = 0;
-  let open: { start: number; marker: string } | undefined;
-  for (const match of input.matchAll(/`{3,}|~{3}/g)) {
-    const run = match[0];
+  let open:
+    | { start: number; marker: string; length: number; indent: number }
+    | undefined;
+  const fences =
+    /^( *)((?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm;
+  for (const match of input.matchAll(fences)) {
+    const [, spaces, list, run, info] = match;
     if (!open) {
-      open = { start: match.index, marker: run.startsWith('~') ? '~~~' : run };
+      if (spaces.length > 3 || (run[0] === '`' && info.includes('`'))) continue;
+      open = {
+        start: match.index,
+        marker: run[0],
+        length: run.length,
+        indent: list ? spaces.length + list.length : 0,
+      };
       continue;
     }
     const closes =
-      open.marker === '~~~'
-        ? run === '~~~'
-        : run[0] === '`' && run.length >= open.marker.length;
+      !list &&
+      spaces.length <= open.indent + 3 &&
+      run[0] === open.marker &&
+      run.length >= open.length &&
+      info.trim() === '';
     if (!closes) continue;
-    const end = match.index + run.length;
+    const end = match.index + match[0].length;
     output +=
       transform(input.slice(last, open.start)) + input.slice(open.start, end);
     last = end;
     open = undefined;
   }
   if (open) {
-    // CommonMark: an unclosed fence that opens a line runs to the end.
-    const lineStart = input.lastIndexOf('\n', open.start - 1) + 1;
-    if (/^[^\S\n]{0,3}$/.test(input.slice(lineStart, open.start))) {
-      return (
-        output +
-        transform(input.slice(last, open.start)) +
-        input.slice(open.start)
-      );
-    }
+    // An unclosed fence runs through the remaining input.
+    return (
+      output +
+      transform(input.slice(last, open.start)) +
+      input.slice(open.start)
+    );
   }
   return output + transform(input.slice(last));
 }

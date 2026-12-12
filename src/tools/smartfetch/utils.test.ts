@@ -60,6 +60,15 @@ describe('smartfetch/utils', () => {
     );
   });
 
+  test('only standalone matching fence lines close a code block', () => {
+    for (const fence of ['````', '~~~~']) {
+      const input = `${fence}\ninside ${fence} text\n# 'Quoted'\n${fence}\n# 'Outside'`;
+      expect(cleanFetchedMarkdown(input)).toBe(
+        `${fence}\ninside ${fence} text\n# 'Quoted'\n${fence}\n# Outside`,
+      );
+    }
+  });
+
   test('keeps the indent of a leading code block in text output', async () => {
     const html =
       '<html><body><pre><code>  - name: a\n    run: b</code></pre></body></html>';
