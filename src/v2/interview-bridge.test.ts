@@ -1,7 +1,8 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import * as interviewManagerFactories from '../interview/manager';
 import { bindFreePort } from '../interview/test-port';
 import { isInternalAdmission } from './internal-admissions';
 import { createV2InterviewBridge, markerText } from './interview-bridge';
@@ -810,6 +811,214 @@ describe('v2 interview bridge', () => {
         recursive: true,
         force: true,
       });
+    }
+  });
+
+  test('filters unrelated status, execution, and text events before the service', async () => {
+    const bridge = createV2InterviewBridge(createContext());
+    const handleEvent = spyOn(bridge.service, 'handleEvent');
+    try {
+      for (const type of [
+        'session.execution.started',
+        'session.execution.succeeded',
+        'session.execution.failed',
+        'session.execution.interrupted',
+      ]) {
+        await bridge.handleEvent({
+          type,
+          data: { sessionID: 'ses_unrelated' },
+        });
+      }
+      await bridge.handleEvent({
+        type: 'session.status',
+        data: { sessionID: 'ses_unrelated', status: { type: 'idle' } },
+      });
+      await bridge.handleEvent({
+        type: 'session.text.ended',
+        data: {
+          sessionID: 'ses_unrelated',
+          assistantMessageID: 'msg-1',
+          ordinal: 0,
+          text: 'ignored',
+        },
+      });
+
+      expect(handleEvent).not.toHaveBeenCalled();
+      expect(bridge.getTranscript('ses_unrelated')).toEqual([]);
+      expect(bridge.service.isSessionIdle('ses_unrelated')).toBe(false);
+    } finally {
+      handleEvent.mockRestore();
+      await bridge.dispose();
+    }
+  });
+
+  test('owned lifecycle events still reach the service and post one notice', async () => {
+    const directory = `.tmp-v2-interview-owned-${Date.now()}`;
+    const synthetic = mock(async () => ({}));
+    const bridge = createV2InterviewBridge(createContext({ synthetic }), {
+      outputFolder: directory,
+    } as never);
+    const sessionID = 'ses_owned';
+    try {
+      await bridge.handleContext({
+        sessionID,
+        agent: 'orchestrator',
+        model: {},
+        system: [],
+        tools: {},
+        messages: [
+          {
+            id: 'cmd',
+            role: 'user',
+            content: [{ type: 'text', text: markerText('owned idea') }],
+          },
+        ],
+      });
+      const handleEvent = spyOn(bridge.service, 'handleEvent');
+      try {
+        await bridge.handleEvent({
+          type: 'session.execution.started',
+          data: { sessionID },
+        });
+        await bridge.handleEvent({
+          type: 'session.status',
+          data: { sessionID, status: { type: 'busy' } },
+        });
+        expect(handleEvent).toHaveBeenCalledTimes(2);
+
+        const applied = await bridge.service.submitState(
+          sessionID,
+          { summary: 'Owned spec', questions: [] },
+          'msg-owned',
+        );
+        expect(applied.ok).toBe(true);
+        await bridge.handleEvent({
+          type: 'session.execution.succeeded',
+          data: { sessionID },
+        });
+        expect(handleEvent).toHaveBeenCalledTimes(3);
+      } finally {
+        handleEvent.mockRestore();
+      }
+
+      expect(bridge.service.isSessionIdle(sessionID)).toBe(true);
+      const calls = synthetic.mock.calls as unknown as Array<
+        [{ text?: string }]
+      >;
+      const notices = calls.map((call) => String(call[0]?.text ?? ''));
+      expect(
+        notices.filter((text) => text.includes('⎔ Spec updated')),
+      ).toHaveLength(1);
+    } finally {
+      await bridge.dispose();
+      await fs.rm(`${process.cwd()}/${directory}`, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+
+  test('session deletion reaches cleanup even for an unowned session', async () => {
+    const bridge = createV2InterviewBridge(createContext());
+    const handleEvent = spyOn(bridge.service, 'handleEvent');
+    const sessionID = 'ses_deleted_unowned';
+    try {
+      await bridge.handleEvent({
+        type: 'session.deleted',
+        data: { sessionID },
+      });
+      expect(handleEvent).toHaveBeenCalledWith({
+        event: { type: 'session.deleted', properties: { sessionID } },
+      });
+    } finally {
+      handleEvent.mockRestore();
+      await bridge.dispose();
+    }
+  });
+
+  test('a pre-marker execution event still seeds the command turn busy state', async () => {
+    const directory = `.tmp-v2-interview-preturn-${Date.now()}`;
+    const synthetic = mock(async () => ({}));
+    const bridge = createV2InterviewBridge(createContext({ synthetic }), {
+      outputFolder: directory,
+    } as never);
+    const sessionID = 'ses_premarker';
+    try {
+      // The execution starts before the marker grants ownership, so the gate
+      // drops this event.
+      await bridge.handleEvent({
+        type: 'session.execution.started',
+        data: { sessionID },
+      });
+      await bridge.handleContext({
+        sessionID,
+        agent: 'orchestrator',
+        model: {},
+        system: [],
+        tools: {},
+        messages: [
+          {
+            id: 'cmd',
+            role: 'user',
+            content: [{ type: 'text', text: markerText('pre marker idea') }],
+          },
+        ],
+      });
+
+      const interviewID = bridge.service.getActiveInterviewId(sessionID);
+      if (!interviewID) throw new Error('Interview did not start');
+      // The command seeded the busy state the dropped event would have set.
+      expect(bridge.service.isSessionIdle(sessionID)).toBe(false);
+      await expect(
+        bridge.service.handleNudgeAction(interviewID, 'confirm-complete'),
+      ).rejects.toThrow('Interview session is busy');
+
+      const applied = await bridge.service.submitState(
+        sessionID,
+        { summary: 'Pre marker spec', questions: [] },
+        'msg-pre',
+      );
+      expect(applied.ok).toBe(true);
+      await bridge.handleEvent({
+        type: 'session.execution.succeeded',
+        data: { sessionID },
+      });
+
+      expect(bridge.service.isSessionIdle(sessionID)).toBe(true);
+      const calls = synthetic.mock.calls as unknown as Array<
+        [{ text?: string }]
+      >;
+      const notices = calls.map((call) => String(call[0]?.text ?? ''));
+      expect(
+        notices.filter((text) => text.includes('⎔ Spec updated')),
+      ).toHaveLength(1);
+    } finally {
+      await bridge.dispose();
+      await fs.rm(`${process.cwd()}/${directory}`, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+
+  test('constructs the manager eagerly and exposes its exact service', async () => {
+    const createManager = interviewManagerFactories.createInterviewManager;
+    let created: ReturnType<typeof createManager> | undefined;
+    const managerSpy = spyOn(
+      interviewManagerFactories,
+      'createInterviewManager',
+    ).mockImplementation((...args) => {
+      created = createManager(...args);
+      return created;
+    });
+    const bridge = createV2InterviewBridge(createContext());
+    try {
+      expect(managerSpy).toHaveBeenCalledTimes(1);
+      expect(created).toBeDefined();
+      expect(bridge.service).toBe(created?.service);
+    } finally {
+      await bridge.dispose();
+      managerSpy.mockRestore();
     }
   });
 });

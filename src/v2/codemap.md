@@ -106,6 +106,8 @@ passes raw events first and maps their `data` to the shared consumers' shapes:
   that see raw and mapped forms of the same request.
 - Identity, move and deletion serve policy, directory scope and cleanup;
   mapped deletion carries the ID spellings the existing consumers use.
+- The Interview bridge filters unrelated status/execution/text events before
+  per-session state handling; deletion bypasses that ownership filter.
 - `session.step.ended` supplies per-request cache telemetry, not cumulative
   usage. Refusal evidence uses correlated started/failed step events.
 - Companion receives selected permission/form events. MCP elicitation forms

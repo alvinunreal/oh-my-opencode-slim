@@ -950,7 +950,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           await import('./tools/interview-submit-state')
         ).createInterviewSubmitStateTool({
           service: () => {
-            if (!interviewSubmitService) {
+            // Fence late tool calls: the disposed bridge's per-session server
+            // is closed and must not be restarted by a stale definition.
+            if (instanceDisposed || !interviewSubmitService) {
               throw new Error('interview service unavailable');
             }
             return interviewSubmitService;
