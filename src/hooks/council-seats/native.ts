@@ -164,7 +164,7 @@ export async function joinNativeSeats(
       }),
     );
     signal.throwIfAborted();
-    return refs.map((ref) => results[unique.indexOf(ref)]);
+    return results;
   } finally {
     reads.abort();
   }

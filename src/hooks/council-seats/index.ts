@@ -83,7 +83,7 @@ export function createCouncilSeatHook(
       context.signal.throwIfAborted();
       log('[council-seats] seat assembly applied', {
         parentSessionID: context.sessionID,
-        seats: refs.length,
+        seats: results.length,
         promptLength: prompt.length,
       });
       return { ...raw, prompt };

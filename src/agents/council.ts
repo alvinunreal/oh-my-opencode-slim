@@ -1,5 +1,5 @@
 import { type AgentDefinition, resolvePrompt } from './orchestrator';
-import { createSynthesisOnlyPermission } from './permissions';
+import { createReadOnlyAgentPermission } from './permissions';
 
 const COUNCIL_COMPACTION_EXCEPTION =
   'Exception: if the host asks you to produce a session checkpoint or compaction summary in a specific template, follow that template exactly and do not use the council report format.';
@@ -47,7 +47,7 @@ export function createCouncilAgent(
         COUNCIL_AGENT_PROMPT,
         customAppendPrompt,
       ),
-      permission: createSynthesisOnlyPermission(),
+      permission: createReadOnlyAgentPermission(),
     },
   };
 }

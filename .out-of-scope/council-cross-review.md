@@ -18,10 +18,10 @@ Measured finding-level overlap between reviewers:
 | Same model, different context | ~60% |
 | Different models | 37–46% |
 
-Seats on different models are seeing materially different things. A
-three-seat council is *already* the mix of differently-biased reviewers
-that does the work. What has not been demonstrated is that feeding one
-seat another seat's answer improves on that.
+Seats on different models reported partly different findings. This supports
+complementarity, not a universal seat count; three seats remain a configurable
+starting point. What has not been demonstrated is that feeding one seat
+another seat's answer improves on that.
 
 ### Cross-review is not the intervention that was tested
 
@@ -51,7 +51,7 @@ accuracy gain behind it.
 ### The synthesizer is the safe place for cross-visibility
 
 The council agent already receives every seat response. That is fine,
-because it is a separate tool-less role with no stake in any seat's
+because it is a separate read-only role with no stake in any seat's
 answer, and its report format requires it to surface disagreement rather
 than smooth it away — consensus level (`unanimous | majority | split`),
 agreed points, disagreements and their resolution, remaining uncertainty.
