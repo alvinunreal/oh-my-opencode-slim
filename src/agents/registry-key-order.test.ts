@@ -15,7 +15,7 @@ const DIR = 'runtime-key-order-registry';
 
 function runtimeFor(config: Parameters<typeof RuntimeConfig.init>[1]) {
   RuntimeConfig.reset(DIR);
-  return RuntimeConfig.init(DIR, config, 'v2');
+  return RuntimeConfig.init(DIR, config);
 }
 
 function build(
@@ -24,13 +24,11 @@ function build(
   options: Record<string, unknown> = {},
 ) {
   const definitions = createAgents(runtime, {
-    hostFlavor: 'v2',
     ...options,
   } as Parameters<typeof createAgents>[1]);
   return buildResolvedAgentRegistry(runtime, {
     hostSnapshot,
     definitions,
-    hostFlavor: 'v2',
     ...options,
   } as Parameters<typeof buildResolvedAgentRegistry>[1]);
 }

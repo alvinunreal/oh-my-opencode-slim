@@ -87,14 +87,12 @@ interface TestFactory {
 
 async function bootFactory(
   hostConfig: Record<string, unknown> = {},
-  hostFlavor?: 'v2',
 ): Promise<TestFactory> {
   const hooks = await OhMyOpenCodeLite({
     client: createPluginClient(),
     directory: env.projectDir,
     worktree: env.projectDir,
     serverUrl: new URL('http://127.0.0.1:4096'),
-    hostFlavor,
   } as never);
   // The host calls the config hook once at init; mirror that so the initial
   // registry/tui-state snapshot exists. `hostConfig.agent.<name>.model`
@@ -111,9 +109,8 @@ async function bootFactory(
 async function withFactory(
   body: (fac: TestFactory) => Promise<void>,
   hostConfig: Record<string, unknown> = {},
-  hostFlavor?: 'v2',
 ): Promise<void> {
-  const fac = await bootFactory(hostConfig, hostFlavor);
+  const fac = await bootFactory(hostConfig);
   try {
     await body(fac);
   } finally {
@@ -123,7 +120,7 @@ async function withFactory(
 
 describe('v2 profile refresh hook', () => {
   test('does not expose retired V2 managed lifecycle extensions', async () => {
-    const { hooks } = await bootFactory(undefined, 'v2');
+    const { hooks } = await bootFactory(undefined);
     const extensions = hooks as unknown as Record<string, unknown>;
     for (const name of [
       'v2.notePromptAdmission',
@@ -431,7 +428,6 @@ describe('v2 profile refresh hook', () => {
           explorer: { temperature: 0.4, request: { body: { native: true } } },
         },
       },
-      'v2',
     );
   });
 
@@ -490,47 +486,43 @@ describe('v2 profile refresh hook', () => {
 
   test('removed settings refuse refresh and retain last-good profiles', async () => {
     env.writeUserConfig(CHEAP_DEEPSEEK);
-    await withFactory(
-      async ({ refresh, hooks }) => {
-        const initialAgent = JSON.stringify(hooks.agent?.explorer);
-        for (const [key, stale] of [
-          [
-            'fallback.continuationPolicy',
-            { fallback: { continuationPolicy: 'retry-primary' } },
-          ],
-          [
-            'fallback.initialRetryDelayMs',
-            { fallback: { initialRetryDelayMs: 0 } },
-          ],
-          ['routingBlock', { routingBlock: false }],
-          [
-            'agents.orchestrator.subagents',
-            { agents: { orchestrator: { subagents: [] } } },
-          ],
-        ] as const) {
-          env.writeUserConfig({
-            preset: 'changed',
-            presets: {
-              changed: { explorer: { model: 'openai/gpt-5-mini' } },
-            },
-            backgroundJobs: { mode: 'off' },
-            disabled_hooks: ['foreground-fallback'],
-            ...stale,
-          });
-          const result = await refresh();
-          expect(result.ok).toBe(false);
-          if (result.ok) throw new Error('expected removed setting rejection');
-          expect(result.reason).toContain(env.userConfigPath);
-          expect(result.reason).toContain(key);
-          expect(sidebarModels().explorer).toBe(
-            'opencode-go/deepseek-v4.1-flash',
-          );
-          expect(JSON.stringify(hooks.agent?.explorer)).toBe(initialAgent);
-        }
-      },
-      {},
-      'v2',
-    );
+    await withFactory(async ({ refresh, hooks }) => {
+      const initialAgent = JSON.stringify(hooks.agent?.explorer);
+      for (const [key, stale] of [
+        [
+          'fallback.continuationPolicy',
+          { fallback: { continuationPolicy: 'retry-primary' } },
+        ],
+        [
+          'fallback.initialRetryDelayMs',
+          { fallback: { initialRetryDelayMs: 0 } },
+        ],
+        ['routingBlock', { routingBlock: false }],
+        [
+          'agents.orchestrator.subagents',
+          { agents: { orchestrator: { subagents: [] } } },
+        ],
+      ] as const) {
+        env.writeUserConfig({
+          preset: 'changed',
+          presets: {
+            changed: { explorer: { model: 'openai/gpt-5-mini' } },
+          },
+          backgroundJobs: { mode: 'off' },
+          disabled_hooks: ['foreground-fallback'],
+          ...stale,
+        });
+        const result = await refresh();
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('expected removed setting rejection');
+        expect(result.reason).toContain(env.userConfigPath);
+        expect(result.reason).toContain(key);
+        expect(sidebarModels().explorer).toBe(
+          'opencode-go/deepseek-v4.1-flash',
+        );
+        expect(JSON.stringify(hooks.agent?.explorer)).toBe(initialAgent);
+      }
+    }, {});
   });
 
   test('warning-only kinds (missing preset) do not fail the refresh', async () => {

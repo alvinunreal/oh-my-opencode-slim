@@ -63,36 +63,7 @@ function formatExecutableForShell(
   return shell === 'powershell' ? `& ${quoted}` : quoted;
 }
 
-/** @public knip: test-only export via cache-busted dynamic import. */
-export function buildOpencodeAttachCommand(
-  sessionId: string,
-  serverUrl: string,
-  directory: string,
-  // Resolved host binary (falls back to bare 'opencode'): pane shells
-  // (zellij `sh -lc`, tmux server PATH) may not have `opencode` on PATH
-  // (e.g. linuxbrew installs), #514.
-  executable = resolveOpencodeExecutable(),
-  shell?: PaneShell,
-): string {
-  const attachDir = normalizePathForShell(directory);
-  return [
-    formatExecutableForShell(executable, shell),
-    'attach',
-    quoteForShell(serverUrl, shell),
-    '--session',
-    quoteForShell(sessionId, shell),
-    '--dir',
-    quoteForShell(attachDir, shell),
-  ].join(' ');
-}
-
-/**
- * Viewer command flavor, one per host deployment mode (FR-2 matrix):
- * `v1` attaches to a reflected server URL; `v2-shared` lets the viewer
- * rediscover the shared background service itself; `v2-remote` connects to
- * the same explicit `--server` the parent client uses.
- */
-export type ViewerFlavor = 'v1' | 'v2-shared' | 'v2-remote';
+export type ViewerFlavor = 'v2-shared' | 'v2-remote';
 
 export type ViewerCommandOptions = Pick<
   PaneSpawnOptions,
@@ -108,8 +79,6 @@ export type ViewerCommandOptions = Pick<
  * Builds the pane viewer command for one host flavor (FR-2 command matrix).
  * Every adapter routes through here so the matrix lives in exactly one place.
  *
- * - `v1`: `<resolved-binary> attach <url> --session <id> --dir <dir>`
- *   (was bare `opencode`; now resolveOpencodeExecutable())
  * - `v2-shared`: `<resolved-binary> --session <id> <dir>` — the viewer
  *   discovers the same shared background service by itself; no URL is passed.
  * - `v2-remote`: `<resolved-binary> --server <url> --session <id> <dir>` — the
@@ -117,8 +86,7 @@ export type ViewerCommandOptions = Pick<
  *   inject it at pane creation through their native spawn-time environment
  *   mechanism, or through `withParentEnvPassword` where none exists.
  *
- * `mini` uses `attach ... --mini` on v1 (OpenCode >= 1.17.10). On v2 it
- * uses the `mini` subcommand, which rejects a positional directory; adapters
+ * The `mini` subcommand rejects a positional directory. Adapters
  * pin the pane cwd instead (herdr/kitty/wezterm natively, tmux `-c`,
  * Zellij `--cwd`, cmux-tui `cd`).
  */
@@ -128,19 +96,9 @@ export function buildViewCommand(
   directory: string,
   options: ViewerCommandOptions = {},
 ): string {
-  const flavor = options.viewerFlavor ?? 'v1';
+  const flavor = options.viewerFlavor;
   const executable = options.executable ?? resolveOpencodeExecutable();
   const mini = options.viewerSurface === 'mini';
-  if (flavor === 'v1') {
-    const attach = buildOpencodeAttachCommand(
-      sessionId,
-      serverUrl,
-      directory,
-      executable,
-      options.shell,
-    );
-    return mini ? `${attach} --mini` : attach;
-  }
   const viewDir = normalizePathForShell(directory);
   return [
     formatExecutableForShell(executable, options.shell),
@@ -160,9 +118,7 @@ export function buildViewCommand(
 export function viewerNeedsPaneCwd(
   options: ViewerCommandOptions = {},
 ): boolean {
-  return (
-    options.viewerSurface === 'mini' && (options.viewerFlavor ?? 'v1') !== 'v1'
-  );
+  return options.viewerSurface === 'mini';
 }
 
 /** Shells whose `-c` argument is a POSIX script. */
@@ -203,32 +159,15 @@ export function shellSupportsAndChain(shell = process.env.SHELL): boolean {
  * split with `tr`, so the value is read line-wise: a password containing
  * newlines is recovered only up to its first line (documented limitation).
  *
- * `exportAs` names the variable the viewer reads: v2 viewers read
- * `OPENCODE_PASSWORD` (the default, with the precedence above), while a v1
- * `opencode attach` viewer reads only `OPENCODE_SERVER_PASSWORD`, so that is
- * the only variable consulted for it.
  */
-export function withParentEnvPassword(
-  command: string,
-  exportAs:
-    | 'OPENCODE_PASSWORD'
-    | 'OPENCODE_SERVER_PASSWORD' = 'OPENCODE_PASSWORD',
-): string {
+export function withParentEnvPassword(command: string): string {
   const environ = `/proc/${process.pid}/environ`;
   const read = (name: string): string =>
     `$(tr '\\0' '\\n' < ${environ} 2>/dev/null | sed -n 's/^${name}=//p' | head -n 1)`;
-  // A v1 viewer authenticates with exactly what `opencode attach` reads, so
-  // a stray v2 `OPENCODE_PASSWORD` must not take precedence there.
-  const lookup =
-    exportAs === 'OPENCODE_SERVER_PASSWORD'
-      ? [`_omo_pw=${read('OPENCODE_SERVER_PASSWORD')}`]
-      : [
-          `_omo_pw=${read('OPENCODE_PASSWORD')}`,
-          `[ -n "$_omo_pw" ] || _omo_pw=${read('OPENCODE_SERVER_PASSWORD')}`,
-        ];
   return [
-    ...lookup,
-    `if [ -n "$_omo_pw" ]; then export ${exportAs}="$_omo_pw"; fi`,
+    `_omo_pw=${read('OPENCODE_PASSWORD')}`,
+    `[ -n "$_omo_pw" ] || _omo_pw=${read('OPENCODE_SERVER_PASSWORD')}`,
+    `if [ -n "$_omo_pw" ]; then export OPENCODE_PASSWORD="$_omo_pw"; fi`,
     'unset _omo_pw',
     command,
   ].join('\n');

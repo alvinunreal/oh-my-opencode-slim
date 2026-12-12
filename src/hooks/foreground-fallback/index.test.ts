@@ -178,7 +178,7 @@ function makeOptions(
     timers: undefined,
     ...overrides,
     v2RetryEnabled: overrides.v2RetryEnabled ?? true,
-    input: { ...input, hostFlavor: 'v2' },
+    input: { ...input },
   };
 }
 
@@ -186,14 +186,13 @@ function makeManager({
   chain = ['test/a', 'test/b', 'test/c'],
   maxRetries = 3,
   retryDelayMs = 0,
-  hostFlavor,
   onChanged,
   timers = clock,
 }: {
   chain?: ReadonlyArray<string | { id: string; variant?: string }>;
   maxRetries?: number;
   retryDelayMs?: number;
-  hostFlavor?: 'v2';
+
   onChanged?: (sessionID: string, model: string) => void;
   timers?: ForegroundFallbackTimers;
 } = {}) {
@@ -209,7 +208,7 @@ function makeManager({
     manager: new ForegroundFallbackManager(
       makeOptions({
         chains: { orchestrator: chain },
-        input: { directory: '/test', hostFlavor } as never,
+        input: { directory: '/test' } as never,
         maxRetries: maxRetries,
         onSessionModelChanged: onChanged,
         retryDelayMs: retryDelayMs,
@@ -265,7 +264,6 @@ describe('foreground fallback redo harness', () => {
   test('FB-01: provider marks expire after 30 minutes for the session and its children', async () => {
     const { manager } = makeManager({
       chain: ['primary/a', 'backup/b', 'primary/c', 'last/d'],
-      hostFlavor: 'v2',
       maxRetries: 0,
     });
     const switchModel = mock(async (_sessionID: string, _model: unknown) => {});
@@ -345,7 +343,7 @@ describe('foreground fallback redo harness', () => {
           'google/gemini-3-flash',
         ],
       },
-      input: { directory: '/test', hostFlavor: 'v2' } as never,
+      input: { directory: '/test' } as never,
       maxRetries: 0,
       retryDelayMs: 0,
       v2RetryEnabled: true,
@@ -406,7 +404,7 @@ describe('foreground fallback redo harness', () => {
     ];
     const manager = timedManager({
       chains: { orchestrator: chain },
-      input: { directory: '/test', hostFlavor: 'v2' } as never,
+      input: { directory: '/test' } as never,
       maxRetries: 0,
       retryDelayMs: 0,
       v2RetryEnabled: true,
@@ -448,7 +446,7 @@ describe('foreground fallback redo harness', () => {
       chains: {
         orchestrator: ['anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol-fast'],
       },
-      input: { directory: '/test', hostFlavor: 'v2' } as never,
+      input: { directory: '/test' } as never,
       maxRetries: 3,
       retryDelayMs: 0,
       v2RetryEnabled: true,
@@ -490,7 +488,6 @@ describe('foreground fallback redo harness', () => {
   test('H1: v2 content-filter errors switch models without abandoning the provider', async () => {
     const { manager } = makeManager({
       chain: ['test/a', 'other/b'],
-      hostFlavor: 'v2',
     });
     const sessionID = 'v2-content-policy';
     const switchModel = mock(async () => {});
@@ -519,7 +516,7 @@ describe('foreground fallback redo harness', () => {
 
 describe('foreground fallback redo: host retry budget', () => {
   test('v2 skips a day-long host retry wait before spending the retry budget', async () => {
-    const { manager, mocks } = makeManager({ hostFlavor: 'v2' });
+    const { manager, mocks } = makeManager({});
     const switchModel = mock(async () => {});
     const event = {
       ...retryEvent('long-host-wait-v2', 'a', {
@@ -668,7 +665,7 @@ describe('foreground fallback redo: host retry budget', () => {
   test('v2 steering disabled leaves the retry hook inert', async () => {
     const mgr = timedManager({
       chains: makeChains({ orchestrator: ['test/a', 'test/b', 'test/c'] }),
-      input: { directory: '/test', hostFlavor: 'v2' } as never,
+      input: { directory: '/test' } as never,
       maxRetries: 0,
       retryDelayMs: 0,
       v2RetryEnabled: false,
@@ -687,7 +684,7 @@ describe('foreground fallback redo: host retry budget', () => {
       },
     );
     try {
-      const { manager: mgr } = makeManager({ hostFlavor: 'v2', maxRetries: 2 });
+      const { manager: mgr } = makeManager({ maxRetries: 2 });
       const switchModel = mock(async () => ({}));
       const secret = 'sk-secret0123456789abcdefghijklmnopqrstuv';
       const event = {
@@ -743,7 +740,7 @@ describe('foreground fallback redo: host retry budget', () => {
   test('v2 steering applies the configured retry delay after switching', async () => {
     const mgr = timedManager({
       chains: makeChains({ orchestrator: ['test/a', 'test/b', 'test/c'] }),
-      input: { directory: '/test', hostFlavor: 'v2' } as never,
+      input: { directory: '/test' } as never,
       maxRetries: 0,
       retryDelayMs: 250,
     });
@@ -760,7 +757,7 @@ describe('foreground fallback redo: host retry budget', () => {
   test('v2 bookkeeping resets descent state without replay interventions', async () => {
     const mgr = timedManager({
       chains: makeChains({ orchestrator: ['test/a', 'test/b', 'test/c'] }),
-      input: { directory: '/test', hostFlavor: 'v2' } as never,
+      input: { directory: '/test' } as never,
       maxRetries: 0,
       retryDelayMs: 0,
       v2RetryEnabled: true,
@@ -848,7 +845,6 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         },
         input: {
           directory: '/test',
-          hostFlavor: 'v2',
           client,
           experimental_v2: { switchModel },
         } as never,
@@ -1736,7 +1732,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     const mgr = new ForegroundFallbackManager(
       makeOptions({
         chains: { orchestrator: ['p1/a', 'p2/b'] },
-        input: { directory: '/test', hostFlavor: 'v2' } as never,
+        input: { directory: '/test' } as never,
         maxRetries: 0,
         retryDelayMs: 0,
         v2RetryEnabled: true,
@@ -1793,7 +1789,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
   );
 
   test('v2 401 gets one grace retry while quota and 403 still switch', async () => {
-    const { manager } = makeManager({ hostFlavor: 'v2', maxRetries: 3 });
+    const { manager } = makeManager({ maxRetries: 3 });
     const switchModel = mock(async () => {});
     const event = {
       sessionID: 'v2-permanent',
@@ -1872,7 +1868,6 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
 
   test('v2 free-tier allowance switches immediately despite a long host delay', async () => {
     const { manager } = makeManager({
-      hostFlavor: 'v2',
       maxRetries: 3,
       retryDelayMs: 500,
     });
@@ -2924,7 +2919,6 @@ describe('isFailoverError', () => {
   ])('keeps %s request-scoped during v2 retry', async (message) => {
     const { manager } = makeManager({
       chain: ['test/a', 'test/b'],
-      hostFlavor: 'v2',
     });
     const switchModel = mock(async () => {});
     const event = {
@@ -3157,7 +3151,6 @@ describe('ForegroundFallbackManager spent allowance (issue #966)', () => {
   test('v2 retry hook attributes spent quota to the model it names', async () => {
     const { manager } = makeManager({
       chain: ['p1/a', 'p2/b', 'p3/c'],
-      hostFlavor: 'v2',
     });
     const sid = 'spent-v2-cascade';
     const exhausted = () =>
@@ -3555,7 +3548,7 @@ describe('ForegroundFallbackManager chain generation pins', () => {
     new ForegroundFallbackManager(
       makeOptions({
         chains: chains,
-        input: { directory: '/test', hostFlavor: 'v2' } as never,
+        input: { directory: '/test' } as never,
         maxRetries: 0,
         retryDelayMs: 0,
         v2RetryEnabled: startupEnabled,
@@ -3911,7 +3904,6 @@ describe('ForegroundFallbackManager resolveChain cross-agent isolation', () => {
         input: {
           client,
           directory: '/test',
-          hostFlavor: 'v2',
           experimental_v2: { switchModel },
         } as any,
         maxRetries: 0,
@@ -4031,7 +4023,6 @@ describe('ForegroundFallbackManager failover classification', () => {
   test('v2 account-credit exhaustion switches with provider scope (issue #1935)', async () => {
     const { manager } = makeManager({
       chain: ['p1/a', 'p2/b'],
-      hostFlavor: 'v2',
     });
     const switchModel = mock(async () => {});
     const event = {
@@ -4064,7 +4055,6 @@ describe('ForegroundFallbackManager failover classification', () => {
   test('v2 plain 400 invalid request stays a hard error (issue #1935)', async () => {
     const { manager } = makeManager({
       chain: ['p1/a', 'p2/b'],
-      hostFlavor: 'v2',
     });
     const switchModel = mock(async () => {});
     const error = {
@@ -4115,7 +4105,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
               { id: 'google/antigravity-gemini-3.8-flash', variant: 'high' },
             ],
           },
-          input: { client, directory: '/test', hostFlavor: 'v2' } as any,
+          input: { client, directory: '/test' } as any,
           maxRetries: 3,
         }),
       );
@@ -4161,7 +4151,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
               { id: 'opencode-go/deepseek-v4.1-flash', variant: 'high' },
             ],
           },
-          input: { client, directory: '/test', hostFlavor: 'v2' } as any,
+          input: { client, directory: '/test' } as any,
           maxRetries: 3,
         }),
       );
@@ -4209,7 +4199,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
               { id: 'opencode-go/deepseek-v4.1-flash' },
             ],
           },
-          input: { client, directory: '/test', hostFlavor: 'v2' } as any,
+          input: { client, directory: '/test' } as any,
         }),
       );
       const switched: Array<{
@@ -4259,7 +4249,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
               { id: 'opencode-go/deepseek-v4.1-flash' },
             ],
           },
-          input: { client, directory: '/test', hostFlavor: 'v2' } as any,
+          input: { client, directory: '/test' } as any,
         }),
       );
       const switched: Array<{
@@ -4303,7 +4293,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
               { id: 'opencode-go/deepseek-v4.1-flash' },
             ],
           },
-          input: { client, directory: '/test', hostFlavor: 'v2' } as any,
+          input: { client, directory: '/test' } as any,
         }),
       );
       const switched: Array<{
@@ -4347,7 +4337,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
               { id: 'opencode-go/deepseek-v4.1-flash' },
             ],
           },
-          input: { client, directory: '/test', hostFlavor: 'v2' } as any,
+          input: { client, directory: '/test' } as any,
         }),
       );
       const switched: Array<{
@@ -4383,7 +4373,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
               { id: 'opencode-go/deepseek-v4.1-flash' },
             ],
           },
-          input: { client, directory: '/test', hostFlavor: 'v2' } as any,
+          input: { client, directory: '/test' } as any,
           maxRetries: 3,
         }),
       );
@@ -4488,7 +4478,6 @@ describe('fallback restoration', () => {
       resolveAgentName: options?.resolveAgentName,
       input: {
         directory: '/test',
-        hostFlavor: 'v2',
         client,
         experimental_v2: { switchModel },
       } as never,
@@ -5354,7 +5343,6 @@ describe('fallback restoration', () => {
       chains: { orchestrator: ['primary/a', 'backup/b'] },
       input: {
         directory: '/test',
-        hostFlavor: 'v2',
         client,
         experimental_v2: { switchModel },
       } as never,

@@ -146,32 +146,7 @@ describe('gracefulClosePane', () => {
   });
 });
 
-describe('buildOpencodeAttachCommand', () => {
-  test('quotes an absolute executable containing spaces and apostrophes', async () => {
-    const { buildOpencodeAttachCommand } = await importShared();
-    const cmd = buildOpencodeAttachCommand(
-      'sess',
-      'url',
-      '/repo',
-      "/Users/King's Tools/opencode",
-    );
-    expect(cmd).toStartWith("'/Users/King'\\''s Tools/opencode' attach");
-  });
-
-  test('a PowerShell pane quotes the attach command with PowerShell rules', async () => {
-    const { buildOpencodeAttachCommand } = await importShared();
-    const cmd = buildOpencodeAttachCommand(
-      "ses'x",
-      "http://x/o'brien",
-      "/repo/O'Brien",
-      "/opt/King's/opencode",
-      'powershell',
-    );
-    expect(cmd).toBe(
-      "& '/opt/King''s/opencode' attach 'http://x/o''brien' --session 'ses''x' --dir '/repo/O''Brien'",
-    );
-  });
-
+describe('viewer executable and paths', () => {
   test('resolves host executable with env, process, and bare fallbacks', async () => {
     const { resolveHostOpencodeBinary } = await importShared();
     expect(
@@ -206,12 +181,8 @@ describe('buildOpencodeAttachCommand', () => {
       configurable: true,
     });
     try {
-      const { buildOpencodeAttachCommand } = await importShared();
-      const cmd = buildOpencodeAttachCommand(
-        'sess',
-        'url',
-        'C:\\Users\\foo\\repo',
-      );
+      const { buildViewCommand } = await importShared();
+      const cmd = buildViewCommand('sess', 'url', 'C:\\Users\\foo\\repo');
       expect(cmd).toContain('C:/Users/foo/repo');
     } finally {
       Object.defineProperty(process, 'platform', {
@@ -228,8 +199,8 @@ describe('buildOpencodeAttachCommand', () => {
       configurable: true,
     });
     try {
-      const { buildOpencodeAttachCommand } = await importShared();
-      const cmd = buildOpencodeAttachCommand('sess', 'url', '/home/user/repo');
+      const { buildViewCommand } = await importShared();
+      const cmd = buildViewCommand('sess', 'url', '/home/user/repo');
       expect(cmd).toContain('/home/user/repo');
     } finally {
       Object.defineProperty(process, 'platform', {
@@ -415,7 +386,7 @@ describe('buildViewCommand', () => {
     process.env.OPENCODE_BIN = bin;
     try {
       const cmd = buildViewCommand('sess', 'http://x', '/repo');
-      expect(cmd).toStartWith(`'${bin}' attach`);
+      expect(cmd).toStartWith(`'${bin}' --session`);
     } finally {
       if (original === undefined) delete process.env.OPENCODE_BIN;
       else process.env.OPENCODE_BIN = original;
@@ -431,26 +402,12 @@ describe('buildViewCommand', () => {
       // bun's execPath/argv0 never match the opencode basename gate, so with
       // OPENCODE_BIN unset the resolver yields null and the bare name wins.
       expect(buildViewCommand('sess', 'http://x', '/repo')).toStartWith(
-        'opencode attach',
+        'opencode --session',
       );
     } finally {
       if (original === undefined) delete process.env.OPENCODE_BIN;
       else process.env.OPENCODE_BIN = original;
     }
-  });
-
-  test('v1 flavor is byte-identical to the legacy attach command', async () => {
-    const { buildOpencodeAttachCommand, buildViewCommand } =
-      await importShared();
-    const legacy = buildOpencodeAttachCommand(
-      'sess',
-      'http://x',
-      '/repo',
-      'opencode',
-    );
-    expect(
-      buildViewCommand('sess', 'http://x', '/repo', { executable: 'opencode' }),
-    ).toBe(legacy);
   });
 
   test('v2-shared omits URL and secret (the viewer discovers the service)', async () => {
@@ -492,13 +449,6 @@ describe('buildViewCommand', () => {
 
   test('viewer "mini" targets the mini interface for every flavor', async () => {
     const { buildViewCommand } = await importShared();
-    expect(
-      buildViewCommand('sess', 'http://x', '/repo', {
-        executable: 'opencode',
-        viewerFlavor: 'v1',
-        viewerSurface: 'mini',
-      }),
-    ).toBe("opencode attach 'http://x' --session 'sess' --dir '/repo' --mini");
     expect(
       buildViewCommand('ses_abc', 'http://unused', '/repo', {
         executable: 'opencode',
@@ -549,24 +499,15 @@ describe('buildViewCommand', () => {
     }
   });
 
-  test('normalizes Windows executable backslashes in both builders', async () => {
+  test('normalizes Windows executable backslashes', async () => {
     const original = process.platform;
     Object.defineProperty(process, 'platform', {
       value: 'win32',
       configurable: true,
     });
     try {
-      const { buildOpencodeAttachCommand, buildViewCommand } =
-        await importShared();
+      const { buildViewCommand } = await importShared();
       const exe = 'C:\\Users\\foo\\opencode.exe';
-      expect(
-        buildOpencodeAttachCommand(
-          'sess',
-          'http://x',
-          'C:\\Users\\foo\\repo',
-          exe,
-        ),
-      ).toStartWith("'C:/Users/foo/opencode.exe' attach");
       const cmd = buildViewCommand('ses', 'http://x', 'C:\\Users\\foo\\repo', {
         viewerFlavor: 'v2-remote',
         executable: exe,
@@ -651,45 +592,6 @@ describe('withParentEnvPassword', () => {
 
   test('runs the command with an empty value when neither is present', async () => {
     await expectExtractedPassword('PATH=/usr/bin\0', '');
-  });
-
-  test('v1 attach viewers get only OPENCODE_SERVER_PASSWORD', async () => {
-    const { withParentEnvPassword } = await importShared();
-    const script = withParentEnvPassword(
-      'opencode attach u',
-      'OPENCODE_SERVER_PASSWORD',
-    );
-    expect(script).toContain('export OPENCODE_SERVER_PASSWORD="$_omo_pw"');
-    expect(script).not.toContain('export OPENCODE_PASSWORD');
-    // A stray v2 OPENCODE_PASSWORD must not be consulted for a v1 viewer.
-    expect(script).not.toContain('s/^OPENCODE_PASSWORD=//p');
-    expect(script.endsWith('\nopencode attach u')).toBe(true);
-  });
-
-  test('v1 export ignores OPENCODE_PASSWORD in the parent environ', async () => {
-    const { withParentEnvPassword } = await importShared();
-    const dir = `/tmp/opencode/omo-shared-v1-test-${process.pid}`;
-    mkdirSync(dir, { recursive: true });
-    const environPath = `${dir}/environ`;
-    writeFileSync(
-      environPath,
-      'OPENCODE_PASSWORD=v2-value\0OPENCODE_SERVER_PASSWORD=v1-value\0',
-    );
-    try {
-      const script = withParentEnvPassword(
-        'printf %s "$OPENCODE_SERVER_PASSWORD"',
-        'OPENCODE_SERVER_PASSWORD',
-      ).replaceAll(`/proc/${process.pid}/environ`, environPath);
-      const proc = Bun.spawn(['/bin/sh', '-c', script], {
-        stdout: 'pipe',
-        stderr: 'pipe',
-        env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
-      });
-      expect(await proc.exited).toBe(0);
-      expect(await new Response(proc.stdout).text()).toBe('v1-value');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 
   test('runs the wrapped command in a POSIX shell', async () => {

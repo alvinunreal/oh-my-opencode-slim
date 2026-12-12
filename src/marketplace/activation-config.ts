@@ -70,10 +70,9 @@ function loadScopeConfig(
   directory: string,
   scope: MarketplaceActivationScope,
   filePath: string,
-  hostFlavor?: string,
 ): ConfigRecord {
   if (scope === 'project') {
-    return asRecord(loadPluginConfig(directory, { silent: true, hostFlavor }));
+    return asRecord(loadPluginConfig(directory, { silent: true }));
   }
   return readPluginConfig(filePath);
 }
@@ -82,10 +81,9 @@ export function preflightMarketplaceAgentActivation(
   directory: string,
   scope: MarketplaceActivationScope = 'project',
   presetOverride?: string,
-  hostFlavor?: string,
 ): void {
   const filePath = configWritePath(directory, scope);
-  const config = loadScopeConfig(directory, scope, filePath, hostFlavor);
+  const config = loadScopeConfig(directory, scope, filePath);
   const presetName = activePresetName(config, presetOverride);
   if (!asRecord(config.presets)[presetName]) {
     throw new MarketplaceActivationError(
@@ -208,7 +206,6 @@ function persistActivation(
   scope: MarketplaceActivationScope,
   presetOverride: string | undefined,
   store?: MarketplaceStoreReader,
-  hostFlavor?: string,
 ): void {
   const filePath = configWritePath(directory, scope);
   try {
@@ -244,12 +241,7 @@ function persistActivation(
           }
         }
       }
-      const effectiveConfig = loadScopeConfig(
-        directory,
-        scope,
-        filePath,
-        hostFlavor,
-      );
+      const effectiveConfig = loadScopeConfig(directory, scope, filePath);
       const presetName = activePresetName(effectiveConfig, presetOverride);
       if (!asRecord(effectiveConfig.presets)[presetName]) {
         throw new MarketplaceActivationError(
@@ -258,7 +250,7 @@ function persistActivation(
       }
       const presets = asRecord(persisted.presets);
       let currentPreset = { ...asRecord(presets[presetName]) };
-      const paths = findPluginConfigPaths(directory, hostFlavor);
+      const paths = findPluginConfigPaths(directory);
       const writesProjectConfig = scope === 'project';
       const userConfig =
         scope === 'project' ? readPluginConfig(paths.userConfigPath) : {};
@@ -443,24 +435,10 @@ export function enableMarketplaceAgent(
   store: MarketplaceStoreReader,
   scope: MarketplaceActivationScope = 'project',
   presetOverride?: string,
-  hostFlavor?: string,
 ): void {
   const id = normalizeMarketplacePackageId(packageId);
-  preflightMarketplaceAgentActivation(
-    directory,
-    scope,
-    presetOverride,
-    hostFlavor,
-  );
-  persistActivation(
-    directory,
-    id,
-    true,
-    scope,
-    presetOverride,
-    store,
-    hostFlavor,
-  );
+  preflightMarketplaceAgentActivation(directory, scope, presetOverride);
+  persistActivation(directory, id, true, scope, presetOverride, store);
 }
 
 export function disableMarketplacePackage(
@@ -468,16 +446,7 @@ export function disableMarketplacePackage(
   packageId: string,
   scope: MarketplaceActivationScope = 'project',
   presetOverride?: string,
-  hostFlavor?: string,
 ): void {
   const id = normalizeMarketplacePackageId(packageId);
-  persistActivation(
-    directory,
-    id,
-    false,
-    scope,
-    presetOverride,
-    undefined,
-    hostFlavor,
-  );
+  persistActivation(directory, id, false, scope, presetOverride);
 }

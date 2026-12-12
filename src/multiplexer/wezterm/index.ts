@@ -35,13 +35,11 @@
  *
  * Viewer password: `split-pane` has no flag to set the spawned program's
  * environment, and the pane inherits WezTerm's environment rather than this
- * client's. When the viewer must authenticate (v2 remote password, or a v1
- * client started with `OPENCODE_SERVER_PASSWORD`), the command is wrapped with
+ * client's. Remote viewers that need authentication use
  * `withParentEnvPassword`, which reads the secret from this process's `/proc`
  * environ so it never appears in argv. That bridge needs Linux and a POSIX
  * shell; elsewhere no pane is created rather than leaking the secret or
- * opening a viewer that fails to authenticate. A custom v1
- * `OPENCODE_SERVER_USERNAME` (not a secret) is exported in the same script.
+ * opening a viewer that fails to authenticate.
  *
  * Crash-leftover sweep (FR-8) is not supported: WezTerm's CLI cannot set a
  * pane title and the attached viewer replaces it, so there is no stable
@@ -61,7 +59,6 @@ import {
   isPosixShell,
   markViewerCommand,
   normalizePathForShell,
-  quoteShellArg,
   withParentEnvPassword,
 } from '../shared';
 import type { Multiplexer, PaneResult, PaneSpawnOptions } from '../types';
@@ -190,8 +187,10 @@ export class WeztermMultiplexer implements Multiplexer {
       return { success: false, error: 'unavailable' };
     }
 
-    const passwordVar = viewerPasswordVariable(options);
-    if (passwordVar) {
+    const needsPassword =
+      options?.viewerFlavor === 'v2-remote' &&
+      options.viewerPassword !== undefined;
+    if (needsPassword) {
       const resolvedShell = shell || '/bin/sh';
       if (process.platform !== 'linux') {
         logViewerSecretGateFailure(
@@ -214,11 +213,8 @@ export class WeztermMultiplexer implements Multiplexer {
       const viewerCommand = markViewerCommand(
         buildViewCommand(sessionId, serverUrl, directory, options),
       );
-      const command = passwordVar
-        ? withParentEnvPassword(
-            withViewerUsername(viewerCommand, passwordVar),
-            passwordVar,
-          )
+      const command = needsPassword
+        ? withParentEnvPassword(viewerCommand)
         : viewerCommand;
       const shellArgs = buildShellLaunchArgs(command);
 
@@ -463,40 +459,6 @@ function resolveSiblingCli(): string | null {
   const name = process.platform === 'win32' ? 'wezterm.exe' : 'wezterm';
   const candidate = join(dirname(gui), name);
   return existsSync(candidate) ? candidate : null;
-}
-
-/**
- * The environment variable the viewer needs its password in, or null when
- * the viewer does not authenticate. v2 remote viewers get the password from
- * the host wiring; a v1 `opencode attach` viewer authenticates with the same
- * `OPENCODE_SERVER_PASSWORD` this client was started with.
- */
-function viewerPasswordVariable(
-  options?: PaneSpawnOptions,
-): 'OPENCODE_PASSWORD' | 'OPENCODE_SERVER_PASSWORD' | null {
-  const flavor = options?.viewerFlavor ?? 'v1';
-  if (flavor === 'v2-remote') {
-    return options?.viewerPassword !== undefined ? 'OPENCODE_PASSWORD' : null;
-  }
-  if (flavor === 'v1' && process.env.OPENCODE_SERVER_PASSWORD) {
-    return 'OPENCODE_SERVER_PASSWORD';
-  }
-  return null;
-}
-
-/**
- * v1 viewers also need a custom `OPENCODE_SERVER_USERNAME`, which the pane
- * does not inherit. It is not a secret, so it is exported in the script.
- */
-function withViewerUsername(
-  command: string,
-  passwordVar: 'OPENCODE_PASSWORD' | 'OPENCODE_SERVER_PASSWORD',
-): string {
-  const username = process.env.OPENCODE_SERVER_USERNAME;
-  if (passwordVar !== 'OPENCODE_SERVER_PASSWORD' || username === undefined) {
-    return command;
-  }
-  return `export OPENCODE_SERVER_USERNAME=${quoteShellArg(username)}\n${command}`;
 }
 
 /** Focused pane of the most recently active `list-clients` entry. */

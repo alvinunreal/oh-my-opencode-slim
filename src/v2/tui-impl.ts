@@ -364,7 +364,7 @@ export async function runSetup(
   if (isPluginDisabledByEnv()) return;
 
   const directory = ctx.location?.directory ?? process.cwd();
-  const gatesRead = readTuiGates(directory, 'v2');
+  const gatesRead = readTuiGates(directory);
   if (!gatesRead.gates.tuiEnabled) {
     log('[v2][tui] tui disabled by config (tui: false); registering nothing');
     return undefined;

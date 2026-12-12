@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { PluginInput } from '@opencode-ai/plugin';
 import type { InterviewConfig } from '../config';
 import {
   createInternalAgentTextPart,
@@ -57,10 +56,7 @@ import {
   buildResumePrompt,
   type SpecPromptContext,
 } from './prompts';
-import {
-  createV1InterviewSessionRuntime,
-  type InterviewSessionRuntime,
-} from './runtime';
+import type { InterviewSessionRuntime } from './runtime';
 import type {
   InterviewAnswer,
   InterviewAssistantState,
@@ -175,7 +171,7 @@ function nowIso(): string {
 }
 
 function lastHostMessageID(messages: InterviewMessage[]): string | undefined {
-  // Both supported hosts generate ascending msg_ IDs; synthetic IDs use another prefix.
+  // Use host-generated ascending message IDs for the history cursor.
   return [...messages]
     .reverse()
     .map((message) => message.info?.id)
@@ -186,12 +182,12 @@ function lastHostMessageID(messages: InterviewMessage[]): string | undefined {
 }
 
 export function createInterviewService(
-  ctx: PluginInput,
-  config?: InterviewConfig,
-  deps?: {
+  ctx: { directory: string },
+  config: InterviewConfig | undefined,
+  deps: {
     openBrowser?: (url: string) => void;
     env?: NodeJS.ProcessEnv;
-    runtime?: InterviewSessionRuntime;
+    runtime: InterviewSessionRuntime;
   },
 ): {
   setBaseUrlResolver: (resolver: () => Promise<string>) => void;
@@ -252,10 +248,10 @@ export function createInterviewService(
   );
   const autoOpenBrowser = shouldAutoOpenBrowser(
     config,
-    deps?.env ?? process.env,
+    deps.env ?? process.env,
   );
-  const browserOpener = deps?.openBrowser ?? openBrowser;
-  const sessionRuntime = deps?.runtime ?? createV1InterviewSessionRuntime(ctx);
+  const browserOpener = deps.openBrowser ?? openBrowser;
+  const sessionRuntime = deps.runtime;
   const activeInterviewIds = new Map<string, string>();
   const interviewsById = new Map<string, InterviewRecord>();
   const activeSyncs = new Map<string, Promise<InterviewState>>();
@@ -1060,8 +1056,7 @@ export function createInterviewService(
   /**
    * Post the one status/error notice for the turn that just ended. Called on
    * busy→idle only, never on `session.text.ended`.
-   * Concurrent calls (v1 fires `session.status idle` and `session.idle` back
-   * to back) share one in-flight decision so exactly one notice is posted.
+   * Concurrent idle events share one in-flight decision so exactly one notice is posted.
    */
   function notifyTurnStatus(sessionID: string): Promise<void> {
     const turn = turnFor(sessionID);
@@ -1650,7 +1645,7 @@ export function createInterviewService(
       if (sessionID) {
         const isBusy = status?.type === 'busy';
         if (isBusy && activeInterviewIds.has(sessionID)) {
-          // Open the turn only on the first busy after a handled idle. v1 can
+          // Open the turn only on the first busy after a handled idle. The host can
           // emit busy once per loop step; resetting on every busy would wipe a
           // mid-turn tool submit. `sessionBusy` is deliberately not used as
           // the gate (submitAnswers sets it before the host emits busy).

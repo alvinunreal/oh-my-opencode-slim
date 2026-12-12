@@ -751,10 +751,8 @@ describe('v2 tui preset plugin', () => {
       };
     }
 
-    test('keeps the v1 dual contract and extends the v2 setup', () => {
+    test('exposes only the v2 setup contract', () => {
       expect(tui2Plugin.id).toBe(baseTui.id);
-      // The v1 factory is a thin delegate (the composition loads only when a
-      // v1 host calls it), so identity is asserted on the contract shape.
       expect(tui2Plugin).not.toHaveProperty('tui');
       expect(typeof tui2Plugin.setup).toBe('function');
     });
@@ -3052,7 +3050,7 @@ describe('v2 tui preset plugin', () => {
       jest.useFakeTimers();
       let cleanup: (() => Promise<void>) | undefined;
       try {
-        expect(readTuiGates(projectB, 'v2').gates.multiplexerType).toBe('none');
+        expect(readTuiGates(projectB).gates.multiplexerType).toBe('none');
         cleanup = await baseTui.setup(
           stub.ctx as unknown as V2TuiPluginContext,
         );
@@ -3548,7 +3546,7 @@ describe('v2 tui preset plugin', () => {
           'pane-enable-test',
         );
         expect(notified.ok).toBe(true);
-        const input = readTuiGates(projectDir, 'v2');
+        const input = readTuiGates(projectDir);
         expect(input.gates.multiplexerType).toBe('tmux');
         expect(input.paneConfig?.invalid).toBe(false);
         await waitFor(() => subscriptions.size > 0);

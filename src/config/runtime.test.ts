@@ -235,7 +235,7 @@ describe('RuntimeConfig', () => {
 
   test('core feature and display getter defaults with an empty config', () => {
     resetRegistry();
-    const runtime = RuntimeConfig.init(DIRECTORY, {}, 'v2');
+    const runtime = RuntimeConfig.init(DIRECTORY, {});
     expect(runtime.preset).toBeUndefined();
     expect(runtime.updateCheckerEnabled).toBe(true);
     expect(runtime.stripOrchestratorModel).toBe(false);
@@ -325,34 +325,20 @@ describe('RuntimeConfig', () => {
     expect(off.backgroundJobsMode).toBe('off');
   });
 
-  test('host flavor controls cached feature gates for reseeded and detached runtimes', () => {
+  test('detached feature gates are isolated from the directory runtime', () => {
     resetRegistry();
-    const v1 = RuntimeConfig.init(DIRECTORY, {}, 'v1');
-    v1.captureHostConfig({ default_agent: 'v1-agent' });
-    v1.everModelSwitched('explorer');
-    const v1Gates = v1.featureGates;
-    expect(v1Gates.backgroundJobsMode).toBe('native');
-
-    // Switching host flavor from v1 to v2 creates a clean instance to prevent
-    // stale v1 singleton state (switched models, host snapshot) from polluting v2.
-    const v2 = RuntimeConfig.init(DIRECTORY, {}, 'v2');
-    expect(v2).not.toBe(v1);
-    expect(v2.host()).toBeUndefined();
-    expect(v2.hasModelSwitched('explorer')).toBe(false);
-    expect(v2.featureGates).not.toBe(v1Gates);
+    const v2 = RuntimeConfig.init(DIRECTORY, {});
     expect(v2.featureGates).toMatchObject({
       backgroundJobsMode: 'native',
       presetRouting: true,
     });
-    expect(v1Gates.backgroundJobsMode).toBe('native');
+
     expect(RuntimeConfig.get(DIRECTORY)).toBe(v2);
     expect(RuntimeConfig.get(DIRECTORY).featureGates).toBe(v2.featureGates);
 
-    const detached = RuntimeConfig.createDetached(
-      DIRECTORY,
-      { backgroundJobs: { mode: 'off' } },
-      'v2',
-    );
+    const detached = RuntimeConfig.createDetached(DIRECTORY, {
+      backgroundJobs: { mode: 'off' },
+    });
     expect(detached.featureGates).toMatchObject({
       backgroundJobsMode: 'off',
       presetRouting: false,
@@ -362,23 +348,19 @@ describe('RuntimeConfig', () => {
 
   test('rejects v2 managed runtime seeds before replacing the prior snapshot', () => {
     resetRegistry();
-    const runtime = RuntimeConfig.init(DIRECTORY, { tui: false }, 'v2');
+    const runtime = RuntimeConfig.init(DIRECTORY, { tui: false });
     const gates = runtime.featureGates;
     expect(() =>
-      RuntimeConfig.init(
-        DIRECTORY,
-        { backgroundJobs: { mode: 'managed' } } as unknown as PluginConfig,
-        'v2',
-      ),
+      RuntimeConfig.init(DIRECTORY, {
+        backgroundJobs: { mode: 'managed' },
+      } as unknown as PluginConfig),
     ).toThrow(/Unsupported backgroundJobs\.mode "managed"/);
     expect(runtime.featureGates).toBe(gates);
     expect(runtime.plugin).toEqual({ tui: false });
     expect(() =>
-      RuntimeConfig.createDetached(
-        DIRECTORY,
-        { backgroundJobs: { mode: 'managed' } } as unknown as PluginConfig,
-        'v2',
-      ),
+      RuntimeConfig.createDetached(DIRECTORY, {
+        backgroundJobs: { mode: 'managed' },
+      } as unknown as PluginConfig),
     ).toThrow(/Unsupported backgroundJobs\.mode "managed"/);
   });
 

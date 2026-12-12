@@ -9,13 +9,7 @@
  * - admission: project config `multiplexer.type` x this client's own
  *   environment (FR-9), with exactly one process-wide diagnostic per cause;
  * - config reading (FR-12) and plugin log initialization (FR-13);
- * - serverUrl reflection via `api.client.client.getConfig().baseUrl` plus a
- *   `/session/status` reachability probe; missing/sentinel values and probe
- *   failures are fail-closed (D3, embedded mode);
- * - projection of raw TUI session events onto `SessionLifecycleEvent`: the
- *   raw envelope has no top-level `directory` (it lives at
- *   `properties.info.directory`) and `session.status` carries its status at
- *   `properties.status.type` (stage A evidence 1.1);
+ * - reachability and lifecycle events supplied by the host adapter;
  * - disposal: unsubscribe, stop timers, best-effort close of owned panes.
  *
  * The module imports no TUI rendering code so its unit tests run without a
@@ -29,7 +23,6 @@ import {
   MultiplexerConfigStrictSchema,
   type MultiplexerType,
 } from '../../config/schema';
-import { isRecord } from '../../utils/guards';
 import { initLogger } from '../../utils/logger';
 import { getMultiplexer } from '../factory';
 import { resolveRexContext } from '../rex';
@@ -50,9 +43,7 @@ import type {
   ClientPorts,
   Clock,
   ClockTimerHandle,
-  SessionListEntry,
   SessionListReader,
-  SessionStatusRead,
   SessionStatusReader,
 } from './ports';
 import {
@@ -61,12 +52,7 @@ import {
   type SweepAdapter,
   sweepLeftoverPanes,
 } from './sweep';
-import type {
-  AdapterType,
-  NoPaneReason,
-  SessionLifecycleEvent,
-  SessionRuntimeStatus,
-} from './types';
+import type { AdapterType, NoPaneReason, SessionLifecycleEvent } from './types';
 
 /** Base URL the embedded (listener-less) host reflects (stage A evidence 1.2). */
 export const EMBEDDED_HOST_BASE_URL = 'http://opencode.internal';
@@ -83,10 +69,6 @@ const DEFAULT_READINESS: ReadinessPolicy = {
   retryDelayMs: 200,
 };
 
-const DEFAULT_PROBE_TIMEOUT_MS = 1_500;
-const DEFAULT_STATUS_TIMEOUT_MS = 1_500;
-const DEFAULT_LIST_TIMEOUT_MS = 5_000;
-
 /** Minimum gap between recovery probes once the host looked unreachable. */
 export const HOST_REPROBE_INTERVAL_MS = 5_000;
 
@@ -99,19 +81,6 @@ export const HOST_REPROBE_INTERVAL_MS = 5_000;
  */
 const RECONCILE_INTERVAL_MS = 30_000;
 const ROUTE_POLL_INTERVAL_MS = 250;
-
-/** Raw session events the client consumes (FR-3). */
-const SESSION_EVENT_TYPES = [
-  'session.created',
-  'session.status',
-  'session.idle',
-  'session.deleted',
-] as const;
-
-/** Minimal host event bus surface (`api.event`). */
-export interface ClientEventBus {
-  on(type: string, handler: (event: unknown) => void): () => void;
-}
 
 /** Result of reading the project config for pane admission. */
 export interface LoadedPaneConfig {
@@ -131,12 +100,6 @@ export interface AdmissionDecision {
   configInvalid: boolean;
 }
 
-/** Injected fetch surface for the reachability probe and directory reads. */
-export type FetchLike = (
-  input: string,
-  init?: { signal?: AbortSignal; headers?: Record<string, string> },
-) => Promise<{ ok?: boolean; json?: () => Promise<unknown> }>;
-
 export interface TuiPaneWiringOptions {
   /** Project directory this client serves. */
   directory: string;
@@ -144,10 +107,6 @@ export interface TuiPaneWiringOptions {
   getDirectory?: () => string;
   /** Session currently displayed; read per event because routes change. */
   getDisplayedSessionId?: () => string | null | undefined;
-  /** Host event bus (`api.event`); absent hosts subscribe to nothing. */
-  eventBus?: ClientEventBus | null;
-  /** Host SDK client (`api.client`) used for reflection and reads. */
-  client?: unknown;
   /** Environment of this client process; defaults to `process.env`. */
   env?: Record<string, string | undefined>;
   /** Config loader seam; defaults to `loadPluginConfig`. */
@@ -165,17 +124,12 @@ export interface TuiPaneWiringOptions {
   logger?: DiagnosticLogger;
   /** Once-per-process gate; defaults to a module-level gate. */
   onceGate?: OnceGate;
-  /** fetch seam for the reachability probe. */
-  fetchFn?: FetchLike;
   /** Clock for the lifecycle core; defaults to real timers. */
   clock?: Clock;
   stableIdleMs?: number;
   readiness?: ReadinessPolicy;
   /** Plugin log initializer seam; defaults to `initLogger`. */
   initLogging?: () => void;
-  probeTimeoutMs?: number;
-  statusTimeoutMs?: number;
-  listTimeoutMs?: number;
   /** Owner pid encoded into pane titles (FR-8); defaults to `process.pid`. */
   ownerPid?: number;
   /** Reconcile cadence (FR-7); defaults to `RECONCILE_INTERVAL_MS`. */
@@ -184,33 +138,16 @@ export interface TuiPaneWiringOptions {
   sweepAdapter?: SweepAdapter | null;
   /** Liveness probe seam for the FR-8 sweep. */
   isProcessAlive?: (pid: number) => boolean;
-  /** Terminal-session probe seam for the FR-8 sweep. */
-  isSessionTerminal?: (childSessionId: string) => Promise<boolean>;
-  /**
-   * Pre-resolved host base URL (v2 host adapter). When set, SDK reflection is
-   * skipped; the v2 adapter resolves it from the argv `--server` URL or the
-   * shared service's `client.server.info()` before wiring.
-   */
-  baseUrl?: string;
-  /**
-   * Host reachability probe (design D5). Defaults to the raw-fetch
-   * `/session/status` probe; the v2 adapter supplies an authenticated
-   * `server.info()` probe because the shared service rejects unauthenticated
-   * fetches.
-   */
-  probeHost?: (directory: string) => Promise<boolean>;
-  /** Host session status reader (FR-4); defaults to the fetch-based reader. */
-  statusReader?: SessionStatusReader;
-  /** Host session list reader (FR-7); defaults to the fetch-based reader. */
-  sessionListReader?: SessionListReader;
-  /**
-   * Already-projected host session events (v2 `data.on`). When set it replaces
-   * `eventBus` plus the v1 envelope projection.
-   */
-  sessionEvents?: (
+  /** The host adapter owns transport, authentication and event projection. */
+  baseUrl: string;
+  isSessionTerminal: (childSessionId: string) => Promise<boolean>;
+  probeHost: (directory: string) => Promise<boolean>;
+  statusReader: SessionStatusReader;
+  sessionListReader: SessionListReader;
+  sessionEvents: (
     handler: (event: SessionLifecycleEvent) => void,
   ) => () => void;
-  /** Viewer command flavor handed to adapters (FR-2 matrix); defaults to `v1`. */
+  /** Viewer command flavor handed to adapters (FR-2 matrix); defaults to the shared service. */
   viewerFlavor?: ViewerFlavor;
   /** `v2-remote` only: password forwarded into the viewer command. */
   viewerPassword?: string;
@@ -326,150 +263,9 @@ export function resolveAnchoredTarget(
   }
 }
 
-/**
- * Reflects the host server URL from the TUI SDK client (D3). Any missing or
- * malformed field fails closed: no guessed default is ever substituted.
- */
-export function reflectServerBaseUrl(client: unknown): string | undefined {
-  try {
-    const inner = (client as { client?: { getConfig?: unknown } } | null)
-      ?.client;
-    const getConfig = inner?.getConfig;
-    if (typeof getConfig !== 'function') return undefined;
-    const config = (getConfig as () => unknown).call(inner);
-    if (!isRecord(config)) return undefined;
-    const baseUrl = config.baseUrl;
-    return typeof baseUrl === 'string' && baseUrl.length > 0
-      ? baseUrl
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** True for the embedded-mode sentinel: there is no listener to attach to. */
-export function isEmbeddedHostUrl(baseUrl: string): boolean {
+function isEmbeddedHostUrl(baseUrl: string): boolean {
   return baseUrl.replace(/\/+$/, '') === EMBEDDED_HOST_BASE_URL;
-}
-
-/**
- * Equivalence health probe: the serve surface has no JSON `/health` face, so
- * `/session/status` (with the project directory) stands in (stage A 1.2).
- *
- * The directory travels as the pre-encoded `x-opencode-directory` header: the
- * server reads it raw and decodes it exactly once (instance-context
- * middleware), and the header has been accepted since v1.0.74, so it works on
- * every supported host. A `?directory=` query parameter is decoded twice
- * (`URLSearchParams.get` plus the instance-context decode), which corrupts
- * directories containing literal `%XX` sequences and would turn this gate
- * into a permanent `host-unreachable` for the affected client.
- */
-export async function probeServerReachable(
-  baseUrl: string,
-  options: {
-    directory: string;
-    fetchFn?: FetchLike;
-    timeoutMs?: number;
-    /** Basic auth for a password-protected host. */
-    authHeaders?: Record<string, string>;
-  },
-): Promise<boolean> {
-  const fetchFn =
-    options.fetchFn ?? (globalThis.fetch as FetchLike | undefined);
-  if (typeof fetchFn !== 'function') return false;
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(),
-    options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-  );
-  timer.unref?.();
-  try {
-    const url = new URL('/session/status', baseUrl);
-    const response = await fetchFn(url.toString(), {
-      signal: controller.signal,
-      headers: options.directory
-        ? directoryHeaders(options.directory, options.authHeaders)
-        : options.authHeaders && Object.keys(options.authHeaders).length > 0
-          ? options.authHeaders
-          : undefined,
-    });
-    return response.ok === true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Projects a raw host session event onto the core event shape (FR-3). The
- * directory is only read from `properties.info.directory`; status/idle
- * envelopes carry none and are enriched by the wiring for held children.
- * Session ids are read from `properties.sessionID` when present and from
- * `properties.info.id` otherwise: created/deleted events use the latter
- * spelling (v1 SDK), idle/status the former. The created event additionally
- * carries the child's `properties.info.agent` as `subagentType` so the core
- * can hand it to adapters that build human-readable display names.
- */
-export function projectSessionEvent(
-  type: string,
-  raw: unknown,
-): SessionLifecycleEvent | null {
-  if (!(SESSION_EVENT_TYPES as readonly string[]).includes(type)) return null;
-  if (!isRecord(raw)) return null;
-  const properties = isRecord(raw.properties) ? raw.properties : undefined;
-  if (!properties) return null;
-  const info = isRecord(properties.info) ? properties.info : undefined;
-  // `session.idle` / `session.status` carry the id as `properties.sessionID`;
-  // `session.created` / `session.deleted` carry it as `properties.info.id`.
-  // Accept both so created/deleted events are never dropped before the
-  // lifecycle sees them.
-  const sessionId =
-    typeof properties.sessionID === 'string'
-      ? properties.sessionID
-      : typeof info?.id === 'string'
-        ? info.id
-        : undefined;
-  if (!sessionId) return null;
-
-  const directory =
-    typeof info?.directory === 'string' ? info.directory : undefined;
-  const parentSessionId =
-    typeof info?.parentID === 'string' ? info.parentID : undefined;
-  const subagentType =
-    typeof info?.agent === 'string' && info.agent.length > 0
-      ? info.agent
-      : undefined;
-
-  if (type === 'session.created') {
-    return {
-      kind: 'created',
-      sessionId,
-      parentSessionId,
-      directory,
-      ...(subagentType === undefined ? {} : { subagentType }),
-    };
-  }
-  if (type === 'session.deleted') {
-    return { kind: 'deleted', sessionId, parentSessionId, directory };
-  }
-  if (type === 'session.idle') {
-    return { kind: 'idle', sessionId, directory };
-  }
-  const status = normalizeSessionStatus(
-    isRecord(properties.status) ? properties.status.type : undefined,
-  );
-  return status === undefined
-    ? { kind: 'status', sessionId, directory }
-    : { kind: 'status', sessionId, directory, status };
-}
-
-function normalizeSessionStatus(
-  value: unknown,
-): SessionRuntimeStatus | undefined {
-  return value === 'busy' || value === 'retry' || value === 'idle'
-    ? value
-    : undefined;
 }
 
 /** Last-resort defaults: pane management off, spec layout/size values. */
@@ -571,7 +367,7 @@ export async function createTuiPaneWiring(
     return disabledWiring(admission, detected);
   }
 
-  const baseUrl = options.baseUrl ?? reflectServerBaseUrl(options.client);
+  const baseUrl = options.baseUrl;
   if (baseUrl === undefined || isEmbeddedHostUrl(baseUrl)) {
     // Embedded mode: no listener exists and none can be created by us, so
     // the feature stays off for this process (D3, deployment matrix).
@@ -586,16 +382,7 @@ export async function createTuiPaneWiring(
   /** FR-8: a sweep is owed after startup / an `unreachable → reachable` edge. */
   let sweepDue = false;
 
-  const authHeaders = resolveServerAuthHeaders(options.client, env);
-  const probeHost =
-    options.probeHost ??
-    ((directory: string): Promise<boolean> =>
-      probeServerReachable(baseUrl, {
-        directory,
-        fetchFn: options.fetchFn,
-        timeoutMs: options.probeTimeoutMs,
-        authHeaders,
-      }));
+  const { probeHost } = options;
   const runProbe = async (): Promise<boolean> => {
     const wasReachable = hostState === 'reachable';
     const reachable = await probeHost(getDirectory());
@@ -629,26 +416,10 @@ export async function createTuiPaneWiring(
   const adapterFactory: AdapterFactory =
     options.adapterFactory ?? createReusingAdapterFactory(loaded.multiplexer);
   const ownerPid = options.ownerPid ?? process.pid;
-  const readerFetch =
-    options.fetchFn ?? (globalThis.fetch as FetchLike | undefined);
   const ports: ClientPorts = {
     clock,
-    statusReader:
-      options.statusReader ??
-      createSessionStatusReader(
-        baseUrl,
-        readerFetch,
-        options.statusTimeoutMs,
-        authHeaders,
-      ),
-    sessionListReader:
-      options.sessionListReader ??
-      createSessionListReader(
-        baseUrl,
-        readerFetch,
-        options.listTimeoutMs,
-        authHeaders,
-      ),
+    statusReader: options.statusReader,
+    sessionListReader: options.sessionListReader,
     adapterFactory,
     resolveServerUrl: () =>
       hostState === 'reachable' ? { url: baseUrl } : { unreachable: true },
@@ -673,9 +444,7 @@ export async function createTuiPaneWiring(
       viewer: {
         viewerFlavor: options.viewerFlavor,
         viewerPassword: options.viewerPassword,
-        viewerSurface:
-          loaded.multiplexer.viewer ??
-          ((options.viewerFlavor ?? 'v1') === 'v1' ? 'tui' : 'mini'),
+        viewerSurface: loaded.multiplexer.viewer ?? 'mini',
       },
       agents: loaded.multiplexer.agents,
     },
@@ -696,9 +465,7 @@ export async function createTuiPaneWiring(
   };
 
   const isProcessAlive = options.isProcessAlive ?? defaultIsProcessAlive;
-  const isSessionTerminal =
-    options.isSessionTerminal ??
-    createSessionTerminalProbe(options.client, options.statusTimeoutMs);
+  const { isSessionTerminal } = options;
 
   /** Returns true when the pass completed (even with zero candidates). */
   const runSweep = async (): Promise<boolean> => {
@@ -775,35 +542,14 @@ export async function createTuiPaneWiring(
     await lifecycle.handleEvent(event);
   };
 
-  const processEvent = async (type: string, raw: unknown): Promise<void> => {
-    if (disposed) return;
-    const projected = projectSessionEvent(type, raw);
-    if (!projected) return;
-    await processProjectedEvent(projected);
-  };
-
-  if (options.sessionEvents) {
-    try {
-      unsubscribers.push(
-        options.sessionEvents((event) => {
-          void processProjectedEvent(event);
-        }),
-      );
-    } catch {
-      // Subscription is best-effort; a host without the feed stays idle.
-    }
-  } else if (options.eventBus) {
-    for (const type of SESSION_EVENT_TYPES) {
-      try {
-        unsubscribers.push(
-          options.eventBus.on(type, (event) => {
-            void processEvent(type, event);
-          }),
-        );
-      } catch {
-        // Subscription is best-effort; a host without the bus stays idle.
-      }
-    }
+  try {
+    unsubscribers.push(
+      options.sessionEvents((event) => {
+        void processProjectedEvent(event);
+      }),
+    );
+  } catch {
+    // Reconciliation can still discover children if subscription fails.
   }
 
   // FR-7 trigger: the bus has no reconnect signal, so reconcile runs once at
@@ -1050,268 +796,4 @@ function createTrackedClock(base?: Clock): {
       handles.clear();
     },
   };
-}
-
-/**
- * Directory routing header for client-side reads. The value is pre-encoded
- * exactly once: the server reads the header raw and decodes it once
- * (instance-context middleware), while a `?directory=` query parameter is
- * decoded twice and corrupts paths containing literal `%XX` sequences (the
- * same reason the reachability probe above uses the header).
- */
-function directoryHeaders(
-  directory: string,
-  authHeaders: Record<string, string> = {},
-): Record<string, string> {
-  return {
-    'x-opencode-directory': encodeURIComponent(directory),
-    ...authHeaders,
-  };
-}
-
-/**
- * Basic-auth header for client-side reads against a host started with
- * `OPENCODE_SERVER_PASSWORD`. Without it every probe and read gets a 401 and
- * panes stay off (`host-unreachable`).
- *
- * Preferred source is the host SDK client itself: `opencode attach` builds
- * its client with the same `Authorization` header it uses for its own
- * requests, from `-p/--password` / `-u/--username` or the environment. The
- * environment fallback mirrors opencode's own helper (`OPENCODE_SERVER_
- * PASSWORD`, `OPENCODE_SERVER_USERNAME ?? 'opencode'`) for hosts whose client
- * carries no header. Returns `{}` when neither yields one.
- */
-export function resolveServerAuthHeaders(
-  client: unknown,
-  env: Record<string, string | undefined>,
-): Record<string, string> {
-  const reflected = reflectServerAuthorization(client);
-  if (reflected) return { authorization: reflected };
-  return serverAuthHeaders(env);
-}
-
-/** `Authorization` header configured on the host SDK client, if any. */
-export function reflectServerAuthorization(
-  client: unknown,
-): string | undefined {
-  try {
-    const inner = (client as { client?: { getConfig?: unknown } } | null)
-      ?.client;
-    const getConfig = inner?.getConfig;
-    if (typeof getConfig !== 'function') return undefined;
-    const config = (getConfig as () => unknown).call(inner);
-    if (!isRecord(config)) return undefined;
-    return readHeader(config.headers, 'authorization');
-  } catch {
-    return undefined;
-  }
-}
-
-/** Environment fallback, same variables and default as `opencode attach`. */
-export function serverAuthHeaders(
-  env: Record<string, string | undefined>,
-): Record<string, string> {
-  const password = env.OPENCODE_SERVER_PASSWORD;
-  if (!password) return {};
-  const username = env.OPENCODE_SERVER_USERNAME ?? 'opencode';
-  const token = Buffer.from(`${username}:${password}`).toString('base64');
-  return { authorization: `Basic ${token}` };
-}
-
-/**
- * Case-insensitive header lookup over the shapes `RequestInit['headers']`
- * allows: a `Headers` instance, `[name, value]` pairs, or a plain record.
- */
-function readHeader(headers: unknown, name: string): string | undefined {
-  const pick = (value: unknown): string | undefined =>
-    typeof value === 'string' && value.length > 0 ? value : undefined;
-  if (headers instanceof Headers) return pick(headers.get(name));
-  if (Array.isArray(headers)) {
-    for (const entry of headers) {
-      if (
-        Array.isArray(entry) &&
-        typeof entry[0] === 'string' &&
-        entry[0].toLowerCase() === name
-      ) {
-        return pick(entry[1]);
-      }
-    }
-    return undefined;
-  }
-  if (!isRecord(headers)) return undefined;
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === name) return pick(value);
-  }
-  return undefined;
-}
-
-function createSessionStatusReader(
-  baseUrl: string,
-  fetchFn: FetchLike | undefined,
-  timeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
-  authHeaders: Record<string, string> = {},
-): SessionStatusReader {
-  return {
-    async readStatus(directory: string): Promise<SessionStatusRead> {
-      if (typeof fetchFn !== 'function') {
-        return { statuses: new Map(), error: 'fetch unavailable' };
-      }
-      try {
-        const response = await withTimeout(
-          fetchFn(new URL('/session/status', baseUrl).toString(), {
-            headers: directoryHeaders(directory, authHeaders),
-          }),
-          timeoutMs,
-        );
-        if (response.ok !== true) {
-          return { statuses: new Map(), error: 'session.status failed' };
-        }
-        const data = await withTimeout(
-          Promise.resolve(response.json?.()),
-          timeoutMs,
-        );
-        if (!isRecord(data) || Array.isArray(data)) {
-          return {
-            statuses: new Map(),
-            error: 'invalid session-status response',
-          };
-        }
-        const statuses = new Map<string, SessionRuntimeStatus>();
-        for (const [sessionId, value] of Object.entries(data)) {
-          const type = isRecord(value) ? value.type : undefined;
-          if (type === 'busy' || type === 'retry' || type === 'idle') {
-            statuses.set(sessionId, type);
-          }
-        }
-        return { statuses };
-      } catch (error) {
-        return {
-          statuses: new Map(),
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    },
-  };
-}
-
-function createSessionListReader(
-  baseUrl: string,
-  fetchFn: FetchLike | undefined,
-  timeoutMs = DEFAULT_LIST_TIMEOUT_MS,
-  authHeaders: Record<string, string> = {},
-): SessionListReader {
-  return {
-    async listSessions(directory, parentID) {
-      if (typeof fetchFn !== 'function') {
-        return { sessions: [], error: 'fetch unavailable' };
-      }
-      try {
-        const response = await withTimeout(
-          fetchFn(
-            new URL(
-              `/session/${encodeURIComponent(parentID)}/children`,
-              baseUrl,
-            ).toString(),
-            {
-              headers: directoryHeaders(directory, authHeaders),
-            },
-          ),
-          timeoutMs,
-        );
-        if (response.ok !== true) {
-          return { sessions: [], error: 'session.list failed' };
-        }
-        const data = await withTimeout(
-          Promise.resolve(response.json?.()),
-          timeoutMs,
-        );
-        if (!Array.isArray(data)) {
-          return { sessions: [], error: 'invalid session-list response' };
-        }
-        const sessions: SessionListEntry[] = [];
-        for (const entry of data) {
-          if (!isRecord(entry)) continue;
-          if (typeof entry.id !== 'string') continue;
-          const subagentType =
-            typeof entry.agent === 'string' && entry.agent.length > 0
-              ? entry.agent
-              : undefined;
-          sessions.push(
-            subagentType === undefined
-              ? { sessionId: entry.id }
-              : { sessionId: entry.id, subagentType },
-          );
-        }
-        return { sessions };
-      } catch (error) {
-        return {
-          sessions: [],
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    },
-  };
-}
-
-/**
- * FR-8 terminal-session probe: positive evidence only. `session.get` is
- * directory-independent (verified against a live 1.18.30 server: 200 for an
- * existing session, 404 `NotFoundError` after deletion), so a leftover pane
- * from any project can be judged safely. Every other outcome (missing API,
- * transport error, non-404 failure) fails closed and keeps the pane.
- */
-function createSessionTerminalProbe(
-  client: unknown,
-  timeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
-): (childSessionId: string) => Promise<boolean> {
-  return async (childSessionId: string): Promise<boolean> => {
-    const session = (client as { session?: { get?: unknown } } | null)?.session;
-    const get = session?.get;
-    if (typeof get !== 'function') return false;
-    try {
-      const response = await withTimeout(
-        Promise.resolve(
-          (get as (input: { sessionID: string }) => unknown).call(session, {
-            sessionID: childSessionId,
-          }),
-        ),
-        timeoutMs,
-      );
-      if (!isRecord(response)) return false;
-      // A returned session object is proof the session still exists.
-      if (isRecord(response.data)) return false;
-      const httpStatus = isRecord(response.response)
-        ? response.response.status
-        : undefined;
-      if (httpStatus === 404) return true;
-      const error = response.error;
-      return (
-        isRecord(error) &&
-        (error.status === 404 || error.name === 'NotFoundError')
-      );
-    } catch {
-      return false;
-    }
-  };
-}
-
-async function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('session read timed out')),
-          timeoutMs,
-        );
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }

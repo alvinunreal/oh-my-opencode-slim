@@ -1308,7 +1308,7 @@ function classifyPermissionIdentity(
  * and, for each plugin-managed child session (parentID present AND the
  * child's agent is plugin-defined — the v2-local equivalent of the
  * event-router's `shouldManageSession(parent)` gate, since session agent
- * metadata lives inside the v1 factory), installs the child agent's
+ * metadata lives inside the plugin factory), installs the child agent's
  * task-policy as ordered session-scoped rules via
  * `session.update({sessionID, permissions})` exactly once per sessionID
  * (duplicate event delivery is idempotent).
@@ -2390,9 +2390,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
     const directory = resolveV2Directory(ctx);
     // Validate the host-specific config before claiming a location or wiring
     // any registration. Unsupported positive limits must fail setup, not degrade.
-    const startupConfigSnapshot = readPluginConfigSnapshot(directory, {
-      hostFlavor: 'v2',
-    });
+    const startupConfigSnapshot = readPluginConfigSnapshot(directory);
     const preFlightConfig = startupConfigSnapshot.config;
     const featureGates = resolveFeatureGates(preFlightConfig);
     const presetRoutingEnabled = featureGates.presetRouting;
@@ -3944,7 +3942,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             disposers.push(() => reg.dispose());
           }
           // Before owns the admission captures; after must still run its
-          // cleanup when the v1 factory has no post-tool consumers. Without
+          // cleanup when the plugin factory has no post-tool consumers. Without
           // captures (`off`) an empty after hook would be pure overhead.
           if (after || (before && captures)) {
             const reg = await ctx.tool.hook('execute.after', async (event) => {

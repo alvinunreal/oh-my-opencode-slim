@@ -47,13 +47,12 @@ describe('v2 TUI entry graph', () => {
   test('reads the gates from the light module and defers the implementation', () => {
     const specifiers = staticImports(ENTRY_SOURCE);
     expect(specifiers).toContain('../tui-gates');
-    // Both contracts (v1 factory, v2 setup) load the implementation lazily.
     expect(ENTRY_SOURCE.match(/await import\('\.\/tui-impl'\)/g)).toHaveLength(
       1,
     );
   });
 
-  test('keeps the dual contract shape', () => {
+  test('exposes only the setup contract', () => {
     expect(tuiPlugin.id).toBe('oh-my-opencode-slim:tui');
     expect(tuiPlugin).not.toHaveProperty('tui');
     expect(typeof tuiPlugin.setup).toBe('function');

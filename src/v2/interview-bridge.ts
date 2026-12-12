@@ -159,7 +159,7 @@ export function createV2InterviewBridge(
     },
   };
 
-  const pluginContext = { directory: resolveV2Directory(ctx) } as never;
+  const pluginContext = { directory: resolveV2Directory(ctx) };
   const manager = createInterviewManager(
     pluginContext,
     { interview: config } as PluginConfig,
@@ -167,7 +167,6 @@ export function createV2InterviewBridge(
       runtime,
       sessionClient: { list: createSessionListShim(methods) } as never,
       server: options.server,
-      hostFlavor: 'v2',
     },
   );
   const { service } = manager;

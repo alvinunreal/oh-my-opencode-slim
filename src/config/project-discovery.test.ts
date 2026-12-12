@@ -21,7 +21,7 @@ import {
 import { discoverProjectLocalSkillNames } from './project-skills';
 import { RuntimeConfig } from './runtime';
 
-describe('host-aware project discovery', () => {
+describe('project discovery', () => {
   let root: string;
   let home: string;
   let repository: string;
@@ -96,43 +96,13 @@ describe('host-aware project discovery', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test('v1 includes its Git worktree boundary but ignores layers above it', () => {
-    expect(getProjectConfigDirectories(worktree)).toEqual([
-      path.join(worktree, '.opencode'),
-    ]);
-    expect(loadPluginConfig(worktree).agents?.oracle).toMatchObject({
-      model: 'test/global',
-      variant: 'high',
-    });
-    expect(
-      loadAgentPrompt('oracle', { projectDirectory: worktree }).prompt,
-    ).toBe('global prompt');
-    expect(discoverProjectLocalSkillNames(worktree)).toEqual(['local']);
-    expect(getAllConfiguredPresets(worktree).shared).toBeUndefined();
-    expect(getPluginConfigCandidates(worktree).project).toHaveLength(2);
-    const runtime = RuntimeConfig.createDetached(
-      worktree,
-      loadPluginConfig(worktree),
-    );
-    expect(runtime.agents().oracle?.skills).not.toContain('shared');
-  });
-
-  test('v1 stops at a Git directory as well as a linked-worktree file', () => {
-    const nested = path.join(repository, 'packages', 'backend');
-    fs.mkdirSync(nested, { recursive: true });
-    const directories = getProjectConfigDirectories(nested, 'v1');
-    expect(directories[0]).toBe(path.join(repository, '.opencode'));
-    expect(directories.at(-1)).toBe(path.join(nested, '.opencode'));
-    expect(directories).not.toContain(path.join(home, '.opencode'));
-  });
-
   test('v2 searches through root and inherits home project layers over user config', () => {
-    const directories = getProjectConfigDirectories(worktree, 'v2');
+    const directories = getProjectConfigDirectories(worktree);
     expect(directories[0]).toBe(
       path.join(path.parse(worktree).root, '.opencode'),
     );
     expect(directories).toContain(path.join(home, '.opencode'));
-    const config = loadPluginConfig(worktree, { hostFlavor: 'v2' });
+    const config = loadPluginConfig(worktree);
     expect(config.agents?.oracle).toMatchObject({
       model: 'test/home',
       variant: 'high',
@@ -140,21 +110,20 @@ describe('host-aware project discovery', () => {
     expect(
       loadAgentPrompt('oracle', {
         projectDirectory: worktree,
-        hostFlavor: 'v2',
       }).prompt,
     ).toBe('home prompt');
-    expect(discoverProjectLocalSkillNames(worktree, 'v2')).toEqual([
+    expect(discoverProjectLocalSkillNames(worktree)).toEqual([
       'local',
       'shared',
     ]);
-    expect(getAllConfiguredPresets(worktree, 'v2').shared).toBeDefined();
+    expect(getAllConfiguredPresets(worktree).shared).toBeDefined();
     expect(getV2WatchCandidates(worktree)).toContain(
       path.join(home, '.opencode', 'oh-my-opencode-slim.json'),
     );
-    const runtime = RuntimeConfig.createDetached(worktree, config, 'v2');
+    const runtime = RuntimeConfig.createDetached(worktree, config);
     expect(runtime.agents().oracle?.skills).toContain('shared');
     RuntimeConfig.get(worktree);
-    RuntimeConfig.init(worktree, config, 'v2');
+    RuntimeConfig.init(worktree, config);
     expect(RuntimeConfig.get(worktree).agents().oracle?.skills).toContain(
       'shared',
     );
@@ -163,60 +132,47 @@ describe('host-aware project discovery', () => {
   test('v2 project-disable flag controls discovery and writes with host precedence', () => {
     process.env.OPENCODE_CONFIG_PROJECT_DISABLE = 'true';
     process.env.OPENCODE_DISABLE_PROJECT_CONFIG = 'false';
-    const config = loadPluginConfig(worktree, { hostFlavor: 'v2' });
+    const config = loadPluginConfig(worktree);
     expect(config.agents?.oracle?.model).toBe('test/global');
     expect(
       loadAgentPrompt('oracle', {
         projectDirectory: worktree,
-        hostFlavor: 'v2',
       }).prompt,
     ).toBe('global prompt');
-    expect(discoverProjectLocalSkillNames(worktree, 'v2')).toEqual([]);
+    expect(discoverProjectLocalSkillNames(worktree)).toEqual([]);
     expect(
       switchPresetOnDisk(worktree, 'shared', config, {
         scope: 'project',
-        hostFlavor: 'v2',
       }).ok,
     ).toBe(false);
-    expect(clearProjectPresetOnDisk(worktree, 'v2').ok).toBe(false);
-    expect(
-      loadPluginConfig(worktree, { hostFlavor: 'v1' }).agents?.oracle,
-    ).toMatchObject({ variant: 'high' });
-
+    expect(clearProjectPresetOnDisk(worktree).ok).toBe(false);
     process.env.OPENCODE_CONFIG_PROJECT_DISABLE = 'false';
     process.env.OPENCODE_DISABLE_PROJECT_CONFIG = 'true';
-    expect(
-      loadPluginConfig(worktree, { hostFlavor: 'v2' }).agents?.oracle,
-    ).toMatchObject({ model: 'test/home', variant: 'high' });
-    expect(getProjectConfigDirectories(worktree, 'v1')).toEqual([]);
+    expect(loadPluginConfig(worktree).agents?.oracle).toMatchObject({
+      model: 'test/home',
+      variant: 'high',
+    });
   });
 
   for (const flag of ['true', 'TRUE', '1']) {
     test(`disabling project config (${flag}) suppresses every project discovery surface`, () => {
       process.env.OPENCODE_DISABLE_PROJECT_CONFIG = flag;
-      for (const hostFlavor of ['v1', 'v2']) {
-        expect(getProjectConfigDirectories(worktree, hostFlavor)).toEqual([]);
-        expect(findPluginConfigPaths(worktree, hostFlavor)).toMatchObject({
-          projectConfigPath: null,
-          projectConfigPaths: [],
-        });
-        expect(getPluginConfigCandidates(worktree, hostFlavor).project).toEqual(
-          [],
-        );
-        expect(
-          loadPluginConfig(worktree, { hostFlavor }).agents?.oracle?.model,
-        ).toBe('test/global');
-        expect(
-          loadAgentPrompt('oracle', { projectDirectory: worktree, hostFlavor })
-            .prompt,
-        ).toBe('global prompt');
-        expect(discoverProjectLocalSkillNames(worktree, hostFlavor)).toEqual(
-          [],
-        );
-        expect(
-          getAllConfiguredPresets(worktree, hostFlavor).shared,
-        ).toBeUndefined();
-      }
+
+      expect(getProjectConfigDirectories(worktree)).toEqual([]);
+      expect(findPluginConfigPaths(worktree)).toMatchObject({
+        projectConfigPath: null,
+        projectConfigPaths: [],
+      });
+      expect(getPluginConfigCandidates(worktree).project).toEqual([]);
+      expect(loadPluginConfig(worktree).agents?.oracle?.model).toBe(
+        'test/global',
+      );
+      expect(
+        loadAgentPrompt('oracle', { projectDirectory: worktree }).prompt,
+      ).toBe('global prompt');
+      expect(discoverProjectLocalSkillNames(worktree)).toEqual([]);
+      expect(getAllConfiguredPresets(worktree).shared).toBeUndefined();
+
       expect(getV2WatchCandidates(worktree)).not.toContain(
         path.join(worktree, '.opencode', 'oh-my-opencode-slim.json'),
       );
@@ -236,7 +192,6 @@ describe('host-aware project discovery', () => {
     );
     const warnings: ConfigLoadWarning[] = [];
     loadPluginConfig(worktree, {
-      hostFlavor: 'v2',
       silent: true,
       onWarning: (warning) => warnings.push(warning),
     });
@@ -244,12 +199,9 @@ describe('host-aware project discovery', () => {
     expect(warnings[0]).toMatchObject({ path: source, kind: 'invalid-schema' });
   });
 
-  test('marketplace preflight follows the supplied host boundary', () => {
+  test('marketplace preflight sees inherited presets above the worktree', () => {
     expect(() =>
       preflightMarketplaceAgentActivation(worktree, 'project', 'shared'),
-    ).toThrow();
-    expect(() =>
-      preflightMarketplaceAgentActivation(worktree, 'project', 'shared', 'v2'),
     ).not.toThrow();
   });
 
@@ -264,8 +216,8 @@ describe('host-aware project discovery', () => {
     const result = switchPresetOnDisk(
       worktree,
       'shared',
-      loadPluginConfig(worktree, { hostFlavor: 'v2' }),
-      { scope: 'project', hostFlavor: 'v2' },
+      loadPluginConfig(worktree),
+      { scope: 'project' },
     );
     expect(result.ok).toBe(true);
     expect(fs.readFileSync(ancestorPath, 'utf-8')).toBe(original);
@@ -301,31 +253,26 @@ describe('host-aware project discovery', () => {
     fs.mkdirSync(nested);
     for (const flag of ['true', 'TRUE', '1']) {
       process.env.OPENCODE_DISABLE_PROJECT_CONFIG = flag;
-      for (const hostFlavor of ['v1', 'v2']) {
-        const config = loadPluginConfig(worktree, { hostFlavor });
-        for (const directory of [worktree, nested]) {
-          const result = switchPresetOnDisk(directory, 'global-b', config, {
-            scope: 'project',
-            hostFlavor,
-          });
-          expect(result.ok).toBe(false);
-          expect(result.message).toContain('OPENCODE_DISABLE_PROJECT_CONFIG');
-          expect(clearProjectPresetOnDisk(directory, hostFlavor).ok).toBe(
-            false,
-          );
-        }
-        expect(fs.readFileSync(localPath, 'utf-8')).toBe(original);
-        expect(fs.existsSync(path.join(nested, '.opencode'))).toBe(false);
-        expect(
-          switchPresetOnDisk(worktree, 'global-b', config, {
-            scope: 'global',
-            hostFlavor,
-          }).ok,
-        ).toBe(true);
-        expect(JSON.parse(fs.readFileSync(userPath, 'utf-8')).preset).toBe(
-          'global-b',
-        );
+
+      const config = loadPluginConfig(worktree);
+      for (const directory of [worktree, nested]) {
+        const result = switchPresetOnDisk(directory, 'global-b', config, {
+          scope: 'project',
+        });
+        expect(result.ok).toBe(false);
+        expect(result.message).toContain('OPENCODE_DISABLE_PROJECT_CONFIG');
+        expect(clearProjectPresetOnDisk(directory).ok).toBe(false);
       }
+      expect(fs.readFileSync(localPath, 'utf-8')).toBe(original);
+      expect(fs.existsSync(path.join(nested, '.opencode'))).toBe(false);
+      expect(
+        switchPresetOnDisk(worktree, 'global-b', config, {
+          scope: 'global',
+        }).ok,
+      ).toBe(true);
+      expect(JSON.parse(fs.readFileSync(userPath, 'utf-8')).preset).toBe(
+        'global-b',
+      );
     }
   });
 
@@ -363,15 +310,13 @@ describe('host-aware project discovery', () => {
       else fs.unlinkSync(localPath);
       const ancestorBefore = fs.readFileSync(ancestorPath, 'utf-8');
       const userBefore = fs.readFileSync(userPath, 'utf-8');
-      const result = clearProjectPresetOnDisk(worktree, 'v2');
+      const result = clearProjectPresetOnDisk(worktree);
       expect(result.ok).toBe(true);
       expect(result.presetName).toBe('shared');
       expect(result.message).toContain('preset "shared"');
       expect(result.message).toContain('ancestor');
-      expect(getPresetSelectionState(worktree, 'v2').effective).toBe('shared');
-      expect(loadPluginConfig(worktree, { hostFlavor: 'v2' }).preset).toBe(
-        'shared',
-      );
+      expect(getPresetSelectionState(worktree).effective).toBe('shared');
+      expect(loadPluginConfig(worktree).preset).toBe('shared');
       expect(fs.readFileSync(ancestorPath, 'utf-8')).toBe(ancestorBefore);
       expect(fs.readFileSync(userPath, 'utf-8')).toBe(userBefore);
       if (localPin)
@@ -380,7 +325,7 @@ describe('host-aware project discovery', () => {
         });
       else expect(fs.existsSync(localPath)).toBe(false);
       expect(clearProjectPresetOnDisk(worktree).message).toContain(
-        'global configuration',
+        'ancestor project configuration',
       );
     });
   }

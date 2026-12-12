@@ -51,7 +51,7 @@ describe('readPluginConfigSnapshot', () => {
     const configPath = writeUserConfig({
       backgroundJobs: { orchestratorWake: { intervalMs: 60000 } },
     });
-    const v2 = readPluginConfigSnapshot(projectDir, { hostFlavor: 'v2' });
+    const v2 = readPluginConfigSnapshot(projectDir);
     expect(v2.warnings).toEqual([
       expect.objectContaining({
         path: configPath,

@@ -1227,9 +1227,9 @@ describe('v2 client shim delegation', () => {
     expect(session.status).toBeUndefined();
   });
 
-  test('hostFlavor, project, and directory come from location', () => {
+  test('project, and directory come from location', () => {
     const input = buildPluginInput(makeCtx({}));
-    expect(input.hostFlavor).toBe('v2');
+
     expect(input.project).toEqual({ id: 'proj_1', directory: '/proj' });
     expect(input.directory).toBe('/proj');
     expect(input.worktree).toBe('/proj');

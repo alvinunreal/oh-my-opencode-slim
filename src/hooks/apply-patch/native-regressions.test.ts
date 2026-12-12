@@ -73,7 +73,6 @@ const accepted: Accepted[] = [
       '*** Delete File: d.txt',
       '',
       '*** Update File: a.txt',
-      '',
       '@@',
       '-a',
       '+A',
@@ -239,7 +238,7 @@ const accepted: Accepted[] = [
     'N4 EOF insertion preserves interior and final blanks',
     { 'a.txt': 'a\n\nb\n\n' },
     patch('*** Update File: a.txt', '@@', '+X', '*** End of File'),
-    { 'a.txt': 'a\n\nb\nX\n' },
+    { 'a.txt': 'a\n\nb\n\nX\n' },
   ],
   [
     'N10 stacked @@ context matches native',
@@ -271,7 +270,8 @@ const accepted: Accepted[] = [
     'F1 EOF append keeps a blank-ended file native-exact',
     { 'a.txt': 'a\n\n' },
     patch('*** Update File: a.txt', '@@', '+b', '+', '*** End of File'),
-    { 'a.txt': 'a\nb\n\n' },
+    { 'a.txt': 'a\n\nb\n\n' },
+    { 'a.txt': 'a\n\nb\n' },
   ],
   [
     'F1b native writer drops one final blank line',
@@ -352,6 +352,12 @@ const accepted: Accepted[] = [
 ];
 
 const blocked: Blocked[] = [
+  [
+    'A blank immediately after the update header is required context',
+    { 'a.txt': 'a\n' },
+    patch('*** Update File: a.txt', '', '@@', '-a', '+A'),
+    'Failed to find expected lines',
+  ],
   [
     'T10 unbounded prefix/suffix deletion',
     { 'a.txt': 'start\nold\nx1\nx2\nx3\nx4\nx5\nx6\nx7\nx8\nend\n' },

@@ -787,7 +787,7 @@ export function buildPluginInput(
   const nativeReportSession = s.get && s.synthetic ? s : undefined;
   return {
     client,
-    hostFlavor: 'v2',
+
     // Host app identity (`'desktop'` under the Electron app's background
     // service, `'opencode'` for the terminal TUI). The Companion uses it to
     // attach the desktop service host, which runs no TUI process (#1993).

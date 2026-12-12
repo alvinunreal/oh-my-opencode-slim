@@ -29,12 +29,9 @@ import {
 import { TASK_REJECTION_INSTRUCTION } from './task-rejection';
 
 const TEST_DIRECTORY = 'runtime-test-agents-index';
-function runtimeFor(
-  config: PluginConfig | undefined = {},
-  hostFlavor?: 'v1' | 'v2',
-) {
+function runtimeFor(config: PluginConfig | undefined = {}) {
   RuntimeConfig.reset(TEST_DIRECTORY);
-  RuntimeConfig.init(TEST_DIRECTORY, config ?? {}, hostFlavor);
+  RuntimeConfig.init(TEST_DIRECTORY, config ?? {});
   return RuntimeConfig.get(TEST_DIRECTORY);
 }
 
@@ -745,7 +742,7 @@ describe('orchestrator agent', () => {
   });
 
   test('orchestrator is allowed to invoke task-control tools', () => {
-    const agents = createAgents(runtimeFor({}, 'v2'), { hostFlavor: 'v2' });
+    const agents = createAgents(runtimeFor({}));
     const orchestrator = agents.find((a) => a.name === 'orchestrator');
     const permission = (
       orchestrator as { config: { permission: Record<string, unknown> } }
@@ -851,10 +848,7 @@ describe('orchestrator agent', () => {
 
   test('v2 task_report grants follow native tool availability', () => {
     // V2 native registers task_report by default.
-    const v2Native = createAgents(
-      runtimeFor({ council: councilConfig() }, 'v2'),
-      { hostFlavor: 'v2' },
-    );
+    const v2Native = createAgents(runtimeFor({ council: councilConfig() }));
     expect(permissionsOf(v2Native, 'orchestrator').task_report).toBe('deny');
     expect(permissionsOf(v2Native, 'explorer').task_report).toBe('allow');
     expect(permissionsOf(v2Native, 'council').task_report).toBe('deny');
@@ -862,45 +856,33 @@ describe('orchestrator agent', () => {
 
     // V2 mode: off registers no task tools, so task_report is unregistered.
     const v2Off = createAgents(
-      runtimeFor(
-        { council: councilConfig(), backgroundJobs: { mode: 'off' } },
-        'v2',
-      ),
-      { hostFlavor: 'v2' },
+      runtimeFor({ council: councilConfig(), backgroundJobs: { mode: 'off' } }),
     );
     expect(permissionsOf(v2Off, 'explorer').task_report).toBe('deny');
   });
 
   test('task_report honors explicit agent permissions but nonexistent tools stay unregistered', () => {
     const agents = createAgents(
-      runtimeFor(
-        {
-          agents: {
-            explorer: { permission: { task_report: 'deny' } },
-            orchestrator: { permission: { task_report: 'allow' } },
-          },
+      runtimeFor({
+        agents: {
+          explorer: { permission: { task_report: 'deny' } },
+          orchestrator: { permission: { task_report: 'allow' } },
         },
-        'v2',
-      ),
-      { hostFlavor: 'v2' },
+      }),
     );
     expect(permissionsOf(agents, 'explorer').task_report).toBe('deny');
     expect(permissionsOf(agents, 'orchestrator').task_report).toBe('allow');
 
-    // Explicit allow on V1 or disabled tool still keeps user stance in definition
-    // without claiming registration.
-    const v1Explicit = createAgents(
-      runtimeFor(
-        {
-          agents: {
-            explorer: { permission: { task_report: 'allow' } },
-          },
+    // Keep an explicit allow in the definition when the tool is disabled.
+    const explicit = createAgents(
+      runtimeFor({
+        disabled_tools: ['task_report'],
+        agents: {
+          explorer: { permission: { task_report: 'allow' } },
         },
-        'v1',
-      ),
-      { hostFlavor: 'v1' },
+      }),
     );
-    expect(permissionsOf(v1Explicit, 'explorer').task_report).toBe('allow');
+    expect(permissionsOf(explicit, 'explorer').task_report).toBe('allow');
   });
 
   test('interview_submit_state honors an explicit agent permission', () => {
@@ -1226,7 +1208,7 @@ describe('tool permissions', () => {
   });
 
   test('oracle is denied access to task-control tools by default', () => {
-    const agents = createAgents(runtimeFor({}, 'v2'), { hostFlavor: 'v2' });
+    const agents = createAgents(runtimeFor({}));
     const oracle = agents.find((a) => a.name === 'oracle');
     const permission = (
       oracle as { config: { permission: Record<string, unknown> } }
@@ -1369,7 +1351,7 @@ describe('tool permissions', () => {
   });
 
   test('observer remains read-only after default permissions are applied', () => {
-    const agents = createAgents(runtimeFor({ disabled_agents: [] }, 'v2'));
+    const agents = createAgents(runtimeFor({ disabled_agents: [] }));
     const observer = agents.find((agent) => agent.name === 'observer');
     const permission = observer?.config.permission as Record<
       string,
@@ -1405,7 +1387,7 @@ describe('tool permissions', () => {
     expect(permission.write).toBe('deny');
     expect(permission.apply_patch).toBe('deny');
     expect(permission.ast_grep_replace).toBe('deny');
-    // Default (v1 or observer disabled) keeps the pre-PR blanket deny; the
+    // With Observer disabled, keep the blanket deny. The
     // observer-only pattern is pinned by councillor.test with enabled=true.
     expect(permission.task).toBe('deny');
   });
@@ -1437,8 +1419,7 @@ describe('generated default permission availability', () => {
 
   test('disabled task controls omit primary allows but keep every deny', () => {
     const agents = createAgents(
-      runtimeFor({ disabled_tools: ['task_cancel', 'task_reply'] }, 'v2'),
-      { hostFlavor: 'v2' },
+      runtimeFor({ disabled_tools: ['task_cancel', 'task_reply'] }),
     );
     const orchestrator = permissionsOf(agents, 'orchestrator');
     expect(Object.hasOwn(orchestrator, 'task_cancel')).toBe(false);
@@ -1451,8 +1432,7 @@ describe('generated default permission availability', () => {
 
   test('native lifecycle registers task-control defaults', () => {
     const agents = createAgents(
-      runtimeFor({ backgroundJobs: { mode: 'native' } }, 'v2'),
-      { hostFlavor: 'v2' },
+      runtimeFor({ backgroundJobs: { mode: 'native' } }),
     );
     const orchestrator = permissionsOf(agents, 'orchestrator');
     expect(orchestrator.task_cancel).toBe('allow');
@@ -1462,7 +1442,7 @@ describe('generated default permission availability', () => {
   });
 
   test('v2 omits v1-only controls and wait_for_user defaults', () => {
-    const agents = createAgents(runtimeFor({}, 'v2'), { hostFlavor: 'v2' });
+    const agents = createAgents(runtimeFor({}));
     const orchestrator = permissionsOf(agents, 'orchestrator');
     expect(orchestrator.task_cancel).toBe('allow');
     expect(orchestrator.task_status).toBe('allow');
@@ -1481,36 +1461,32 @@ describe('generated default permission availability', () => {
 
   test.each([
     {
-      hostFlavor: 'v2',
       mode: 'native',
       disabled: [],
       reply: true,
       report: true,
     },
     {
-      hostFlavor: 'v2',
       mode: 'native',
       disabled: ['task_reply'],
       reply: false,
       report: true,
     },
     {
-      hostFlavor: 'v2',
       mode: 'native',
       disabled: ['task_report'],
       reply: true,
       report: false,
     },
     {
-      hostFlavor: 'v2',
       mode: 'off',
       disabled: [],
       reply: false,
       report: false,
     },
   ] as const)(
-    '$hostFlavor $mode reply/report grants follow actual tool availability ($disabled)',
-    ({ hostFlavor, mode, disabled, reply, report }) => {
+    '$mode reply/report grants follow actual tool availability ($disabled)',
+    ({ mode, disabled, reply, report }) => {
       const agents = createAgents(
         runtimeFor(
           PluginConfigSchema.parse({
@@ -1520,9 +1496,7 @@ describe('generated default permission availability', () => {
               reviewer: { model: 'test/reviewer' },
             },
           }),
-          hostFlavor,
         ),
-        { hostFlavor },
       );
       const orchestrator = permissionsOf(agents, 'orchestrator');
       expect(orchestrator.task_reply).toBe(reply ? 'allow' : undefined);
@@ -1538,18 +1512,14 @@ describe('generated default permission availability', () => {
 
   test('explicit reply/report permissions survive disabled V2 native tools', () => {
     const agents = createAgents(
-      runtimeFor(
-        {
-          backgroundJobs: { mode: 'native' },
-          disabled_tools: ['task_reply', 'task_report'],
-          agents: {
-            orchestrator: { permission: { task_reply: 'ask' } },
-            explorer: { permission: { task_report: 'allow' } },
-          },
+      runtimeFor({
+        backgroundJobs: { mode: 'native' },
+        disabled_tools: ['task_reply', 'task_report'],
+        agents: {
+          orchestrator: { permission: { task_reply: 'ask' } },
+          explorer: { permission: { task_report: 'allow' } },
         },
-        'v2',
-      ),
-      { hostFlavor: 'v2' },
+      }),
     );
     expect(permissionsOf(agents, 'orchestrator').task_reply).toBe('ask');
     expect(permissionsOf(agents, 'explorer').task_report).toBe('allow');
@@ -1660,9 +1630,7 @@ describe('generated default permission availability', () => {
   });
 
   test('enabled generations keep the role permission stance', () => {
-    const agents = createAgents(runtimeFor({ disabled_agents: [] }, 'v2'), {
-      hostFlavor: 'v2',
-    });
+    const agents = createAgents(runtimeFor({ disabled_agents: [] }), {});
     const orchestrator = permissionsOf(agents, 'orchestrator');
     expect(orchestrator.task_cancel).toBe('allow');
     expect(orchestrator.task_reply).toBe('allow');
@@ -2937,7 +2905,7 @@ describe('visual read instruction injection', () => {
       agents: { reviewer: { model: 'openai/gpt-5.5' } },
       council: councilConfig(),
     };
-    const agents = createAgents(runtimeFor(config, 'v2'), { hostFlavor: 'v2' });
+    const agents = createAgents(runtimeFor(config));
     for (const name of [
       'oracle',
       'explorer',
@@ -2962,12 +2930,10 @@ describe('visual read instruction injection', () => {
       agents: { explorer: { permission: { task: 'deny' } } },
     };
     const enabled = createAgents(
-      runtimeFor({ ...config, disabled_agents: [] }, 'v2'),
-      { hostFlavor: 'v2' },
+      runtimeFor({ ...config, disabled_agents: [] }),
     );
     const disabledSet = createAgents(
-      runtimeFor({ ...config, disabled_agents: ['observer'] }, 'v2'),
-      { hostFlavor: 'v2' },
+      runtimeFor({ ...config, disabled_agents: ['observer'] }),
     );
     for (const name of ['explorer', 'oracle', 'designer', 'councillor-alpha']) {
       const prompt = enabled.find((agent) => agent.name === name)?.config

@@ -52,7 +52,7 @@ describe('discoverProjectLocalSkillNames', () => {
     writeSkill(worktree, 'local', 'local');
     writeSkill(path.join(workspace, 'sibling'), 'sibling', 'sibling');
 
-    expect(discoverProjectLocalSkillNames(worktree, 'v2')).toEqual([
+    expect(discoverProjectLocalSkillNames(worktree)).toEqual([
       'local',
       'repository',
       'shared',
@@ -78,11 +78,6 @@ describe('discoverProjectLocalSkillNames', () => {
     );
 
     expect(discoverProjectLocalSkillNames(worktree)).toEqual([
-      'nested',
-      'portable',
-      'shared',
-    ]);
-    expect(discoverProjectLocalSkillNames(worktree, 'v2')).toEqual([
       'nested',
       'outside',
       'portable',

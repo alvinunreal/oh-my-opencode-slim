@@ -117,7 +117,6 @@ function createTools(
     input: {
       directory: '/test/project',
       client,
-      hostFlavor: 'v2',
     } as never,
     ...(options?.abortTimeoutMs !== undefined
       ? { abortTimeoutMs: options.abortTimeoutMs }

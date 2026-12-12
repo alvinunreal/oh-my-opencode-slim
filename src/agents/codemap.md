@@ -66,7 +66,7 @@ const protoSubAgents = Object.entries(SUBAGENT_FACTORIES)
 const builtInSubAgents = protoSubAgents.map((agent) => {
   const override = getOverrideFromAgents(config, agent.name);
   if (override) applyOverrides(agent, override);
-  applyDefaultPermissions(agent, registeredTools, override?.skills, runtime, hostFlavor);
+  applyDefaultPermissions(agent, registeredTools, override?.skills, runtime);
   return agent;
 });
 

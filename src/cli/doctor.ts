@@ -113,7 +113,6 @@ function collectMultiplexerIssues(rawConfig: unknown): z.ZodIssue[] {
 function checkConfigFile(
   scope: 'user' | 'project',
   configPath: string | null,
-  hostFlavor: string | undefined,
 ): ConfigCheckResult {
   if (configPath === null) {
     return { scope, path: null, exists: false, ok: true };
@@ -141,7 +140,7 @@ function checkConfigFile(
     const rawConfig = parseJsonConfigText(
       interpolateEnvironmentVariables(stripComments(content)),
     );
-    validateExplicitHostConfig(rawConfig, hostFlavor);
+    validateExplicitHostConfig(rawConfig);
     // Normalize disabled_* keys exactly like the loader does before schema
     // validation, so a string value (e.g. "explorer") is not diagnosed as a
     // false invalid-schema error. Report each normalization to the user.
@@ -273,16 +272,13 @@ function checkPreset(
   return { preset: presetName, ok: true };
 }
 
-export function runDoctorCheck(cwd: string, hostFlavor = 'v2'): DoctorResult {
-  const { userConfigPath, projectConfigPaths } = findPluginConfigPaths(
-    cwd,
-    hostFlavor,
-  );
+export function runDoctorCheck(cwd: string): DoctorResult {
+  const { userConfigPath, projectConfigPaths } = findPluginConfigPaths(cwd);
 
-  const userCheck = checkConfigFile('user', userConfigPath, hostFlavor);
+  const userCheck = checkConfigFile('user', userConfigPath);
   const projectChecks = (
     projectConfigPaths.length > 0 ? projectConfigPaths : [null]
-  ).map((configPath) => checkConfigFile('project', configPath, hostFlavor));
+  ).map((configPath) => checkConfigFile('project', configPath));
   const configs = [userCheck, ...projectChecks];
 
   const hasInvalidConfig = configs.some((c) => !c.ok);

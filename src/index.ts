@@ -348,7 +348,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   // (built-ins merged in); without this, those built-ins would be misread
   // as user-authored and pruned from the live export (issue #1290).
   let injectedMcps: Record<string, unknown> = {};
-  const hostFlavor = 'v2';
+
   let instanceDisposed = false;
   let companionStartupAbort: AbortController | undefined;
   const marketplaceLeaseAbort = new AbortController();
@@ -631,8 +631,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         ctx as Parameters<Plugin>[0] & {
           pluginConfigSnapshot?: PluginConfigSnapshot;
         }
-      ).pluginConfigSnapshot ??
-      readPluginConfigSnapshot(ctx.directory, { hostFlavor });
+      ).pluginConfigSnapshot ?? readPluginConfigSnapshot(ctx.directory);
     for (const warning of startupConfigSnapshot.warnings) {
       log('[plugin] config warning', warning);
       console.warn(
@@ -645,7 +644,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     // config. The runtime preset reapplication below mutates `config` for
     // legacy consumers; RuntimeConfig keeps the pre-mutation snapshot and
     // derives preset/runtime state through its own getters.
-    const runtimeConfig = RuntimeConfig.init(ctx.directory, config, hostFlavor);
+    const runtimeConfig = RuntimeConfig.init(ctx.directory, config);
     releaseRuntimeConfig = runtimeConfig.acquire();
 
     // Safety net: instance disposal reruns the plugin factory and rebuilds
@@ -726,7 +725,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
     agentDefs = createAgents(runtime, {
       projectDirectory: ctx.directory,
-      hostFlavor,
     });
     agents = getAgentConfigsFromDefinitions(runtime, agentDefs);
 
@@ -894,7 +892,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         './companion/manager'
       );
       // Host app identity threaded from the v2 setup (`ctx.app.name`);
-      // undefined on hosts that do not report one (v1 entry, reduced hosts).
+      // undefined on hosts that do not report one (reduced hosts).
       const hostAppName = (
         ctx as Parameters<Plugin>[0] & { hostAppName?: string }
       ).hostAppName;
@@ -902,7 +900,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         companionSessionIdForDirectory(ctx.directory),
         ctx.directory,
         runtime.companion,
-        hostFlavor,
         startupConfigSnapshot,
         hostAppName,
       );
@@ -1079,7 +1076,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     marketplaceImplementation = implementation;
     marketplaceService = new MarketplaceService({
       projectDir: ctx.directory,
-      hostFlavor,
       pluginVersion: getBuildInfo().version,
       getLivePackages: () => {
         if (registryRetired || !resolvedAgentRegistry) return undefined;
@@ -1087,9 +1083,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       },
       getPresetOverride: () => runtime.getRuntimePreset() ?? undefined,
       getDesiredState: (packageInspection, availableSkillNames) => {
-        const snapshot = readPluginConfigSnapshot(ctx.directory, {
-          hostFlavor,
-        });
+        const snapshot = readPluginConfigSnapshot(ctx.directory);
         const freshConfig = snapshot.config;
         const runtimePreset = runtime.resolveRuntimePreset(freshConfig);
         const desiredPackageIds = resolveDesiredMarketplacePackageIds(
@@ -1179,7 +1173,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         const freshRuntime = RuntimeConfig.createDetached(
           ctx.directory,
           freshConfig,
-          hostFlavor,
         );
         freshRuntime.captureHostConfig(latestHostSnapshot ?? {});
         if (runtimePreset) freshRuntime.setRuntimePreset(runtimePreset);
@@ -1189,7 +1182,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
             hostSnapshot: latestHostSnapshot,
             nativePermissionsByAgent: latestNativePermissionsByAgent,
             projectDirectory: ctx.directory,
-            hostFlavor,
             pluginMcps: freshPluginMcps,
             marketplace: {
               implementation,
@@ -1264,7 +1256,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           hostSnapshot,
           definitions: agentDefs,
           projectDirectory: ctx.directory,
-          hostFlavor,
           pluginMcps: mcps,
           nativePermissionsByAgent,
           ...(marketplaceImplementation && marketplaceService
@@ -1432,7 +1423,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       const snapshot =
         options?.configSnapshot ??
         readPluginConfigSnapshot(ctx.directory, {
-          hostFlavor,
           fresh: true,
           ...(options?.presetName ? { presetName: options.presetName } : {}),
         });
@@ -1471,7 +1461,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       const freshRuntime = RuntimeConfig.createDetached(
         ctx.directory,
         freshConfig,
-        hostFlavor,
       );
       const hostSnapshot = runtime.host();
       if (hostSnapshot) {
@@ -1489,7 +1478,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       }
       const freshAgentViews = createAgentInferenceViews(freshRuntime, {
         projectDirectory: ctx.directory,
-        hostFlavor,
       });
       const freshAgents = getAgentConfigsFromDefinitions(
         freshRuntime,

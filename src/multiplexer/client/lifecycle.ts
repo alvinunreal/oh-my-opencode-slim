@@ -53,7 +53,7 @@ export interface PaneLifecycleConfig {
   readiness: ReadinessPolicy;
   /**
    * Viewer spawn options, including the in-process `v2-remote` password.
-   * The wiring supplies the surface; adapters default to v1/full TUI.
+   * The wiring supplies the surface; adapters default to the shared service and full TUI.
    */
   viewer?: Pick<
     PaneSpawnOptions,

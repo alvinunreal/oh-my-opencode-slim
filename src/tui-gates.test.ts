@@ -190,7 +190,7 @@ describe('TUI feature gates', () => {
       intervals.callbacks.get(5000)?.();
       expect(reads).toBeGreaterThan(startupReads);
       const afterEdit = reads;
-      expect(readConfigState(env.projectDir, 'v2').presetName).toBe('edited');
+      expect(readConfigState(env.projectDir).presetName).toBe('edited');
       expect(reads).toBe(afterEdit);
     } finally {
       for (const dispose of disposers) await dispose();
@@ -302,19 +302,19 @@ describe('TUI feature gates', () => {
 
   test('surfaces a rejected positive limit and clears it after repair', () => {
     writeUserConfig({ backgroundJobs: { mode: 'off' } });
-    const good = readTuiGates(env.projectDir, 'v2');
+    const good = readTuiGates(env.projectDir);
     writeUserConfig({
       backgroundJobs: { concurrency: { providerConcurrency: { openai: 2 } } },
     });
-    const refused = readTuiGates(env.projectDir, 'v2', true);
+    const refused = readTuiGates(env.projectDir, true);
     expect(refused.readFailed).toBe(false);
     expect(refused.gates.configInvalid).toBe(true);
     expect(refused.fingerprint).not.toBe(good.fingerprint);
-    expect(readTuiGates(env.projectDir, 'v2', true).fingerprint).toBe(
+    expect(readTuiGates(env.projectDir, true).fingerprint).toBe(
       refused.fingerprint,
     );
     writeUserConfig({ backgroundJobs: { mode: 'off' } });
-    const repaired = readTuiGates(env.projectDir, 'v2', true);
+    const repaired = readTuiGates(env.projectDir, true);
     expect(repaired.gates.configInvalid).toBe(false);
     expect(repaired.fingerprint).not.toBe(refused.fingerprint);
   });
@@ -326,13 +326,13 @@ describe('TUI feature gates', () => {
       presets: { kept: { orchestrator: { model: 'openai/gpt-5-mini' } } },
     });
 
-    const off = readTuiGates(env.projectDir, 'v2').gates;
+    const off = readTuiGates(env.projectDir).gates;
     expect(off.presetRouting).toBe(false);
     expect(off.tuiEnabled).toBe(true);
     expect(off.presetName).toBe('kept');
 
     writeUserConfig({ backgroundJobs: { mode: 'native' } });
-    expect(readTuiGates(env.projectDir, 'v2').gates.presetRouting).toBe(true);
+    expect(readTuiGates(env.projectDir).gates.presetRouting).toBe(true);
   });
 
   describe('sidebar polling intervals', () => {
