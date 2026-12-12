@@ -7,6 +7,20 @@ describe('splitListFilter', () => {
       { allow: ['*', 'oracle'], deny: ['explorer', 'librarian'] },
     );
   });
+
+  test('trims hand-edited entries so exclusions cannot fail open', () => {
+    expect(splitListFilter([' * ', ' !explorer', '! librarian '])).toEqual({
+      allow: ['*'],
+      deny: ['explorer', 'librarian'],
+    });
+  });
+
+  test('drops blank entries and a bare `!`', () => {
+    expect(splitListFilter(['', '  ', '!', 'oracle'])).toEqual({
+      allow: ['oracle'],
+      deny: [],
+    });
+  });
 });
 
 describe('matchesListFilter', () => {
@@ -42,5 +56,12 @@ describe('matchesListFilter', () => {
 
   test('an empty list allows nothing', () => {
     expect(matches('oracle', [])).toBe(false);
+  });
+
+  test('whitespace around entries does not change the verdict', () => {
+    expect(matches('explorer', ['*', ' !explorer'])).toBe(false);
+    expect(matches('explorer', ['*', '! explorer'])).toBe(false);
+    expect(matches('oracle', [' oracle '])).toBe(true);
+    expect(matches('oracle', [' * '])).toBe(true);
   });
 });
