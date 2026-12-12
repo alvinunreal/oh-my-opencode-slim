@@ -73,7 +73,15 @@ describe('redactSecretsForLog', () => {
   test('masks credentials after lowercase or uppercase scheme names', () => {
     // Shorter than the 32-char generic run, so only the scheme rule catches it.
     const short = ['abc123', 'def456', 'ghi789'].join('');
-    for (const scheme of ['bearer', 'BEARER', 'BASIC', 'TOKEN']) {
+    for (const scheme of [
+      'bearer',
+      'BEARER',
+      'bEaReR',
+      'BASIC',
+      'bAsIc',
+      'TOKEN',
+      'ToKeN',
+    ]) {
       const out = redactSecretsForLog(`authorization: ${scheme} ${short}`);
       expect(out).toContain(scheme);
       expect(out).not.toContain(short);
