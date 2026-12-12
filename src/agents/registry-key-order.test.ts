@@ -216,7 +216,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'councillor-alpha',
       'panel',
     ],
-    sha256: '5fddc8ea03a0496cb234beaea60bd537e34394464d6e1065efcc145bbb6987ae',
+    sha256: '1148620051adcdf72ebba84dc982b3db7da48fe44e927625263242fd9ec869f9',
   },
   'empty host model': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],

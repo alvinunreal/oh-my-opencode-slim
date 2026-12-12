@@ -328,11 +328,37 @@ describe('finalized existing-agent registry', () => {
       );
       expect(configs.council?.permission).toMatchObject({
         '*': 'deny',
+        read: 'allow',
+        glob: 'allow',
+        grep: 'allow',
+        lsp: 'allow',
+        list: 'allow',
+        codesearch: 'allow',
+        ast_grep_search: 'allow',
+        bash: 'deny',
+        edit: 'deny',
+        write: 'deny',
+        apply_patch: 'deny',
+        ast_grep_replace: 'deny',
         task: 'deny',
+        question: 'deny',
       });
       expect(configs.ArchitectureCouncil?.permission).toMatchObject({
         '*': 'deny',
+        read: 'allow',
+        glob: 'allow',
+        grep: 'allow',
+        lsp: 'allow',
+        list: 'allow',
+        codesearch: 'allow',
+        ast_grep_search: 'allow',
+        bash: 'deny',
+        edit: 'deny',
+        write: 'deny',
+        apply_patch: 'deny',
+        ast_grep_replace: 'deny',
         task: 'deny',
+        question: 'deny',
       });
     }
   });
@@ -2749,7 +2775,7 @@ describe('child permission payload stance tail', () => {
     expect(twice).toEqual(once);
   });
 
-  test('council all-deny matrix gets the same ceiling treatment', () => {
+  test('council read-only matrix gets the same ceiling treatment', () => {
     const runtime = runtimeFor({
       disabled_agents: [],
       council: CouncilConfigSchema.parse({
@@ -2763,8 +2789,8 @@ describe('child permission payload stance tail', () => {
     ];
     const compiled = registry.compileChildPermissions('council', payload);
     const tail = compiled;
-    // The whole deny ceiling rides: the trailing global allow admits nothing
-    // the matrix declared denied. The subagent deny survives among them.
+    // The declared deny ceiling rides: the trailing global allow admits
+    // nothing the matrix declared denied. The subagent deny survives.
     expect(
       tail.some(
         (rule) =>
@@ -2780,7 +2806,22 @@ describe('child permission payload stance tail', () => {
     expect(decideOf(compiled)('subagent', 'explorer')).toBe('deny');
     expect(evaluateLast(compiled, 'subagent', 'anything')).toBe('deny');
     expect(decideOf(compiled)('edit', 'src/index.ts')).toBe('deny');
-    expect(decideOf(compiled)('read', 'src/index.ts')).toBe('deny');
+    expect(decideOf(compiled)('shell', 'echo hi')).toBe('deny');
+    // Code Mode execute is not an inner tool grant: the explicit deny must
+    // survive the host's trailing global allow instead of relying on the
+    // wildcard-action deny (which the ceiling never replays).
+    expect(decideOf(compiled)('execute', '*')).toBe('deny');
+    // The declared read-class allow survives; the matrix is no longer
+    // all-deny, so a hostless read is granted.
+    expect(decideOf(compiled)('read', 'src/index.ts')).toBe('allow');
+    // Host-restrictive rules stay respected: a user/appended per-path read
+    // deny narrows the compiled payload without reopening other reads.
+    const restricted = registry.compileChildPermissions('council', [
+      ...payload,
+      { action: 'read', resource: 'src/private.ts', effect: 'deny' },
+    ]);
+    expect(decideOf(restricted)('read', 'src/private.ts')).toBe('deny');
+    expect(decideOf(restricted)('read', 'src/public.ts')).toBe('allow');
   });
 
   test('primary task_report denial survives child permission compilation', () => {

@@ -18,7 +18,7 @@ Each agent is a **prompt-driven specialist** with a factory function that create
 | **designer** | `createDesignerAgent()` | UI/UX design, review, and implementation | Read/write defaults | DEFAULT_MODELS.designer |
 | **fixer** | `createFixerAgent()` | Fast implementation specialist for bounded tasks | Read/write defaults | DEFAULT_MODELS.fixer |
 | **observer** | `createObserverAgent()` | Visual analysis specialist (images, PDFs, diagrams) | Strict read-only defaults (no edit/write/shell/execute); requires a vision-capable model | DEFAULT_MODELS.observer |
-| **council** | `createCouncilAgent()` | Multi-model consensus synthesis (read-only, no tools) | Read-only (council permission) | DEFAULT_MODELS.council |
+| **council** | `createCouncilAgent()` | Multi-model consensus synthesis with repository inspection | Read-only inspection tools; no writes, shell or delegation | DEFAULT_MODELS.council |
 | **councillor** | Created dynamically by `buildCouncillorAgents()` | Read-only council advisor; registered per preset seat as `councillor-<name>` | Read-only defaults | Inherited from council preset |
 
 ### Configuration System
@@ -29,7 +29,7 @@ Each agent is a **prompt-driven specialist** with a factory function that create
 - **Permission wildcards**: Applied via `applyDefaultPermissions()` in `index.ts`
 - **Model resolution**: Supports string models, explicit `inheritModelFrom` policies, and priority-ordered arrays (`_modelArray`) for runtime fallback
 - **Skill permissions**: Per-agent MCP and tool access controlled via `getSkillPermissionsForAgent()`
-- **Council synthesis**: Uses `createSynthesisOnlyPermission()` to block tool calls while allowing synthesis from councillor responses
+- **Council synthesis**: Uses `createReadOnlyAgentPermission()` to allow evidence inspection while denying writes, shell, Code Mode and delegation
 
 ### Pass-local Resolution
 
@@ -90,10 +90,12 @@ return [orchestrator, ...allSubAgents];
 
 ### Council Synthesis Flow
 
-The council agent is a synthesis-only specialist:
+The council agent is a read-only synthesis specialist:
 - Receives seat replies automatically assembled by Slim from the
   Orchestrator's `Seats:` session IDs
-- Has NO tools - cannot read, glob, grep, or run shell commands
+- Can inspect repository evidence with read/glob/grep/LSP/list/search tools
+- Cannot write, edit, run shell commands, execute Code Mode, ask questions, or
+  dispatch another agent by default
 - Defaults to Council Response, Per-Councillor Details, and Council Summary.
   Replacing the prompt replaces those sections; the Slim registry retains only
   the host checkpoint exception.
@@ -153,7 +155,7 @@ a stock specialist directory. It still lists exact hidden Council seat IDs.
 - `designer.ts` - UI/UX design specialist
 - `fixer.ts` - Implementation execution specialist
 - `observer.ts` - Visual analysis specialist
-- `council.ts` - Multi-model consensus synthesis agent (synthesis only)
+- `council.ts` - Multi-model consensus synthesis agent with read-only inspection
 - `councillor.ts` - Read-only council advisor (internal)
 - `council-agents.ts` - Dynamic `councillor-<name>` agent builders from council presets
 - `task-rejection.ts` - Task-rejection instruction appended to specialist prompts

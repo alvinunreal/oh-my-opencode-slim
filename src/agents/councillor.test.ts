@@ -148,14 +148,15 @@ describe('councillor permissions', () => {
     expect(permission.write).toBe('deny');
     expect(permission.apply_patch).toBe('deny');
     expect(permission.ast_grep_replace).toBe('deny');
+    expect(permission.execute).toBe('deny');
     // Default keeps the pre-PR blanket deny; the observer-only pattern is
     // pinned by the enabled case in the nested-dispatch test above.
     expect(permission.task).toBe('deny');
   });
 
-  test('has exactly 15 permission entries', () => {
+  test('has exactly 16 permission entries', () => {
     const agent = createCouncillorAgent('test-model');
     const permission = agent.config.permission as Record<string, string>;
-    expect(Object.keys(permission)).toHaveLength(15);
+    expect(Object.keys(permission)).toHaveLength(16);
   });
 });
