@@ -162,7 +162,7 @@ bun run build
 
 ### Getting Started
 
-Slim requires OpenCode **2.3.0 or newer**. OpenCode delivers subagent completions to the parent. Slim removed its five-minute idle TODO reminder. See the [upgrade guide](docs/installation.md#upgrading) for the host update and configuration changes.
+Slim requires OpenCode **2.4.3 or newer**. OpenCode delivers subagent completions to the parent. Slim removed its five-minute idle TODO reminder. See the [upgrade guide](docs/installation.md#upgrading) for the host update and configuration changes.
 
 The installer generates both OpenAI and OpenCode Go presets, with OpenAI active by default.
 
@@ -253,6 +253,9 @@ Closer settings override matching fields. Prompt files and the optional
 `skills_include_local` grants also search ancestor `.opencode` directories,
 following OpenCode's directory discovery. See
 [Configuration](docs/configuration.md#config-files) for precedence and trust boundaries.
+
+To use Council and Observer without Slim's primary agent or optional runtime
+features, see [Minimal Setup](docs/configuration.md#minimal-setup).
 
 > [!TIP]
 > **Treat these presets as starting points, not recipes.** Models change fast
@@ -428,7 +431,7 @@ If any agent fails to respond, check your provider authentication and config fil
 ### 04. Council: The Chorus of Minds
 
 > [!NOTE]
-> **Why doesn't Orchestrator auto-call Council more often?** This is intentional. Council runs multiple models at once, so automatic delegation is kept strict because it is usually the highest-cost path in the system. In practice, ask for it in your message — mentioning `council`, `@council`, `consensus`, `共识`, or another trigger word injects the Council Mode procedure once per session (at the first trigger; later triggers don't re-inject it) and the orchestrator dispatches every councillor seat in parallel, for example: <code>run a council on these two architectures</code>. The full procedure is never carried statically: sessions that never ask for a council pay zero tokens for it, and the injection can be turned off entirely with <code>disabled_hooks: ["council-inject"]</code>.
+> Ask in your message, for example: `Run a council on these two architectures.` The first match for `council`, `@council`, `consensus`, `共识`, or another [trigger word](docs/council.md#quick-setup) adds the hidden seat names and dispatch procedure. Neither is part of the standing Orchestrator prompt. Set `disabled_hooks: ["council-inject"]` to skip that injection; Slim still waits for the listed seats to finish and assembles their verified final replies before synthesis.
 
 <table>
   <tr>
@@ -650,7 +653,7 @@ activation, and update flow.
 > **Why a separate agent?** If your Orchestrator model is not multimodal, enable Observer to handle images, screenshots, and other visual files. Observer is disabled by default and gives the Orchestrator a dedicated multimodal reader without forcing you to change your main reasoning model. Set `disabled_agents: []` and an `observer` model in your configuration. The bundled `opencode-go` install preset does this automatically because its GLM Orchestrator is not multimodal. Omitting `image_routing` preserves existing conditional Observer behavior. `"auto"` is capability-aware: models that accept image input keep attachments inline for native vision; non-vision chains get attachments saved under `.opencode/images/<session>/` with a delegation nudge by path. `"direct"` always keeps image parts inline. Saved workspace images are not automatically deleted. Remove the whole `.opencode/images/` directory or a single session subdirectory manually when no longer needed (references in old conversations then stop resolving); images from session-less messages are saved at the top level.
 
 > [!TIP]
-> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) read visual files directly when they can and can delegate to `@observer` when they need help. On OpenCode v2 hosts this needs one extra hop of nesting, which the host denies by default — set `"experimental": { "subagent_depth": 2 }` in your opencode config to enable it. Fixer, observer itself, and the council synthesizer stay non-spawning by design.
+> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) read visual files directly when they can and can delegate to `@observer` when they need help. On OpenCode v2 hosts this needs one extra hop of nesting, which the host denies by default — set `"experimental": { "subagent_depth": 2 }` in your opencode config to enable it. Fixer and observer stay non-spawning by design; the council synthesizer can inspect repository evidence with read-only tools but cannot write, run shell commands, or delegate.
 
 <table>
   <tr>

@@ -19,7 +19,9 @@ still detects external multiplexer edits, but unchanged files are not parsed
 again. `OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS` overrides the interval (minimum
 10 ms); leave this test knob unset in normal use. `tui: false` also stops the
 server-side sidebar recorder: no state-file writes or parent-hydration
-`session.get` reads.
+`session.get` reads. With either `tui: false` or `sidebar: false`, server setup
+also leaves the sidebar-state implementation unloaded; enabled sidebars retain
+the same file locking, batching and activity semantics.
 `disabled_tools: ["webfetch"]` skips the enhanced implementation. Even when
 enabled, its JSDOM parser stays unloaded until HTML extraction is requested.
 Companion request detection keeps its 250ms interval; its config refresh is a
@@ -37,11 +39,11 @@ admission rechecks host identity and storage. `backgroundJobs.mode: "off"`
 defaults session-preset routing off; set `sessionPresetRouting: true` to keep
 it. With routing off, `off` constructs neither the preset store nor the child
 profile bridge, registers no session-preset RPC or server command, and leaves
-the native executor unchanged. When neither session presets, the sidebar, nor
-the native retry path consumes runtime profiles, v2 also skips the startup
-profile seed and automatic refresh; every agent keeps its startup model,
-variant, request options, and `inheritModelFrom`. Preset delegation, prompt and
-event paths perform no session reads or KV work in that mode; static agent
+the native executor unchanged. V2 seeds runtime profiles only for session
+preset routing, the sidebar, or fallback with live config refresh or selected
+Marketplace agents. Without those consumers, static fallback uses the chains
+published when the registry is finalized. With routing off, delegation, prompt,
+and event paths do no session reads or KV work for preset routing; static agent
 inference settings still register with the host.
 Stored history is read for agent attribution only when a user message lacks
 an agent. Native completion notices do not trigger a separate timestamp read
@@ -67,17 +69,33 @@ hook, tool or utility barrels:
   while it actually owns admission captures (routing enabled).
 - Disabling both AST tools skips their shared implementation. ACP loads only
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
-  removes its unusable wrapper agents.
-- Council seat assembly is loaded only when the council agent is present.
-  Interview and Marketplace retain their feature gates, with one Interview
-  owner per host.
+  removes its unusable wrapper agents. Each wrapper can omit its generated
+  routing prompt without removing the tool.
+- Selected Marketplace packages initialize at startup. With an empty selection,
+  management tools stay registered and resolve one shared service on the first
+  validated, authorized, non-aborted call; failed initialization can be retried.
+  This shifts startup work to first use, not an end-to-end speedup.
+- The image relay loads only for `image_routing: "auto"`. Phase reminders
+  require the Slim Orchestrator. Deepwork goal and Council injections load
+  only when enabled.
+- Without consumers, Slim skips the associated message and tool work.
+  `generate` applies request options and does no work if the finalized agent
+  roster needs none; `compaction` is registered for tagged
+  injections, and `prompt` for admission and child permissions. With no
+  bundled skills to register or legacy disk copies to clean up, Slim skips its
+  skill transform.
+- Council seat assembly loads only when the Council agent is present. It wraps
+  the native `subagent` executor with a cancellable join over the exact seats;
+  the host still owns child creation, permissions, completion and recovery.
+  Interview and Marketplace retain their gates, with one Interview owner per
+  host. The v2 Interview bridge forwards status/execution/text only for sessions
+  it owns or is currently admitting; session deletion always reaches cleanup.
 - Disabled Companion startup uses a small cleanup module. It still disposes
   managers from earlier generations when no state file exists; persisted state
   uses the original manager's locking and pruning path.
 
 Fallback retains the manager required by explicit preset applications and saved
-session bindings on v2, even with the file watcher off. When no preset routing,
-sidebar, or retry consumer exists, the runtime-profile seed is skipped too.
+session bindings on v2, even with the file watcher off.
 Disabling the `foreground-fallback` hook removes that implementation entirely.
 
 Both contracts on the thin TUI entry check the environment and `tui` gate before
@@ -94,11 +112,11 @@ fresh host process to measure the full memory benefit of a smaller feature set.
 Default agent prompts retain roles, routing and workflow constraints without
 repeating native delegation syntax, continuation or completion mechanics. The
 native `subagent` tool renders permitted, visible IDs with their descriptions
-and routing criteria. OpenCode owns Skill access; Council separately exposes its
-exact hidden seat IDs. The phase reminder stays
-on the first eligible message, not the latest turn. Stock prose cuts do not
-change user-authored prompt composition or injection placement. See
-[Cache Verification](cache-verification.md).
+and routing criteria. OpenCode owns system construction, serialization and
+Skill access. Slim does not reappend agent systems or rewrite aliases in user
+text. Hidden Council seat names are supplied by the keyword-triggered reminder,
+not the standing prompt. The phase reminder stays on the first eligible
+message. See [Cache Verification](cache-verification.md).
 
 ## State and events
 

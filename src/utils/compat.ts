@@ -143,7 +143,7 @@ export function resolveWindowsCommand(
     for (const candidateLower of candidatesLower) {
       const actualName = byLowerName.get(candidateLower);
       if (actualName === undefined) continue;
-      const candidatePath = path.join(dir, actualName);
+      const candidatePath = path.resolve(dir, actualName);
       if (!isRegularFile(candidatePath)) continue;
       const resolvedExt = path.extname(actualName).toLowerCase();
       return {

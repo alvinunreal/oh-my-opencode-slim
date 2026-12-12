@@ -1284,4 +1284,35 @@ describe('preset manager working-copy fixes', () => {
       orchestrator: { model: 'anthropic/claude-sonnet-4-5', temperature: 0.5 },
     });
   });
+
+  test('creates oh-my-opencode-slim.jsonc when saving a preset with no existing user config', async () => {
+    process.env.XDG_CONFIG_HOME = `${env.projectDir}/xdg-empty`;
+    const configPath = `${env.configHome}/oh-my-opencode-slim.jsonc`;
+    const stub = makeStub({
+      models: [GPT5_MODEL],
+      selects: [
+        '__omo_add_agent__',
+        'orchestrator',
+        'openai/gpt-5',
+        '__omo_save_apply__',
+        'global',
+        undefined,
+      ],
+      prompts: ['starter', '', ''],
+      confirms: [true],
+    });
+
+    await openPresetManagerV2(stub.ctx, env.projectDir);
+
+    expect(stub.toasts.some((t) => t.title === 'Save failed')).toBe(false);
+    expect(fs.existsSync(configPath)).toBe(true);
+    const persisted = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
+      preset?: string;
+      presets?: Record<string, unknown>;
+    };
+    expect(persisted.preset).toBe('starter');
+    expect(persisted.presets?.starter).toEqual({
+      orchestrator: { model: 'openai/gpt-5' },
+    });
+  });
 });

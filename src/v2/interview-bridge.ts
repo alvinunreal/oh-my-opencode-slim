@@ -14,6 +14,7 @@ import {
 import { resolveV2EventPayload } from './runtime-profiles';
 import {
   createSessionSubmit,
+  MARKER_PREFIX,
   replayMarkerExpansions,
   type V1CommandBeforeHook,
 } from './session-submit';
@@ -30,13 +31,17 @@ const INTERVIEW_COMMAND_MARKER =
 const IMPLEMENT_COMMAND_MARKER =
   '<omos-implement-command>$ARGUMENTS</omos-implement-command>';
 
-// Whole-text anchored: v2 writes the marker as the entire submitted prompt,
-// so whole-text anchoring is the contract. A user-typed embedded marker must
-// not hijack dispatch in the merged session context hook.
-const INTERVIEW_MARKER_PATTERN =
-  /^\s*<omos-interview-command>\s*([\s\S]*?)\s*<\/omos-interview-command>\s*$/;
-const IMPLEMENT_MARKER_PATTERN =
-  /^\s*<omos-implement-command>\s*([\s\S]*?)\s*<\/omos-implement-command>\s*$/;
+// v2 writes the marker as the entire submitted prompt, so it must end the
+// text and only MARKER_PREFIX annotations may precede it. A user-typed
+// embedded marker must not hijack dispatch in the merged context hook.
+const INTERVIEW_MARKER_PATTERN = new RegExp(
+  String.raw`${MARKER_PREFIX}<omos-interview-command>\s*([\s\S]*?)\s*<\/omos-interview-command>\s*$`,
+  'u',
+);
+const IMPLEMENT_MARKER_PATTERN = new RegExp(
+  String.raw`${MARKER_PREFIX}<omos-implement-command>\s*([\s\S]*?)\s*<\/omos-implement-command>\s*$`,
+  'u',
+);
 
 /** Render the `/interview` command marker with the given arguments. */
 export function markerText(args: string): string {
@@ -228,6 +233,16 @@ export function createV2InterviewBridge(
   const commandBefore: V1CommandBeforeHook = async (input, output) => {
     commandContexts.add(input.sessionID);
     try {
+      // The turn's first execution.started event precedes command ownership,
+      // so the owned-event gate below drops it. Seed the busy state here,
+      // before the marker expands, or the matching idle never posts the
+      // turn's notice.
+      await manager.handleEvent({
+        event: {
+          type: 'session.status',
+          properties: { sessionID: input.sessionID, status: { type: 'busy' } },
+        },
+      });
       await manager.handleCommandExecuteBefore(input, output);
     } finally {
       commandContexts.delete(input.sessionID);
@@ -239,14 +254,20 @@ export function createV2InterviewBridge(
       event,
       commandBefore,
       (text) => {
-        const interview = text.match(INTERVIEW_MARKER_PATTERN);
-        if (interview && options.commandEnabled !== false) {
-          return { name: 'interview', args: interview[1] };
-        }
-        const implement = text.match(IMPLEMENT_MARKER_PATTERN);
-        if (implement && options.implementEnabled !== false) {
-          return { name: 'implement', args: implement[1] };
-        }
+        const parse = (name: string, pattern: RegExp) => {
+          const match = text.match(pattern);
+          if (!match) return undefined;
+          const [, prefix, args] = match;
+          return { name, args, ...(prefix.trim() ? { prefix } : {}) };
+        };
+        return (
+          (options.commandEnabled !== false
+            ? parse('interview', INTERVIEW_MARKER_PATTERN)
+            : undefined) ??
+          (options.implementEnabled !== false
+            ? parse('implement', IMPLEMENT_MARKER_PATTERN)
+            : undefined)
+        );
       },
       (index) =>
         !event.messages
@@ -275,6 +296,15 @@ export function createV2InterviewBridge(
     if (!sessionID) return;
 
     const managed = isManagedInterviewSession(sessionID);
+    // Sessions owned through an in-flight command or a queued notice still
+    // need their own lifecycle events; every other session is unrelated and
+    // must not reach the manager, which would record per-session state for
+    // the whole host.
+    const owned =
+      managed ||
+      commandContexts.has(sessionID) ||
+      pendingNotices.has(sessionID) ||
+      refusedMessages.has(sessionID);
     if (type === 'session.text.ended') {
       if (!managed) return;
       const { assistantMessageID, ordinal, text } = properties;
@@ -308,6 +338,8 @@ export function createV2InterviewBridge(
       transcripts.delete(sessionID);
       pendingNotices.delete(sessionID);
       refusedMessages.delete(sessionID);
+      // Deletion is cleanup, not ownership-gated: every deletion reaches the
+      // eager manager so durable document ownership is released.
       await manager.handleEvent({
         event: { type: 'session.deleted', properties: { sessionID } },
       });
@@ -330,6 +362,7 @@ export function createV2InterviewBridge(
       type === 'session.execution.failed' ||
       type === 'session.execution.interrupted'
     ) {
+      if (!owned) return;
       // Live v2 publishes lifecycle as durable `session.execution.*` events
       // and no longer streams busy/idle `session.status` (see
       // event-adapter.ts). The bridge receives the RAW event, so without this
@@ -373,6 +406,7 @@ export function createV2InterviewBridge(
     }
 
     if (type === 'session.status') {
+      if (!owned) return;
       await manager.handleEvent({
         event: { type, properties },
       });

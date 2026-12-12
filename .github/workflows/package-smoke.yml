@@ -51,5 +51,5 @@ jobs:
 
       - name: Verify OpenCode host smoke test
         run: |
-          npm install --prefix "$RUNNER_TEMP/opencode" @opencode/cli@2.3.2
+          npm install --prefix "$RUNNER_TEMP/opencode" @opencode/cli@2.4.3
           V2_LIFECYCLE_HOST="$RUNNER_TEMP/opencode/node_modules/.bin/opencode" bun run verify:host-smoke

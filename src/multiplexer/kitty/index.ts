@@ -52,6 +52,7 @@ export class KittyMultiplexer implements Multiplexer {
   private hasChecked = false;
   private storedLayout: MultiplexerLayout;
   private appliedLayout: string | null = null;
+  private supportsNextTo = true;
 
   constructor(layout: MultiplexerLayout = 'main-vertical', mainPaneSize = 60) {
     void mainPaneSize; // kitty uses layout bias, not main pane size
@@ -154,13 +155,13 @@ export class KittyMultiplexer implements Multiplexer {
           ? ['--env', `OPENCODE_PASSWORD=${options.viewerPassword}`]
           : [];
 
-      const args = [
+      const buildLaunchArgs = (includeNextTo: boolean): string[] => [
         '@',
         'launch',
         '--type=window',
         `--match=window_id:${parentWindowId}`,
         `--location=${location}`,
-        `--next-to=id:${parentWindowId}`,
+        ...(includeNextTo ? [`--next-to=id:${parentWindowId}`] : []),
         // The launch title doubles as FR-8 metadata (owner pid + child
         // session id); it must survive intact, so it is never truncated.
         `--title=${description}`,
@@ -173,39 +174,37 @@ export class KittyMultiplexer implements Multiplexer {
         ...shellArgs,
       ];
 
-      log('[kitty] spawnPane: executing', {
+      const includeNextTo = this.supportsNextTo;
+      let launchResult = await this.runLaunch(
         kitten,
-        args: redactViewerSecretArgs(args),
-      });
+        buildLaunchArgs(includeNextTo),
+        opencodeCmd,
+      );
 
-      const proc = crossSpawn([kitten, ...args], {
-        stdout: 'pipe',
-        stderr: 'pipe',
-        env: this.kittyEnv(),
-      });
+      // `kitten @ launch` gained `--next-to` after kitty 0.39. Older kittens
+      // reject the flag during CLI parsing before creating any window, so
+      // retrying once without `--next-to` cannot duplicate a pane and still
+      // anchors to the parent window's tab via `--match=window_id:<parent>`.
+      if (
+        includeNextTo &&
+        launchResult.exitCode !== 0 &&
+        !launchResult.windowId &&
+        isUnsupportedNextToOption(launchResult.stderr)
+      ) {
+        this.supportsNextTo = false;
+        log(
+          '[kitty] spawnPane: kitten does not support --next-to; retrying without it',
+        );
+        launchResult = await this.runLaunch(
+          kitten,
+          buildLaunchArgs(false),
+          opencodeCmd,
+        );
+      }
 
-      const exitCode = await proc.exited;
-      const stdout = await proc.stdout();
-      const stderr = await proc.stderr();
-
-      // Kitty prints the integer window id on stdout (last non-empty line)
-      const lines = stdout
-        .trim()
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean);
-      const windowId = lines.length > 0 ? lines[lines.length - 1] : '';
-
-      log('[kitty] spawnPane: result', {
-        command: opencodeCmd,
-        exitCode,
-        windowId,
-        stderr: stderr.trim(),
-      });
-
-      if (exitCode === 0 && windowId) {
-        log('[kitty] spawnPane: SUCCESS', { windowId });
-        return { success: true, paneId: windowId };
+      if (launchResult.exitCode === 0 && launchResult.windowId) {
+        log('[kitty] spawnPane: SUCCESS', { windowId: launchResult.windowId });
+        return { success: true, paneId: launchResult.windowId };
       }
 
       return { success: false, error: 'hard' };
@@ -266,6 +265,46 @@ export class KittyMultiplexer implements Multiplexer {
       emptyPaneReturnsTrue: true,
       env: this.kittyEnv(),
     });
+  }
+
+  private async runLaunch(
+    kitten: string,
+    args: string[],
+    opencodeCmd: string,
+  ): Promise<{ exitCode: number; windowId: string; stderr: string }> {
+    log('[kitty] spawnPane: executing', {
+      kitten,
+      args: redactViewerSecretArgs(args),
+    });
+
+    const proc = crossSpawn([kitten, ...args], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: this.kittyEnv(),
+    });
+
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      proc.stdout(),
+      proc.stderr(),
+    ]);
+
+    // Kitty prints the integer window id on stdout (last non-empty line)
+    const lines = stdout
+      .trim()
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const windowId = lines.length > 0 ? lines[lines.length - 1] : '';
+
+    log('[kitty] spawnPane: result', {
+      command: opencodeCmd,
+      exitCode,
+      windowId,
+      stderr: stderr.trim(),
+    });
+
+    return { exitCode, windowId, stderr };
   }
 
   private async runKitty(kitten: string, args: string[]): Promise<number> {
@@ -341,6 +380,18 @@ export class KittyMultiplexer implements Multiplexer {
     if (!listenOn) return undefined;
     return { ...process.env, KITTY_LISTEN_ON: listenOn };
   }
+}
+
+/**
+ * Detect CLI argument-parsing errors from older `kitten` binaries (e.g. kitty
+ * 0.39) whose `launch` subcommand does not recognize `--next-to`.
+ */
+function isUnsupportedNextToOption(stderr: string): boolean {
+  return (
+    /(?:unknown|unrecognized|no such)\s+(?:option|flag)[^\n]*--next-to/i.test(
+      stderr,
+    ) || /--next-to[^\n]*(?:unknown|unrecognized|not supported)/i.test(stderr)
+  );
 }
 
 /**

@@ -9,7 +9,7 @@ import {
   PLUGIN_ID,
   SUBAGENT_NAMES,
 } from './config/constants';
-import type { MultiplexerType } from './config/schema';
+import type { MultiplexerType, SidebarColor } from './config/schema';
 import { isCommandEnabled } from './hooks/command-hook-utils';
 import {
   createOnceGate,
@@ -1158,6 +1158,28 @@ function agentColor(color: string | undefined, theme: AgentRowTheme): unknown {
   );
 }
 
+interface SidebarColorOverrides {
+  agentNameColor?: SidebarColor;
+  modelColor?: SidebarColor;
+}
+
+/**
+ * Resolve an independent sidebar surface color (`sidebar.agentNameColor` or
+ * `sidebar.modelColor`). Unset or `'agent'` keeps the resolved agent color;
+ * `'muted'` and `'text'` map to theme foreground tokens; hex and theme tokens
+ * resolve through `agentColor`.
+ */
+function resolveSidebarSurfaceColor(
+  override: SidebarColor | undefined,
+  fallbackAgentColor: unknown,
+  theme: AgentRowTheme,
+): unknown {
+  if (override === undefined || override === 'agent') return fallbackAgentColor;
+  if (override === 'muted') return theme.textMuted;
+  if (override === 'text') return theme.text ?? theme.textMuted;
+  return agentColor(override, theme);
+}
+
 function hasPrimarySelection(hasSelectedText?: () => boolean): boolean {
   try {
     return hasSelectedText?.() === true;
@@ -1349,6 +1371,7 @@ function statusDot(
 interface AgentRowOptions {
   label: string;
   color: unknown;
+  modelColor: unknown;
   model: string;
   modelName?: string;
   variant?: string;
@@ -1440,7 +1463,7 @@ function agentRow(options: AgentRowOptions): JSX.Element {
   if (modelParts.provider) {
     detailRows.push(detailRow('provider', modelParts.provider));
   }
-  detailRows.push(detailRow('model', modelParts.model, options.color));
+  detailRows.push(detailRow('model', modelParts.model, options.modelColor));
   if (modelName && modelName !== modelParts.model) {
     detailRows.push(detailRow('name', modelName));
   }
@@ -1497,7 +1520,7 @@ function compactAgentRow(options: AgentRowOptions): JSX.Element {
       box({ flexDirection: 'row', flexGrow: 1, shouldFill: false }),
       text(
         {
-          fg: options.color,
+          fg: options.modelColor,
           wrapMode: 'none',
           truncate: true,
           flexShrink: 1,
@@ -1780,6 +1803,7 @@ export function renderSidebar(
   /** `sidebarShowHiddenAgents`: include internal Council agents as rows. */
   showHiddenAgents = false,
   registry?: RemoteAgentRegistry,
+  sidebarColors?: SidebarColorOverrides,
 ): JSX.Element {
   // Session observations and saved teams are candidates, not authority for
   // roster membership. Reconcile only after both have projected their rows.
@@ -1863,8 +1887,6 @@ export function renderSidebar(
       flexDirection: 'column',
       border: BORDER,
       borderColor: theme.borderActive,
-      paddingTop: 1,
-      paddingBottom: 1,
       paddingRight: 1,
     },
     [
@@ -1928,14 +1950,24 @@ export function renderSidebar(
             // OpenCode registers display names as visible IDs. Only the
             // native color lookup uses that ID; sidebar state stays canonical.
             const displayName = snapshot.agentDisplayNames?.[agentName];
+            const resolvedAgentColor = theme.resolveAgentColor
+              ? theme.resolveAgentColor(
+                  displayName || agentName,
+                  snapshot.agentColors?.[agentName],
+                )
+              : agentColor(snapshot.agentColors?.[agentName], theme);
             const rowOptions: AgentRowOptions = {
               label: displayName || agentName,
-              color: theme.resolveAgentColor
-                ? theme.resolveAgentColor(
-                    displayName || agentName,
-                    snapshot.agentColors?.[agentName],
-                  )
-                : agentColor(snapshot.agentColors?.[agentName], theme),
+              color: resolveSidebarSurfaceColor(
+                sidebarColors?.agentNameColor,
+                resolvedAgentColor,
+                theme,
+              ),
+              modelColor: resolveSidebarSurfaceColor(
+                sidebarColors?.modelColor,
+                resolvedAgentColor,
+                theme,
+              ),
               model,
               modelName: modelNames?.get(model),
               variant,
@@ -2122,9 +2154,15 @@ interface V2TuiThemeTokens {
     muted?: unknown;
     default?: unknown;
     subdued?: unknown;
+    action?: {
+      primary?: { base: unknown };
+      secondary?: { base: unknown };
+    };
     feedback?: {
       success?: { base: unknown };
       warning?: { base: unknown };
+      error?: { base: unknown };
+      info?: { base: unknown };
     };
   };
   background: {
@@ -2214,6 +2252,10 @@ function v2ThemeView(ctx: V2TuiContext): Parameters<typeof renderSidebar>[2] {
     textMuted,
     success: feedback?.success?.base ?? theme.success,
     warning: feedback?.warning?.base ?? theme.warning,
+    primary: theme.text.action?.primary?.base,
+    secondary: theme.text.action?.secondary?.base,
+    error: feedback?.error?.base,
+    info: feedback?.info?.base,
     resolveAgentColor: (id, configured) => {
       const index = agents.findIndex((agent) => agent.id === id);
       const explicit = roster?.find((agent) => agent.id === id)?.color;
@@ -2393,6 +2435,8 @@ function createSidebarRuntime(
     configInvalid,
     compactSidebar,
     showHiddenAgents,
+    agentNameColor,
+    modelColor,
     multiplexerType,
     presetName,
   } = configStateOfGates(gatesRead.gates);
@@ -2425,6 +2469,8 @@ function createSidebarRuntime(
         configInvalid,
         compactSidebar,
         showHiddenAgents,
+        ...(agentNameColor !== undefined ? { agentNameColor } : {}),
+        ...(modelColor !== undefined ? { modelColor } : {}),
         multiplexerType,
         presetName,
       },
@@ -2439,6 +2485,8 @@ function createSidebarRuntime(
       next.configInvalid !== configInvalid ||
       next.compactSidebar !== compactSidebar ||
       next.showHiddenAgents !== showHiddenAgents ||
+      next.agentNameColor !== agentNameColor ||
+      next.modelColor !== modelColor ||
       next.multiplexerType !== multiplexerType ||
       next.presetName !== presetName ||
       nextPresetEnabled !== presetEnabled;
@@ -2446,6 +2494,8 @@ function createSidebarRuntime(
       configInvalid = next.configInvalid;
       compactSidebar = next.compactSidebar;
       showHiddenAgents = next.showHiddenAgents;
+      agentNameColor = next.agentNameColor;
+      modelColor = next.modelColor;
       multiplexerType = next.multiplexerType;
       presetName = next.presetName;
       presetEnabled = nextPresetEnabled;
@@ -2488,6 +2538,8 @@ function createSidebarRuntime(
       configInvalid,
       compactSidebar,
       showHiddenAgents,
+      agentNameColor,
+      modelColor,
       multiplexerType,
       presetName,
     } = configStateOfGates(gatesRead.gates));
@@ -2766,6 +2818,9 @@ function createSidebarRuntime(
             showHiddenAgents,
             registry?.directory === adapter.getDirectory()
               ? registry.registry
+              : undefined,
+            agentNameColor !== undefined || modelColor !== undefined
+              ? { agentNameColor, modelColor }
               : undefined,
           );
         }),

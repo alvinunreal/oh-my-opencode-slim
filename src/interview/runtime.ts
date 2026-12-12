@@ -31,12 +31,6 @@ export function createV1InterviewSessionRuntime(
       // `noReply` suppresses the model turn but NOT the agent rewrite: an
       // agent-less body still makes OpenCode resolve its default primary and
       // change the session's agent.
-      // Resolve the agent the session is actually running under — newest USER
-      // message wins, so a native compaction/summary turn can never be
-      // mistaken for it. A fallback is accepted only after a usable session
-      // record positively confirms that this is the user's top-level session;
-      // failed or malformed probes leave the target unverified and suppress
-      // the prompt rather than guessing `orchestrator`.
       const agent = await resolveSessionAgent(client, sessionID, {
         directory: ctx.directory,
       });
@@ -59,13 +53,19 @@ export function createV1InterviewSessionRuntime(
       const agent = await resolveSessionAgent(client, sessionID, {
         directory: ctx.directory,
       });
+      if (!agent)
+        throw new Error(
+          'Cannot continue interview without a resolved session agent',
+        );
       await client.session.promptAsync({
         path: { id: sessionID },
-        body: {
-          agent: agent ?? 'orchestrator',
-          parts: [createInternalAgentTextPart(text)],
-          ...(model ? { model } : {}),
-        },
+        body: withAgent(
+          {
+            parts: [createInternalAgentTextPart(text)],
+            ...(model ? { model } : {}),
+          },
+          agent,
+        ),
       });
     },
     async rename(sessionID, title) {

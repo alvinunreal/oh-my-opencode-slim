@@ -2243,6 +2243,120 @@ describe('v2 tui preset plugin', () => {
       },
     );
 
+    test.each([true, false])(
+      'styles sidebar agent names and model labels independently with compactSidebar=%s (#1968)',
+      async (compactSidebar) => {
+        const stub = makeSetupCtx();
+        const first = RGBA.fromHex('#b63355');
+        stub.ctx.data = {
+          location: {
+            default: () => ({ directory: projectDir, workspaceID: 'default' }),
+            agent: {
+              list: () => [
+                { id: 'Oracle' },
+                { id: 'explorer', color: '#cc3388' },
+              ],
+            },
+          },
+        };
+        const baseTheme = stub.ctx.theme as object;
+        Object.defineProperty(stub.ctx, 'theme', {
+          get: () => ({ ...baseTheme, categorical: [{ 400: first }] }),
+        });
+        writeUserConfig({
+          ...makeConfig(),
+          compactSidebar,
+          sidebar: { agentNameColor: '#f5a742', modelColor: 'muted' },
+        });
+        recordTuiAgentModels(
+          {
+            agentModels: {
+              oracle: 'openai/gpt-5-mini',
+              explorer: 'anthropic/claude-haiku',
+            },
+            agentDisplayNames: { oracle: 'Oracle' },
+          },
+          projectDir,
+        );
+        let cleanup: (() => void) | undefined;
+        let screen: Awaited<ReturnType<typeof testRender>> | undefined;
+        try {
+          cleanup = (await tui2Plugin.setup(
+            stub.ctx as unknown as V2TuiPluginContext,
+          )) as (() => void) | undefined;
+          (
+            stub.ctx.ui as { router: { current: () => unknown } }
+          ).router.current = () => ({ type: 'session', sessionID: 'root' });
+          const sidebarSlot = stub.slotClaims.find(
+            (slot) => slot.append === 'sidebar.content',
+          );
+          expect(sidebarSlot).toBeDefined();
+          screen = await testRender(() => sidebarSlot?.render?.() as never, {
+            width: 160,
+            height: 40,
+          });
+          await screen.renderOnce();
+
+          const hex = (v: string) => RGBA.fromHex(v).toInts();
+          const style = (needle: string) =>
+            screen
+              ?.captureSpans()
+              .lines.flatMap((line) => line.spans)
+              .find((span) => span.text.includes(needle))
+              ?.fg.toInts();
+          const applySidebar = async (
+            sidebar: Record<string, unknown>,
+            needle: string,
+            expected: ReturnType<RGBA['toInts']>,
+          ) => {
+            writeUserConfig({ ...makeConfig(), compactSidebar, sidebar });
+            expect(await notifyConfigChanged(projectDir, 'test')).toEqual({
+              ok: true,
+            });
+            await waitFor(async () => {
+              await screen?.renderOnce();
+              const actual = style(needle);
+              return actual?.every((c, i) => c === expected[i]) === true;
+            });
+            expect(style(needle)).toEqual(expected);
+          };
+
+          // Explicit hex agentNameColor + muted modelColor:
+          expect(style('Oracle')).toEqual(hex('#f5a742'));
+          expect(style('gpt-5-mini')).toEqual(hex('#8a8a8a'));
+          expect(style('explorer')).toEqual(hex('#f5a742'));
+          expect(style('claude-haiku')).toEqual(hex('#8a8a8a'));
+
+          // modelColor alone keeps per-agent host colors for names:
+          await applySidebar({ modelColor: 'muted' }, 'Oracle', first.toInts());
+          expect(style('gpt-5-mini')).toEqual(hex('#8a8a8a'));
+          expect(style('explorer')).toEqual(hex('#cc3388'));
+          expect(style('claude-haiku')).toEqual(hex('#8a8a8a'));
+
+          // Theme tokens ('info' and 'text') resolve independently on v2:
+          await applySidebar(
+            { agentNameColor: 'info', modelColor: 'text' },
+            'Oracle',
+            hex('#0ea5e9'),
+          );
+          expect(style('gpt-5-mini')).toEqual(hex('#f0f0f0'));
+
+          // Explicit 'agent' restores per-agent coloring on both surfaces:
+          await applySidebar(
+            { agentNameColor: 'agent', modelColor: 'agent' },
+            'Oracle',
+            first.toInts(),
+          );
+          expect(style('gpt-5-mini')).toEqual(first.toInts());
+          expect(style('explorer')).toEqual(hex('#cc3388'));
+          expect(style('claude-haiku')).toEqual(hex('#cc3388'));
+        } finally {
+          cleanup?.();
+          screen?.renderer.destroy();
+        }
+      },
+    );
+
     test('sidebar subagent rows render session titles from the host session store', async () => {
       writeUserConfig(makeConfig() as unknown as Record<string, unknown>);
       process.env.XDG_DATA_HOME = path.join(configHome, 'sidebar-titles-data');

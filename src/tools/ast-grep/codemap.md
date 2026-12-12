@@ -20,7 +20,7 @@ The implementation follows a layered architecture:
   - Uses `crossSpawn` for cross-platform process spawning
 
 - **Rewrite Application** (`apply-rewrites.ts`):
-  - Runs the separate non-JSON `--update-all` pass with the same search scope
+  - Runs the separate non-JSON `--update-all` pass with the same search scope and `cwd`
   - Surfaces write failures/timeouts and clears the deadline timer
   - Accepts process/timer seams for deterministic failure and timeout tests
 
@@ -50,7 +50,8 @@ The implementation follows a layered architecture:
 ### Search Flow
 1. Agent invokes `ast_grep_search` tool with pattern, language, optional paths/globs/context
 2. Tool validates inputs and calls `runSg()` with appropriate arguments
-3. `runSg()` ensures CLI availability (downloads if needed), constructs CLI args:
+3. `runSg()` checks `paths` from the session `cwd` before acquiring or spawning the CLI.
+   A missing path returns `Path does not exist: …`. CLI args include:
    - `-p <pattern> --lang <lang> --json=compact`
    - Optional: `-r <rewrite>` (for replace), `-C <context>`, `--globs <glob>`, paths
 4. CLI executes, returns JSON output (compact format)

@@ -106,6 +106,8 @@ PRs use a minimal prompt:
 
 The goal is clarity without process overhead.
 
+See [Merge checks](agents/issue-tracker.md#merge-checks) for the review rules.
+
 ## Future Changes
 
 If issue volume or maintainer load changes, this document can grow to include:

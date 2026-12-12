@@ -23,6 +23,7 @@ import {
   loadRawPluginConfigFromPath,
   mergePluginConfigs,
 } from '../config/loader';
+import { getConfigDir } from '../config/paths';
 import { mergePresetMaps, resolvePresetDefinition } from '../config/presets';
 import {
   isPrototypeSensitiveName,
@@ -60,6 +61,8 @@ export interface PresetSwitchResult {
   ok: boolean;
   presetName: string;
   message: string;
+  /** Source observed by a successful Inherit, including when no preset is set. */
+  inheritedFrom?: PresetSelectionState['effectiveSource'];
   /** Per-agent summary lines, e.g. "orchestrator → model: x, variant: y". */
   summary: string[];
 }
@@ -86,6 +89,7 @@ export interface PresetSwitchOptions {
 
 export interface PresetSelectionState {
   effective?: string;
+  effectiveSource: 'environment' | 'project' | 'global' | 'none';
   project?: string;
   global?: string;
   projectAvailable: string[];
@@ -284,6 +288,13 @@ export function getPresetSelectionState(
 
   return {
     effective: envPreset ?? projectPreset ?? globalPreset,
+    effectiveSource: envPreset
+      ? 'environment'
+      : projectPreset
+        ? 'project'
+        : globalPreset
+          ? 'global'
+          : 'none',
     project: projectPreset,
     global: globalPreset,
     projectAvailable: Object.keys(
@@ -336,17 +347,19 @@ export function clearProjectPresetOnDisk(
   }
 
   const selection = getPresetSelectionState(directory, hostFlavor);
-  const source = process.env.OH_MY_OPENCODE_SLIM_PRESET?.trim()
-    ? 'OH_MY_OPENCODE_SLIM_PRESET'
-    : selection.project
-      ? 'an ancestor project configuration'
-      : 'the global configuration';
+  const source =
+    selection.effectiveSource === 'environment'
+      ? 'OH_MY_OPENCODE_SLIM_PRESET'
+      : selection.effectiveSource === 'project'
+        ? 'an ancestor project configuration'
+        : 'the global configuration';
   const inheritance = selection.effective
     ? `This project now inherits preset "${selection.effective}" from ${source}.`
     : 'No inherited preset is selected.';
   return {
     ok: true,
     presetName: selection.effective ?? '',
+    inheritedFrom: selection.effectiveSource,
     message: `${projectConfigPath ? 'Local project preset override cleared.' : 'No local project preset override exists.'} ${inheritance}`,
     summary: [],
   };
@@ -501,6 +514,13 @@ export function buildPresetSummary(
   return summaryParts;
 }
 
+function resolveUserConfigWritePath(directory: string): string {
+  return (
+    findPluginConfigPaths(directory).userConfigPath ??
+    join(getConfigDir(), 'oh-my-opencode-slim.jsonc')
+  );
+}
+
 /**
  * Persist the preset name to the user-level config file so it survives
  * restarts. A failure is returned so callers do not report a switch that will
@@ -513,21 +533,13 @@ function persistPresetName(
   directory: string,
   presetName: string,
 ): PersistPresetResult {
-  let userConfigPath: string | null;
+  let userConfigPath: string;
   try {
-    userConfigPath = findPluginConfigPaths(directory).userConfigPath;
+    userConfigPath = resolveUserConfigWritePath(directory);
   } catch (error) {
     return {
       ok: false,
       message: `Could not locate the user config file: ${describeError(error)}.`,
-    };
-  }
-
-  if (!userConfigPath) {
-    return {
-      ok: false,
-      message:
-        'No user config file was found. Create oh-my-opencode-slim.jsonc or .json before switching presets.',
     };
   }
 
@@ -820,8 +832,7 @@ export function writePreset(
     return false;
   }
   try {
-    const { userConfigPath } = findPluginConfigPaths(directory);
-    if (!userConfigPath) return false;
+    const userConfigPath = resolveUserConfigWritePath(directory);
     mutateJsonFile(userConfigPath, (config) => {
       const presets = isRecord(config.presets) ? config.presets : {};
       const normalized = normalizePreset(preset);

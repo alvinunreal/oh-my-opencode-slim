@@ -38,7 +38,8 @@ from its owning module, that returns the hook points OpenCode invokes.
 | Category | Factories | Hook points |
 |---|---|---|
 | Prompt transforms | `createPhaseReminderHook`, `createCouncilInjectHook`, `createChatHeadersHook`, `processImageAttachments` | `experimental.chat.messages.transform`, `chat.headers` |
-| Tool interception | `createApplyPatchHook` (tool), `createSearchPathGuardHook`, `createCouncilSeatHook` | `tool.execute.before` / `tool.execute.after` |
+| Tool interception | `createApplyPatchHook` (tool), `createSearchPathGuardHook` | `tool.execute.before` / `tool.execute.after` |
+| Council seat join | `createCouncilSeatHook` | native `subagent` executor preparation; before hook guards wrapper readiness |
 | Lifecycle/event | `createCacheMonitorHook` | `event` |
 | Runtime commands | `createDeepworkCommandHook`, `createReflectCommandHook` | `command.execute.before` |
 | Model fallback | `ForegroundFallbackManager` | session retry hook; execution and step events |

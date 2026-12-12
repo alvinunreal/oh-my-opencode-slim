@@ -111,25 +111,6 @@ export interface V2SessionContextEvent {
   tools: Record<string, unknown>;
 }
 /**
- * v2 `session.generate` hook payload (official `SessionGenerate`): an
- * auxiliary `session.generate` request with the SAME shape as the context
- * event — readonly `sessionID`/`agent`/`model` and mutable `system`,
- * `messages`, `options`, `tools` — plus no `result` (unlike compaction and
- * title, the generate hook cannot supply the answer). Upstream builds the
- * request system from the same base transcript as the primary loop, so the
- * plugin shapes it with the identical system/profile steps to keep the
- * prompt prefix cacheable.
- */
-export interface V2SessionGenerateEvent {
-  readonly sessionID: string;
-  readonly agent: string;
-  readonly model: Record<string, unknown>;
-  options?: V2SessionContextEvent['options'];
-  system: V2SessionContextEvent['system'];
-  messages: V2SessionContextEvent['messages'];
-  tools: Record<string, unknown>;
-}
-/**
  * v2 `session.prompt` hook payload: fires ONCE per admitted input (endpoint
  * prompts AND subagent-tool child prompts; synthetic/shell/compaction
  * inputs skip it). `messageID` is the eventual inbox User id — the v1
@@ -344,16 +325,23 @@ export interface V2Context {
       name: 'compaction',
       cb: (event: V2SessionCompactionEvent) => Promise<void>,
     ): Promise<V2Registration>;
-    /** v2 session.generate hook — auxiliary `session.generate` request with
-     * the context payload (see V2SessionGenerateEvent). */
+    /** v2 session.generate hook — auxiliary request with the same payload
+     * shape as `context` (the official `SessionGenerate` extends
+     * `SessionContext`). */
     hook(
       name: 'generate',
-      cb: (event: V2SessionGenerateEvent) => Promise<void>,
+      cb: (event: V2SessionContextEvent) => Promise<void>,
     ): Promise<V2Registration>;
     /** v2 session.get — SessionInfo by id (runtime-probed). */
-    get?(input: { sessionID: string }): Promise<unknown>;
+    get?(
+      input: { sessionID: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<unknown>;
     /** Wait for the session agent loop to become idle (runtime-probed). */
-    wait?(input: { sessionID: string }): Promise<void>;
+    wait?(
+      input: { sessionID: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<void>;
     /** v2 session.remove — DELETE /api/session/:id (runtime-probed). */
     remove?(input: { sessionID: string }): Promise<unknown>;
     /** v2.1 session.list — cursor-paginated listing (runtime-probed).
@@ -384,9 +372,10 @@ export interface V2Context {
       model: { id: string; providerID: string; variant?: string };
     }): Promise<unknown>;
     /** v2 session.context — active context, truncated by completed compaction. */
-    context?(input: {
-      sessionID: string;
-    }): Promise<Array<Record<string, unknown>>>;
+    context?(
+      input: { sessionID: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<Array<Record<string, unknown>>>;
     /** v2 session.messages — paginated projected messages (runtime-probed).
      * `order: 'desc'` + `limit` yields the LAST N items newest-first;
      * callers reverse for the v1 ascending shape. */

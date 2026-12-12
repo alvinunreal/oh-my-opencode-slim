@@ -2,7 +2,6 @@ import { describe, expect, mock, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import {
-  FALLBACK_TOP_LEVEL_AGENT,
   normalizeAgentHint,
   resolveSessionAgent,
   SYSTEM_AGENTS,
@@ -207,15 +206,13 @@ describe('resolveSessionAgent', () => {
     expect(await resolveSessionAgent(client, 's1')).toBe('designer');
   });
 
-  test('falls back when a system agent is the only candidate', async () => {
+  test('returns no agent when a system agent is the only candidate', async () => {
     const client = createClient({
       get: mock(async () => ({ data: { agent: 'title' } })),
       messages: mock(async () => ({ data: [] })),
     });
 
-    expect(
-      await resolveSessionAgent(client, 's1', { assumeTopLevel: true }),
-    ).toBeUndefined();
+    expect(await resolveSessionAgent(client, 's1')).toBeUndefined();
   });
 
   test('rejects a system agent passed as a hint', async () => {
@@ -230,15 +227,13 @@ describe('resolveSessionAgent', () => {
     ).toBe('fixer');
   });
 
-  test('returns the top-level fallback for a parentless session', async () => {
+  test('never guesses the primary for a parentless session', async () => {
     const client = createClient({
       get: mock(async () => ({ data: { id: 's1' } })),
       messages: mock(async () => ({ data: [] })),
     });
 
-    expect(await resolveSessionAgent(client, 's1')).toBe(
-      FALLBACK_TOP_LEVEL_AGENT,
-    );
+    expect(await resolveSessionAgent(client, 's1')).toBeUndefined();
   });
 
   test('never guesses an agent for a child session', async () => {
@@ -250,72 +245,7 @@ describe('resolveSessionAgent', () => {
     expect(await resolveSessionAgent(client, 's2')).toBeUndefined();
   });
 
-  test('ignores assumeTopLevel when the session really has a parent', async () => {
-    const client = createClient({
-      get: mock(async () => ({ data: { id: 's2', parentID: 's1' } })),
-    });
-
-    expect(
-      await resolveSessionAgent(client, 's2', { assumeTopLevel: true }),
-    ).toBeUndefined();
-  });
-
-  test('uses assumeTopLevel only when probing is explicitly disabled', async () => {
-    const client = createClient({});
-
-    expect(await resolveSessionAgent(client, 's1')).toBeUndefined();
-    expect(
-      await resolveSessionAgent(client, 's1', {
-        assumeTopLevel: true,
-        probe: false,
-      }),
-    ).toBe(FALLBACK_TOP_LEVEL_AGENT);
-  });
-
-  test('probe: false skips every SDK call', async () => {
-    const get = mock(async () => ({ data: { agent: 'build' } }));
-    const messages = mock(async () => ({ data: [] }));
-    const client = createClient({ get, messages });
-
-    const agent = await resolveSessionAgent(client, 's1', {
-      assumeTopLevel: true,
-      probe: false,
-    });
-
-    expect(agent).toBe(FALLBACK_TOP_LEVEL_AGENT);
-    expect(get).not.toHaveBeenCalled();
-    expect(messages).not.toHaveBeenCalled();
-  });
-
-  test('honors a custom fallback agent', async () => {
-    const client = createClient({});
-
-    expect(
-      await resolveSessionAgent(client, 's1', {
-        assumeTopLevel: true,
-        probe: false,
-        fallbackAgent: 'librarian',
-      }),
-    ).toBe('librarian');
-  });
-
-  // M7: plugin-created helper sessions must not be tagged `orchestrator`,
-  // which would make src/index.ts adopt them as managed orchestrator
-  // sessions (reminders, nudges, board injection, companion status).
-  test('helper sessions can use a non-orchestrator fallback', async () => {
-    const client = createClient({});
-
-    const agent = await resolveSessionAgent(client, 'helper-1', {
-      assumeTopLevel: true,
-      probe: false,
-      fallbackAgent: 'councillor',
-    });
-
-    expect(agent).toBe('councillor');
-    expect(agent).not.toBe(FALLBACK_TOP_LEVEL_AGENT);
-  });
-
-  test('suppresses fallback after SDK failures leave the session unverified', async () => {
+  test('returns no agent when SDK probes fail', async () => {
     const client = createClient({
       get: mock(async () => {
         throw new Error('offline');
@@ -340,11 +270,7 @@ describe('resolveSessionAgent', () => {
       })),
     });
 
-    expect(
-      await resolveSessionAgent(client, 'child-like', {
-        assumeTopLevel: true,
-      }),
-    ).toBeUndefined();
+    expect(await resolveSessionAgent(client, 'child-like')).toBeUndefined();
   });
 
   test('ignores an agent on a message with no role', async () => {

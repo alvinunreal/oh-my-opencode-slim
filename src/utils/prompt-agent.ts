@@ -14,19 +14,6 @@ import { withTimeout } from './session';
 
 export type OpencodeClient = PluginInput['client'];
 
-/**
- * Agent used when the target session's own agent cannot be determined.
- *
- * Only valid for top-level (no `parentID`) sessions: those are the
- * orchestrator's in omos (the plugin sets `default_agent: 'orchestrator'`),
- * and `orchestrator` is in `PROTECTED_AGENTS` (`src/config/constants.ts`) so
- * it is always registered and can never be disabled by user config. Child
- * (subagent) sessions get `undefined` instead — guessing `orchestrator` for a
- * subagent session would rewrite that session's agent, which is the same class
- * of bug this helper exists to prevent.
- */
-export const FALLBACK_TOP_LEVEL_AGENT = 'orchestrator';
-
 /** Agent names are plain identifiers; anything else would 400 the prompt. */
 const AGENT_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
@@ -58,24 +45,6 @@ export interface ResolveSessionAgentOptions {
    */
   hint?: string | undefined;
   /**
-   * Caller guarantees the session may take the fallback agent without
-   * corrupting a real subagent identity — either a genuinely top-level session
-   * or one the plugin created itself. Used only when the session cannot be
-   * inspected (older runtime, offline client, or `probe: false`).
-   */
-  assumeTopLevel?: boolean;
-  /**
-   * Query the server for the session/message agent. Defaults to `true`. Pass
-   * `false` for sessions the plugin just created (no history to read) or when
-   * the caller already has an authoritative hint.
-   */
-  probe?: boolean;
-  /**
-   * Override the top-level fallback agent. Defaults to
-   * {@link FALLBACK_TOP_LEVEL_AGENT} (correct for real user sessions).
-   */
-  fallbackAgent?: string;
-  /**
    * Project directory for the probe reads, forwarded as `query.directory`.
    *
    * Every other `session.get`/`session.messages` call site in the repo passes
@@ -98,10 +67,8 @@ function normalizeAgentName(value: unknown): string | undefined {
  * Normalize an *observed* agent name (session record, message history, plugin
  * hint) into one that is safe to prompt with, rejecting {@link SYSTEM_AGENTS}.
  *
- * Use this for every derived value. Explicit `fallbackAgent` values and
- * {@link withAgent} deliberately skip the denylist: omitting the field is
- * worse than any valid name, because OpenCode then resolves its default
- * primary and rewrites the session agent anyway.
+ * Use this for every derived value. {@link withAgent} accepts an explicit
+ * agent ID; it does not select or infer one.
  */
 export function normalizeAgentHint(value: unknown): string | undefined {
   const normalized = normalizeAgentName(value);
@@ -184,15 +151,8 @@ async function safely<T>(
  *      `mode`); assistant messages are ignored because they report whichever
  *      agent *served* a turn, which after a native compaction is core's
  *      `compaction` primary
- *   4. `options.fallbackAgent` (default {@link FALLBACK_TOP_LEVEL_AGENT}), but
- *      only for a session known (or declared via `assumeTopLevel`) to have no
- *      `parentID`
- *
- * Candidates in {@link SYSTEM_AGENTS} are skipped at every derived step.
- *
- * Returns `undefined` when the session is not positively known to be
- * parentless. Callers then suppress the prompt — no better option exists, and
- * inventing one would rewrite a subagent session's agent.
+ * Returns `undefined` when no candidate identifies the session's agent.
+ * A root session's existence does not identify its selected primary.
  */
 export async function resolveSessionAgent(
   client: OpencodeClient,
@@ -202,12 +162,7 @@ export async function resolveSessionAgent(
   const hint = normalizeAgentHint(options.hint);
   if (hint) return hint;
 
-  const fallbackAgent =
-    normalizeAgentName(options.fallbackAgent) ?? FALLBACK_TOP_LEVEL_AGENT;
-  // undefined = unknown, true = child session, false = confirmed top-level
-  let hasParent: boolean | undefined;
-
-  if (options.probe !== false && sessionId) {
+  if (sessionId) {
     const sessionApi = client.session as {
       get?: (args: {
         path: { id: string };
@@ -227,18 +182,6 @@ export async function resolveSessionAgent(
       const info = unwrapData(await safely(() => sessionApi.get?.(probeArgs)));
       const fromSession = readAgentName(info);
       if (fromSession) return fromSession;
-      if (info && typeof info === 'object') {
-        const parentID = (info as { parentID?: unknown }).parentID;
-        const id = (info as { id?: unknown }).id;
-        if (typeof parentID === 'string' && parentID.length > 0) {
-          hasParent = true;
-        } else if (typeof id === 'string' && id.length > 0) {
-          // A usable session record without a parent is positive evidence of
-          // a top-level session. Do not infer this from an error envelope or
-          // an arbitrary object with no session identity.
-          hasParent = false;
-        }
-      }
     }
 
     if (typeof sessionApi.messages === 'function') {
@@ -257,21 +200,6 @@ export async function resolveSessionAgent(
         }
       }
     }
-  }
-
-  // An attempted probe must positively establish parentlessness before the
-  // fallback may be used. `assumeTopLevel` is only valid when probing is
-  // explicitly disabled (for plugin-created sessions or an authoritative
-  // caller guarantee); a failed or malformed probe must never guess.
-  const topLevel =
-    hasParent === false ||
-    (options.probe === false && options.assumeTopLevel === true);
-  if (topLevel) {
-    log('[prompt-agent] falling back to top-level agent', {
-      sessionId,
-      fallbackAgent,
-    });
-    return fallbackAgent;
   }
 
   log('[prompt-agent] unable to resolve session agent', { sessionId });

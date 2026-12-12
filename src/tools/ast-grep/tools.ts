@@ -15,6 +15,22 @@ function showOutputToUser(context: unknown, output: string): void {
   ctx.metadata?.({ metadata: { output } });
 }
 
+const PATHS_DESC =
+  "Paths to search (default: ['.']). Relative paths resolve against the session directory.";
+const GLOBS_DESC =
+  'Include/exclude globs (prefix ! to exclude). Matched against the file path relative to the session directory; use "**/" in front for search roots outside it.';
+
+const sharedArgs = {
+  paths: tool.schema
+    .array(tool.schema.string())
+    .optional()
+    .describe(PATHS_DESC),
+  globs: tool.schema
+    .array(tool.schema.string())
+    .optional()
+    .describe(GLOBS_DESC),
+};
+
 export const ast_grep_search: ToolDefinition = tool({
   description:
     'Search code patterns across filesystem using AST-aware matching. ' +
@@ -29,14 +45,7 @@ export const ast_grep_search: ToolDefinition = tool({
         'AST pattern with meta-variables ($VAR, $$$). Must be complete AST node.',
       ),
     lang: tool.schema.enum(CLI_LANGUAGES).describe('Target language'),
-    paths: tool.schema
-      .array(tool.schema.string())
-      .optional()
-      .describe("Paths to search (default: ['.'])"),
-    globs: tool.schema
-      .array(tool.schema.string())
-      .optional()
-      .describe('Include/exclude globs (prefix ! to exclude)'),
+    ...sharedArgs,
     context: tool.schema
       .number()
       .optional()
@@ -47,6 +56,7 @@ export const ast_grep_search: ToolDefinition = tool({
       const result = await runSg({
         pattern: args.pattern,
         lang: args.lang as CliLanguage,
+        cwd: context.directory,
         paths: args.paths,
         globs: args.globs,
         context: args.context,
@@ -82,14 +92,7 @@ export const ast_grep_replace: ToolDefinition = tool({
       .string()
       .describe('Replacement pattern (can use $VAR from pattern)'),
     lang: tool.schema.enum(CLI_LANGUAGES).describe('Target language'),
-    paths: tool.schema
-      .array(tool.schema.string())
-      .optional()
-      .describe('Paths to search'),
-    globs: tool.schema
-      .array(tool.schema.string())
-      .optional()
-      .describe('Include/exclude globs'),
+    ...sharedArgs,
     dryRun: tool.schema
       .boolean()
       .optional()
@@ -101,6 +104,7 @@ export const ast_grep_replace: ToolDefinition = tool({
         pattern: args.pattern,
         rewrite: args.rewrite,
         lang: args.lang as CliLanguage,
+        cwd: context.directory,
         paths: args.paths,
         globs: args.globs,
         updateAll: args.dryRun === false,

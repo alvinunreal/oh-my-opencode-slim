@@ -41,7 +41,6 @@ Centralized utilities and shared abstractions used across the oh-my-opencode-sli
 - **Global Store** (`global-store.ts`): Process-local lazy singleton on globalThis with Symbol.for keyed registry
 - **Event Directory Scope** (`event-directory-scope.ts`): Per-location event scope for multi-instance hosts — process-local live-directory registry plus a session→directory map, fail-open on unresolved events
 - **Internal Initiator** (`internal-initiator.ts`): Marker and strict native-background-notification recognition for internally-initiated agent messages
-- **System Collapse** (`system-collapse.ts`): System message collapsing by joining with double-newlines
 - **Compat** (`compat.ts`): Cross-platform spawn with output collection and Windows command resolution
 - **PID File Lock** (`pid-file-lock.ts`): Cross-process PID-guarded directory lock with owner-token-guarded release (compare-then-delete), atomic stale-owner takeover (rename), young-lock fallback, live-owner age cap, and sync (`Atomics.wait`, off-main-thread only) plus async (`setTimeout`) retry wrappers
 - **Zip Extractor** (`zip-extractor.ts`): Cross-platform zip extraction with Windows-aware fallbacks
@@ -136,7 +135,6 @@ Session metadata, the opencode client accessor, and the type-only call-shape con
 | `env.ts` | Environment variable parsing and plugin disable checking |
 | `global-store.ts` | Process-local lazy singleton store on globalThis |
 | `internal-initiator.ts` | Internal agent message marker system |
-| `system-collapse.ts` | System message collapsing utility |
 | `compat.ts` | Cross-platform spawn and Windows command resolution |
 | `pid-file-lock.ts` | Cross-process PID-guarded directory lock with owner-token-guarded release, stale-owner recovery and age cap |
 | `zip-extractor.ts` | Cross-platform zip extraction |

@@ -1,6 +1,6 @@
 # Installation Guide
 
-The current source requires **OpenCode 2.3.0 or newer**. Published npm tags can
+The current source requires **OpenCode 2.4.3 or newer**. Published npm tags can
 lag `master`; use a local checkout when testing unreleased changes.
 
 ## For Humans
@@ -109,6 +109,10 @@ JSONC files that take precedence, ancestor `.opencode` directories and
 `~/.opencode` for projects under `$HOME`. Run `oh-my-opencode-slim doctor` from
 each project. The [discovery rules](configuration.md#config-files) apply to both
 runtime and diagnostics.
+
+Native agent replacement prompts and literal user text now reach the model
+without Slim reappending its registered system prompt or rewriting display-name
+mentions.
 
 OpenCode now owns child execution, same-session continuation, steering, durable
 Jobs, restart recovery and completion notifications. Slim has no job board,
