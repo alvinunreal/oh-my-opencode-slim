@@ -13,7 +13,7 @@ function nativeSyntheticRecord(
   input: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
-    id: input.id,
+    id: 'msg_host_report',
     sessionID: input.sessionID,
     time: { created: 1 },
     type: 'synthetic',
@@ -206,7 +206,8 @@ describe('task_report', () => {
 
     await execute(createTaskReportTool({ input }));
 
-    const id = state.syntheticInputs[0]?.id as string;
+    expect(state.syntheticInputs[0]).not.toHaveProperty('id');
+    const id = 'msg_host_report';
     expect(isInternalAdmission('parent', id)).toBe(true);
   });
 
@@ -366,10 +367,10 @@ describe('task_report', () => {
     ['undefined', () => undefined],
     ['malformed record', () => ({ id: 'wrong', type: 'synthetic' })],
     [
-      'wrong-id record',
+      'missing-id record',
       (sent: Record<string, unknown>) => ({
         ...nativeSyntheticRecord(sent),
-        id: 'msg_omos_other',
+        id: undefined,
       }),
     ],
   ])('does not acknowledge a %s synthetic response', async (_, result) => {
