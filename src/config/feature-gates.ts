@@ -92,8 +92,17 @@ export function validateExplicitHostConfig(
       }
     }
   }
-  if (hostFlavor !== 'v2') return;
   const fallback = config.fallback;
+  if (
+    hostFlavor === 'v1' &&
+    isRecord(fallback) &&
+    Object.hasOwn(fallback, 'reprobe')
+  ) {
+    throw new UnsupportedHostConfigError(
+      `${source}fallback.reprobe is only supported on OpenCode v2. Remove the key, then run /reload.`,
+    );
+  }
+  if (hostFlavor !== 'v2') return;
   if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) {
     const removed = ['continuationPolicy', 'initialRetryDelayMs'].filter(
       (key) => Object.hasOwn(fallback, key),

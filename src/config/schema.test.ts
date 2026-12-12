@@ -180,6 +180,20 @@ describe('PluginConfigSchema fallback settings', () => {
       expect(PluginConfigSchema.safeParse({ fallback }).success).toBe(false);
     }
   });
+
+  it('accepts only a positive finite v2 reprobe interval', () => {
+    expect(
+      PluginConfigSchema.parse({ fallback: { reprobe: { afterHours: 5 } } })
+        .fallback?.reprobe,
+    ).toEqual({ afterHours: 5 });
+    for (const afterHours of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        PluginConfigSchema.safeParse({
+          fallback: { reprobe: { afterHours } },
+        }).success,
+      ).toBe(false);
+    }
+  });
 });
 
 describe('PluginConfigSchema preset syntax', () => {

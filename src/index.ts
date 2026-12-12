@@ -840,6 +840,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         },
         retryDelayMs: runtime.fallback.retryDelayMs,
         v2RetryEnabled: fallbackUserEnabled,
+        reprobeAfterHours: runtime.fallback.reprobe?.afterHours,
       });
     }
 
@@ -2337,15 +2338,26 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               partsInternal ||
               (typeof messageID === 'string' &&
                 isInternalAdmission(input.sessionID, messageID));
-            if (!internalAdmission) {
-              if (inputParts.length || outputParts.length) {
-                foregroundFallback?.noteV2Prompt(input.sessionID);
-              }
-              const model = input.model ?? output?.message?.model;
-              foregroundFallback?.noteExternalTurn(
+            if (internalAdmission) {
+              await foregroundFallback?.prepareV2InternalContinuation(
                 input.sessionID,
-                model ? `${model.providerID}/${model.modelID}` : undefined,
               );
+            } else {
+              const hasParts = inputParts.length > 0 || outputParts.length > 0;
+              if (hasParts) foregroundFallback?.noteV2Prompt(input.sessionID);
+              // With timed probes, a context-only replay is a snapshot.
+              // Preserve legacy model-only cleanup when probes are disabled.
+              if (
+                hasParts ||
+                runtime.fallback.reprobe?.afterHours === undefined
+              ) {
+                const model = input.model ?? output?.message?.model;
+                foregroundFallback?.noteExternalTurn(
+                  input.sessionID,
+                  model ? `${model.providerID}/${model.modelID}` : undefined,
+                  input.variant ?? input.model?.variant ?? model?.variant,
+                );
+              }
             }
 
             const rawAgent = input.agent ?? output?.message?.agent;
