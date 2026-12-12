@@ -194,8 +194,13 @@ export function applyUnifiedDiff(
     };
   }
 
-  const trailingNewline = source.endsWith('\n');
-  let lines = splitLines(source);
+  // parseHunks normalizes the patch to LF, so normalize the source the
+  // same way: a spec saved with CRLF endings (e.g. edited on Windows)
+  // would otherwise keep a trailing '\r' on every line and no context
+  // line could ever match. The caller rewrites the document with LF.
+  const normalizedSource = source.replace(/\r\n/g, '\n');
+  const trailingNewline = normalizedSource.endsWith('\n');
+  let lines = splitLines(normalizedSource);
   let searchFrom = 0;
   let lineOffset = 0;
 
