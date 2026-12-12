@@ -54,13 +54,18 @@ afterEach(() => {
 // test file load order.
 function installGetClientMock(): void {
   mock.module('../../utils/opencode-client', () => ({
-    getClient: () => ({
-      session: currentMockSession ?? {
-        abort: mock(() => Promise.resolve()),
-        messages: mock(() => Promise.resolve({ data: [] })),
-        promptAsync: mock(() => Promise.resolve()),
-      },
-    }),
+    // Bun keeps module mocks across files. Respect the host client once
+    // this fixture has been cleared by afterEach.
+    getClient: (input?: { client?: unknown }) =>
+      !currentMockSession && input?.client
+        ? input.client
+        : {
+            session: currentMockSession ?? {
+              abort: mock(() => Promise.resolve()),
+              messages: mock(() => Promise.resolve({ data: [] })),
+              promptAsync: mock(() => Promise.resolve()),
+            },
+          },
   }));
 }
 installGetClientMock();
@@ -5145,6 +5150,35 @@ describe('fallback restoration', () => {
     await clock.advance(5 * 60 * 60 * 1000);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
+  });
+
+  test('a new prompt invalidates the second rollback lookup even when it returns a selection', async () => {
+    const f = fixture({ reprobeAfterHours: 5 });
+    await f.retry(origin, outage);
+    await clock.advance(5 * 60 * 60 * 1000);
+    await f.manager.prepareV2InternalContinuation(sid);
+
+    const verifying = Promise.withResolvers<void>();
+    const lookup = Promise.withResolvers<{ data: typeof f.info }>();
+    let reads = 0;
+    f.session.get = mock(async () => {
+      if (++reads === 1) return { data: f.info };
+      verifying.resolve();
+      return lookup.promise;
+    });
+    const rollback = f.manager.handleEvent({
+      type: 'session.execution.interrupted',
+      data: { sessionID: sid, reason: 'abort' },
+    });
+    await verifying.promise;
+    expect(f.info.model).toEqual(backup);
+    f.manager.observeExternalPromptIntent(sid, 'prompt-during-verification');
+    const changes = f.changed.mock.calls.length;
+    lookup.resolve({ data: { ...f.info, agent: 'fixer' } });
+    await rollback;
+
+    expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
+    expect(f.changed).toHaveBeenCalledTimes(changes);
   });
 
   test('a rejected rollback stays pending until a later admission confirms fallback', async () => {

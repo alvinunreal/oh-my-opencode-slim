@@ -2342,20 +2342,15 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               await foregroundFallback?.prepareV2InternalContinuation(
                 input.sessionID,
               );
-            }
-            if (!internalAdmission) {
-              if (inputParts.length || outputParts.length) {
-                foregroundFallback?.noteV2Prompt(input.sessionID);
-                const model = input.model ?? output?.message?.model;
-                foregroundFallback?.noteExternalTurn(
-                  input.sessionID,
-                  model ? `${model.providerID}/${model.modelID}` : undefined,
-                  input.variant ?? input.model?.variant ?? model?.variant,
-                );
-              } else if (runtime.fallback.reprobe?.afterHours === undefined) {
-                // Before timed probes, v2 model-only discovery updates also cleared
-                // stale fallback attribution. Keep that cleanup for the legacy path;
-                // configured probes treat no-parts context replays as snapshots.
+            } else {
+              const hasParts = inputParts.length > 0 || outputParts.length > 0;
+              if (hasParts) foregroundFallback?.noteV2Prompt(input.sessionID);
+              // With timed probes, a context-only replay is a snapshot.
+              // Preserve legacy model-only cleanup when probes are disabled.
+              if (
+                hasParts ||
+                runtime.fallback.reprobe?.afterHours === undefined
+              ) {
                 const model = input.model ?? output?.message?.model;
                 foregroundFallback?.noteExternalTurn(
                   input.sessionID,
