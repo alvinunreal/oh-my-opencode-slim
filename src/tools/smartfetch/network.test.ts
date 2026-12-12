@@ -378,6 +378,56 @@ describe('smartfetch/network', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  test('keeps a quoted Content-Disposition filename containing a semicolon', () => {
+    const filename = extractHeaderMetadata(
+      new Headers({
+        'content-disposition': 'attachment; filename="report; final.pdf"',
+      }),
+      'https://example.com/download',
+    ).filename;
+    expect(filename).toBe('report; final.pdf');
+  });
+
+  test('does not read parameter text inside a quoted filename', () => {
+    const header =
+      'attachment; filename="report; filename*=UTF-8\'en\'final.pdf"';
+    expect(
+      extractHeaderMetadata(
+        new Headers({ 'content-disposition': header }),
+        'https://example.com/download',
+      ).filename,
+    ).toBe("report; filename_=UTF-8'en'final.pdf");
+    expect(
+      extractHeaderMetadata(
+        new Headers({
+          'content-disposition': `${header}; filename*=UTF-8''actual.pdf`,
+        }),
+        'https://example.com/download',
+      ).filename,
+    ).toBe('actual.pdf');
+  });
+
+  test('unescapes quoted pairs in a Content-Disposition filename', () => {
+    const filename = extractHeaderMetadata(
+      new Headers({
+        'content-disposition': 'attachment; filename="a\\"b.pdf"',
+      }),
+      'https://example.com/download',
+    ).filename;
+    expect(filename).toBe('a_b.pdf');
+  });
+
+  test('reads an RFC 8187 filename* with a language tag', () => {
+    const filename = extractHeaderMetadata(
+      new Headers({
+        'content-disposition':
+          "attachment; filename*=UTF-8'en'report%20final.pdf",
+      }),
+      'https://example.com/download',
+    ).filename;
+    expect(filename).toBe('report final.pdf');
+  });
+
   const raw = `${'é'.repeat(180)}.pdf`;
   const latinName = extractHeaderMetadata(
     new Headers({ 'content-disposition': `attachment; filename="${raw}"` }),

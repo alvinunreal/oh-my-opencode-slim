@@ -58,3 +58,27 @@ export function v1ArgsToSubagent(
 export function delegationWording() {
   return { tool: 'subagent', agentParam: 'agent', resumeParam: 'sessionID' };
 }
+
+/** Wrap the native executor so Council can join its seats before dispatch.
+ * The wrapper adds no execution state: the same host executor and signal own
+ * permissions, child creation, completion, and cancellation. */
+export function wrapCouncilSubagent(options: {
+  execute: (input: unknown, context: unknown) => Promise<unknown>;
+  prepare: (
+    input: unknown,
+    context: { sessionID: string; signal: AbortSignal },
+  ) => Promise<unknown>;
+}): (input: unknown, context: unknown) => Promise<unknown> {
+  return async (input, rawContext) => {
+    const context = rawContext as {
+      readonly sessionID: string;
+      readonly signal: AbortSignal;
+    };
+    const prepared = await options.prepare(input, {
+      sessionID: context.sessionID,
+      signal: context.signal,
+    });
+    context.signal.throwIfAborted();
+    return options.execute(prepared, rawContext);
+  };
+}

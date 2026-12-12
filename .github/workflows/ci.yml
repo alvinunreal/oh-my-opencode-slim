@@ -75,11 +75,6 @@ jobs:
             --reporter=junit \
             --reporter-outfile=reports/junit.xml
 
-      - name: Convert coverage for fallow CRAP scoring
-        run: |
-          bun test ./scripts/lcov-to-istanbul.test.ts
-          bun run coverage:istanbul
-
       - name: Upload test and coverage reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -88,7 +83,6 @@ jobs:
           path: |
             reports/junit.xml
             coverage/lcov.info
-            coverage/coverage-final.json
           if-no-files-found: ignore
           retention-days: 14
 
@@ -136,6 +130,11 @@ jobs:
         with:
           name: test-results-bun-pinned
           path: .
+      - name: Convert coverage for fallow CRAP scoring
+        run: |
+          bun test ./scripts/lcov-to-istanbul.test.ts
+          bun run coverage:istanbul
+
       # Pinned past the v3 tag: 65ff0b9 carries a verifier that treats glibc
       # runners as musl and fails install (fallow-rs#4591). Return to @v3 once
       # v3.43.1 retags it (fallow-rs#4607).

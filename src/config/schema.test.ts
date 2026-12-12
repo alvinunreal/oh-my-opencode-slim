@@ -143,6 +143,18 @@ describe('PluginConfigSchema ACP wrapper models', () => {
       expect(result.data.acpAgents?.helper?.wrapperModel).toBe(wrapperModel);
     }
   });
+
+  it('accepts an ACP orchestratorPrompt string or literal false only', () => {
+    const parse = (orchestratorPrompt: unknown) =>
+      PluginConfigSchema.safeParse({
+        acpAgents: { helper: { command: 'acp-helper', orchestratorPrompt } },
+      }).success;
+
+    expect(parse('Custom routing.')).toBe(true);
+    expect(parse(false)).toBe(true);
+    expect(parse(true)).toBe(false);
+    expect(parse('')).toBe(false);
+  });
 });
 
 describe('PluginConfigSchema fallback settings', () => {
@@ -807,6 +819,29 @@ describe('PluginConfigSchema sidebar', () => {
     }
   });
 
+  it('accepts sidebar object styling and rejects invalid colors or unknown keys', () => {
+    const cases = [
+      { agentNameColor: '#f5a742', modelColor: 'muted' },
+      { enabled: false, agentNameColor: 'text', modelColor: 'agent' },
+      { agentNameColor: 'primary', modelColor: 'info' },
+    ];
+    for (const sidebar of cases) {
+      const parsed = PluginConfigSchema.safeParse({ sidebar });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) expect(parsed.data.sidebar).toEqual(sidebar);
+    }
+
+    for (const bad of [
+      { agentNameColor: '#fff' },
+      { modelColor: 'magenta' },
+      { unknownKey: true },
+    ]) {
+      expect(PluginConfigSchema.safeParse({ sidebar: bad }).success).toBe(
+        false,
+      );
+    }
+  });
+
   it('keeps sidebarShowHiddenAgents optional and accepts both values', () => {
     const omitted = PluginConfigSchema.safeParse({});
     const shown = PluginConfigSchema.safeParse({
@@ -923,6 +958,18 @@ describe('PluginConfigSchema marketplace (root kill switch)', () => {
     if (result.success) {
       expect(result.data.marketplace).toBeUndefined();
     }
+  });
+});
+
+describe('PluginConfigSchema freshForIndependentWork', () => {
+  it('is unset by default and accepts an explicit opt-in', () => {
+    expect(
+      PluginConfigSchema.parse({}).freshForIndependentWork,
+    ).toBeUndefined();
+    expect(
+      PluginConfigSchema.parse({ freshForIndependentWork: true })
+        .freshForIndependentWork,
+    ).toBe(true);
   });
 });
 
@@ -1129,6 +1176,35 @@ describe('PluginConfigSchema removed legacy keys', () => {
     if (result.success) {
       expect(result.data.type).toBe('none');
     }
+  });
+});
+
+describe('PluginConfigSchema autoinvoke_skills', () => {
+  it('accepts boolean, string array, and boolean map shapes', () => {
+    expect(
+      PluginConfigSchema.parse({ autoinvoke_skills: false }).autoinvoke_skills,
+    ).toBe(false);
+    expect(
+      PluginConfigSchema.parse({
+        autoinvoke_skills: ['*', '!deepwork'],
+      }).autoinvoke_skills,
+    ).toEqual(['*', '!deepwork']);
+    expect(
+      PluginConfigSchema.parse({
+        autoinvoke_skills: { deepwork: false, reflect: true },
+      }).autoinvoke_skills,
+    ).toEqual({ deepwork: false, reflect: true });
+  });
+
+  it('rejects invalid autoinvoke_skills values', () => {
+    expect(
+      PluginConfigSchema.safeParse({ autoinvoke_skills: 'deepwork' }).success,
+    ).toBe(false);
+    expect(
+      PluginConfigSchema.safeParse({
+        autoinvoke_skills: { deepwork: 'no' },
+      }).success,
+    ).toBe(false);
   });
 });
 

@@ -12,6 +12,7 @@ export type MessageInfo = {
   agent?: string;
   sessionID?: string;
   id?: string;
+  metadata?: Record<string, unknown>;
 };
 
 export type MessagePart = {

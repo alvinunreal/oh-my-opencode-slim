@@ -154,7 +154,9 @@
 
 ## Integration
 
-- The v2 interview bridge creates one shared manager and exposes its service.
+- The v2 interview bridge creates one eager manager and exposes its service.
+  It filters status/execution/text events for unrelated sessions before they
+  reach per-session Interview state; deletion always reaches cleanup.
 - Native v2 text observations use complete `session.text.ended` values keyed
   by the host's `assistantMessageID` and ordinal, distinct from idle boundaries.
 - The v2 bridge replays command expansions for each context rebuild without

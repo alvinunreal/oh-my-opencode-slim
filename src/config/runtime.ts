@@ -20,7 +20,6 @@ import {
   ALL_AGENT_NAMES,
   DEFAULT_DISABLED_AGENTS,
   type ImageRouting,
-  PROTECTED_AGENTS,
   resolveImageRouting,
   SUBAGENT_NAMES,
 } from './constants';
@@ -354,7 +353,7 @@ export class RuntimeConfig {
     ) as AgentOverrideConfig | undefined;
   }
 
-  /** Disabled agent names, minus protected agents. Legacy alias names
+  /** Disabled agent names. Legacy alias names
    * (e.g. `librarian`) canonicalize onto their merged agent. */
   get disabledAgents(): ReadonlySet<string> {
     if (this.disabledAgentsCache !== undefined) return this.disabledAgentsCache;
@@ -362,13 +361,9 @@ export class RuntimeConfig {
     const disabledSource = Array.isArray(userDisabled)
       ? userDisabled
       : DEFAULT_DISABLED_AGENTS;
-    const disabled = new Set<string>();
-    for (const name of disabledSource) {
-      const canonical = AGENT_ALIASES[name] ?? name;
-      if (!PROTECTED_AGENTS.has(canonical)) {
-        disabled.add(canonical);
-      }
-    }
+    const disabled = new Set(
+      disabledSource.map((name) => AGENT_ALIASES[name] ?? name),
+    );
     this.disabledAgentsCache = disabled;
     return disabled;
   }
@@ -611,10 +606,11 @@ export class RuntimeConfig {
   }
 
   /**
-   * Primary model from the active preset (orchestrator model, else first
-   * subagent model). Was getConfigPrimaryModel in src/agents/index.ts.
+   * Slim's preset default while its primary is enabled. Otherwise an
+   * unpinned subagent inherits the native parent's model.
    */
   get primaryModel(): string | undefined {
+    if (this.disabledAgents.has('orchestrator')) return undefined;
     const activePreset = this.preset
       ? this.resolvedPresetAgents(this.preset)
       : undefined;

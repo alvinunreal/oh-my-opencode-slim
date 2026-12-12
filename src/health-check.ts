@@ -31,8 +31,7 @@ export const HEALTH_CHECK = {
  * Compute the minimum agent count expected from the built-in roster after
  * explicitly disabled agents are removed and after Council Mode's own agents
  * are omitted when no council is configured (createAgents does the same).
- * Malformed config values are treated as no disabled agents; the floor stays
- * positive even if every name is disabled.
+ * Malformed config values are treated as no disabled agents.
  */
 export function minimumExpectedAgentCount(
   disabledAgents: readonly string[] = [],
@@ -42,16 +41,14 @@ export function minimumExpectedAgentCount(
     ? disabledAgents
     : [];
   const disabled = new Set(safeDisabledAgents);
-  // createAgents disables the bare councillor whenever the council agent is
-  // disabled, even if the councillor itself is protected from user config.
+  // The bare councillor is registered only with the council agent.
   const councilDisabled = disabled.has('council');
-  const enabledCount = ALL_AGENT_NAMES.filter(
+  return ALL_AGENT_NAMES.filter(
     (name) =>
       !disabled.has(name) &&
       (councilEnabled || (name !== 'council' && name !== 'councillor')) &&
       !(councilDisabled && name === 'councillor'),
   ).length;
-  return Math.max(1, enabledCount);
 }
 
 const BASELINE_TOOL_NAMES = new Set([

@@ -70,13 +70,17 @@ export async function presetListFeedback(
     );
     if (unreadable) throw new Error('Could not read preset configuration');
 
-    const { global, project } = getPresetSelectionState(directory, hostFlavor);
+    const { global, effectiveSource } = getPresetSelectionState(
+      directory,
+      hostFlavor,
+    );
     const effective = snapshot.config.preset?.trim();
-    const source = process.env.OH_MY_OPENCODE_SLIM_PRESET
-      ? 'environment'
-      : project
-        ? 'project config'
-        : 'user config';
+    const source =
+      effectiveSource === 'environment'
+        ? 'environment'
+        : effectiveSource === 'project'
+          ? 'project config'
+          : 'user config';
     parts.push(
       `Global default: ${global ?? '(none)'}.`,
       effective

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   readdirSync,
@@ -35,22 +36,34 @@ function processStartTime(pid: number): string | null {
   }
 }
 
-export function attachTuiProcess(cwd: string): () => void {
-  if (process.env[PANE_VIEWER_ENV] === '1') return () => {};
+function attachmentStartTime(
+  label: string,
+  dir: string,
+): string | null | undefined {
+  if (process.env[PANE_VIEWER_ENV] === '1') return undefined;
   const startTime = processStartTime(process.pid);
   if (process.platform === 'linux' && startTime === null) {
-    log('[companion] TUI attachment skipped: process identity unavailable', {
-      pid: process.pid,
-      dir: cwd,
-    });
-    return () => {};
+    log(
+      `[companion] ${label} attachment skipped: process identity unavailable`,
+      {
+        pid: process.pid,
+        dir,
+      },
+    );
+    return undefined;
   }
+  return startTime;
+}
 
-  const directory = attachmentDirectory();
-  const file = path.join(directory, `${process.pid}.json`);
+function writeAttachmentRecord(
+  file: string,
+  cwd: string,
+  startTime: string | null,
+  label: string,
+): () => void {
   const temporary = `${file}.${Date.now()}.tmp`;
   try {
-    mkdirSync(directory, { recursive: true });
+    mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(
       temporary,
       JSON.stringify({
@@ -66,16 +79,56 @@ export function attachTuiProcess(cwd: string): () => void {
     } catch {
       // Best-effort cleanup after a failed attachment write.
     }
-    log('[companion] TUI attachment write failed', String(error));
+    log(`[companion] ${label} attachment write failed`, String(error));
   }
 
   return () => {
     try {
       rmSync(file, { force: true });
     } catch (error) {
-      log('[companion] TUI attachment removal failed', String(error));
+      log(`[companion] ${label} attachment removal failed`, String(error));
     }
   };
+}
+
+export function attachTuiProcess(cwd: string): () => void {
+  const startTime = attachmentStartTime('TUI', cwd);
+  if (startTime === undefined) return () => {};
+  return writeAttachmentRecord(
+    path.join(attachmentDirectory(), `${process.pid}.json`),
+    cwd,
+    startTime,
+    'TUI',
+  );
+}
+
+function desktopServiceAttachmentFile(cwd: string): string {
+  // One server process hosts many project directories, so the record is
+  // namespaced per directory instead of sharing one `<pid>.json` file.
+  const digest = createHash('sha256')
+    .update(normalizeCompanionDirectory(path.resolve(cwd)))
+    .digest('hex')
+    .slice(0, 12);
+  return path.join(attachmentDirectory(), `${process.pid}-${digest}.json`);
+}
+
+/**
+ * Attaches the OpenCode Desktop background service
+ * (`opencode-cli serve --service`) as a companion attachment source. The
+ * desktop runs no TUI process, so no `tui-attach/<pid>.json` record ever
+ * appears and the Companion never spawns (#1993). The record shape, liveness
+ * rules and disposal semantics are the same as the TUI record; only the
+ * filename carries a per-directory digest.
+ */
+export function attachDesktopServiceProcess(cwd: string): () => void {
+  const startTime = attachmentStartTime('Desktop service', cwd);
+  if (startTime === undefined) return () => {};
+  return writeAttachmentRecord(
+    desktopServiceAttachmentFile(cwd),
+    cwd,
+    startTime,
+    'Desktop service',
+  );
 }
 
 function parseAttachment(file: string): TuiAttachment | null {
@@ -130,7 +183,7 @@ export function liveTuiAttachments(): TuiAttachment[] | null {
   const live: TuiAttachment[] = [];
   for (const name of files) {
     const file = path.join(directory, name);
-    const match = /^(\d+)\.json$/.exec(name);
+    const match = /^(\d+)(?:-[0-9a-f]{12})?\.json$/.exec(name);
     if (!match) return null;
     const filePid = Number(match[1]);
     if (!Number.isSafeInteger(filePid) || filePid <= 0) return null;

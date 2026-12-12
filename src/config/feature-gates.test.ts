@@ -211,6 +211,18 @@ describe('resolveFeatureGates', () => {
     const sidebarOff = resolveFeatureGates({ sidebar: false });
     expect(sidebarOff.tui).toBe(true);
     expect(sidebarOff.sidebar).toBe(false);
+
+    // Object sidebar config enables the sidebar unless enabled is false.
+    expect(resolveFeatureGates({ sidebar: {} }).sidebar).toBe(true);
+    expect(resolveFeatureGates({ sidebar: { enabled: true } }).sidebar).toBe(
+      true,
+    );
+    expect(resolveFeatureGates({ sidebar: { enabled: false } }).sidebar).toBe(
+      false,
+    );
+    expect(
+      resolveFeatureGates({ tui: false, sidebar: { enabled: true } }).sidebar,
+    ).toBe(false);
   });
 
   test('reads the nested interview and marketplace enabled switches', () => {

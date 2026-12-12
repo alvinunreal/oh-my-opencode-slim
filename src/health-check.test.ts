@@ -44,7 +44,7 @@ describe('plugin health thresholds', () => {
     expect(minimumExpectedAgentCount('' as any)).toBe(ALL_AGENT_NAMES.length);
     expect(minimumExpectedAgentCount(null as any)).toBe(ALL_AGENT_NAMES.length);
     expect(minimumExpectedAgentCount({} as any)).toBe(ALL_AGENT_NAMES.length);
-    expect(minimumExpectedAgentCount([...ALL_AGENT_NAMES])).toBe(1);
+    expect(minimumExpectedAgentCount([...ALL_AGENT_NAMES])).toBe(0);
   });
 
   test('drops the floor by three on v2 (no wait_for_user, task_revive, task_message)', () => {

@@ -215,6 +215,7 @@ describe('optional implementation loading', () => {
       'interview/manager.ts',
       'interview/parser.ts',
       'interview/server.ts',
+      'tui-state.ts',
       'marketplace/activation.ts',
       'marketplace/agent-definitions.ts',
       'marketplace/schemas.ts',

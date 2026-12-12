@@ -4,7 +4,7 @@ import { createV1InterviewSessionRuntime } from './runtime';
 describe('v1 interview session runtime', () => {
   test('keeps SDK calls nested under client.session', async () => {
     const session = {
-      get: mock(async () => ({ data: { id: 'ses_1' } })),
+      get: mock(async () => ({ data: { id: 'ses_1', agent: 'build' } })),
       messages: mock(async () => ({ data: [{ info: { role: 'user' } }] })),
       prompt: mock(async () => ({})),
       promptAsync: mock(async () => ({})),
@@ -26,22 +26,19 @@ describe('v1 interview session runtime', () => {
     await runtime.rename('ses_1', 'Interview: app');
 
     expect(session.messages).toHaveBeenCalledWith({ path: { id: 'ses_1' } });
-    // A usable parentless session record permits the explicit orchestrator
-    // fallback; the field is never omitted (probe A2: an agent-less body
-    // permanently re-homes the session to `build`).
     expect(session.prompt).toHaveBeenCalledWith({
       path: { id: 'ses_1' },
       body: {
         noReply: true,
         parts: [{ type: 'text', text: 'ready' }],
-        agent: 'orchestrator',
+        agent: 'build',
       },
     });
     expect(session.promptAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         path: { id: 'ses_1' },
         body: expect.objectContaining({
-          agent: 'orchestrator',
+          agent: 'build',
           model: { providerID: 'openai', modelID: 'gpt-5' },
         }),
       }),
@@ -92,6 +89,22 @@ describe('v1 interview session runtime', () => {
         body: expect.objectContaining({ agent: 'coworker' }),
       }),
     );
+  });
+
+  test('does not continue a root whose agent has not been resolved', async () => {
+    const session = {
+      get: mock(async () => ({ data: { id: 'ses_1' } })),
+      messages: mock(async () => ({ data: [] })),
+      promptAsync: mock(async () => ({})),
+    };
+    const runtime = createV1InterviewSessionRuntime({
+      client: { session },
+    } as never);
+
+    await expect(runtime.continue('ses_1', 'next')).rejects.toThrow(
+      'resolved session agent',
+    );
+    expect(session.promptAsync).not.toHaveBeenCalled();
   });
 
   test('notify derives the agent from the newest user message, not a compaction turn', async () => {

@@ -18,7 +18,10 @@ import { lookupWithAliases, mergeWithAliases } from '../config/utils';
 import { escapeRegExp, normalizeAgentName } from '../utils/agent-variant';
 import { parseModelRef } from '../v2/adapters';
 
-import { createCouncilAgent, ensureCouncilPrompt } from './council';
+import {
+  createCouncilAgent,
+  ensureCouncilCompactionException,
+} from './council';
 import { buildCouncillorAgents } from './council-agents';
 import { createCouncillorAgent } from './councillor';
 import { createDesignerAgent } from './designer';
@@ -33,9 +36,9 @@ import {
 } from './orchestrator';
 import { mergeTaskStance, TASK_NO_NESTED_DISPATCH } from './permissions';
 import {
-  appendObserverDispatchInstruction,
   appendTaskRejectionInstruction,
-  OBSERVER_DISPATCH_ROLES,
+  appendVisualReadInstruction,
+  VISUAL_READ_ROLES,
 } from './task-rejection';
 
 export type { AgentDefinition } from './orchestrator';
@@ -151,9 +154,7 @@ function isSafeDisplayName(displayName: string): boolean {
 /**
  * Apply user-provided overrides to an agent's configuration.
  * Supports overriding model (string or priority array), variant, and temperature.
- * When model is an array, stores it as _modelArray for runtime fallback resolution
- * and selects its primary entry for ephemeral subagents. The orchestrator leaves
- * config.model unset so its live runtime selection is not overwritten.
+ * Stores model arrays as _modelArray for runtime fallback resolution.
  */
 function applyOverrides(
   agent: AgentDefinition,
@@ -166,22 +167,8 @@ function applyOverrides(
         typeof m === 'string' ? { id: m } : m,
       );
       const primaryModel = agent._modelArray[0];
-      // Subagents are ephemeral, freshly-created sessions with no prior
-      // runtime state to preserve, so giving them a concrete config.model
-      // at launch time (the array's primary entry) is safe — see #9100e59.
-      // ForegroundFallbackManager handles runtime failover to the
-      // remaining entries in _modelArray.
-      //
-      // The orchestrator is different: it's a long-lived, foreground
-      // session where a user's runtime `/model` selection must survive
-      // across plugin re-inits (triggered by client.config.update() ->
-      // Instance.dispose(), e.g. on every subagent dispatch). Setting
-      // config.model here unconditionally would stomp that live
-      // selection every time this function re-runs, because it runs
-      // BEFORE the config() hook's merge with the live
-      // opencodeConfig.agent.orchestrator.model (see src/index.ts:524-528,
-      // added by #639). Leaving it undefined for the orchestrator lets
-      // that later, precedence-aware guard be the sole source of truth.
+      // Defer the orchestrator's agent default to registry inference.
+      // OpenCode resolves the session's model separately from that default.
       agent.config.model =
         agent.name === 'orchestrator' ? undefined : primaryModel.id;
       // Subagents launch with the primary model, so carry its inline variant
@@ -868,16 +855,15 @@ function createAgentViews(
   const nestedDispatchEnabled = !disabled.has('observer');
   // Explicitly disabling the council agent disables the whole chain: the
   // injected procedure dispatches seats and then delegates synthesis to
-  // the council agent, so seats/pointer/hook without it would dangle.
+  // the council agent, so seats/hook without it would dangle.
   if (disabled.has('council')) {
     disabled.add('councillor');
   }
 
   const primaryModel = runtime.primaryModel;
-  const orchestratorOverride = getOverrideFromAgents(
-    mergedAgents,
-    'orchestrator',
-  );
+  const orchestratorOverride = disabled.has('orchestrator')
+    ? undefined
+    : getOverrideFromAgents(mergedAgents, 'orchestrator');
   const configuredOrchestratorModel =
     getPrimaryModelFromOverride(orchestratorOverride);
 
@@ -966,9 +952,9 @@ function createAgentViews(
         return agent;
       }
       const defaultPrompt = appendTaskRejectionInstruction(
-        appendObserverDispatchInstruction(
+        appendVisualReadInstruction(
           agent.config.prompt ?? '',
-          nestedDispatchEnabled && OBSERVER_DISPATCH_ROLES.has(name),
+          nestedDispatchEnabled && VISUAL_READ_ROLES.has(name),
         ),
       );
 
@@ -980,7 +966,9 @@ function createAgentViews(
         customPrompts.appendPrompt,
       );
       if (name === 'council') {
-        agent.config.prompt = ensureCouncilPrompt(agent.config.prompt);
+        agent.config.prompt = ensureCouncilCompactionException(
+          agent.config.prompt,
+        );
       }
 
       return agent;
@@ -1178,7 +1166,7 @@ function createAgentViews(
   if (!inferenceOnly) {
     for (const agent of [...acpSubAgents, ...councillorAgents]) {
       agent.config.prompt = appendTaskRejectionInstruction(
-        appendObserverDispatchInstruction(
+        appendVisualReadInstruction(
           agent.config.prompt ?? '',
           nestedDispatchEnabled && agent.name.startsWith('councillor-'),
         ),
@@ -1186,64 +1174,47 @@ function createAgentViews(
     }
   }
 
-  // 3. Create Orchestrator (with its own overrides and custom prompts)
-  // DEFAULT_MODELS.orchestrator is undefined; model is resolved via override or
-  // left unset so the runtime chat.message hook can pick it from _modelArray.
-  const orchestratorModel =
-    orchestratorOverride?.model ?? DEFAULT_MODELS.orchestrator;
-  const orchestratorPrompts = loadAgentPrompt('orchestrator', {
-    preset: runtime.preset,
-    projectDirectory: options?.projectDirectory,
-    hostFlavor: options?.hostFlavor,
-  });
-  const orchestrator: AgentDefinition = inferenceOnly
-    ? {
-        name: 'orchestrator',
-        config:
-          typeof orchestratorModel === 'string' && orchestratorModel
-            ? { model: orchestratorModel }
-            : {},
-      }
-    : createOrchestratorAgent(orchestratorModel);
-
-  const inlineOrchestratorPrompt = orchestratorOverride?.prompt;
-  if (!inferenceOnly) {
-    orchestrator.config.prompt = resolvePrompt(
-      'orchestrator',
-      inlineOrchestratorPrompt,
-      orchestratorPrompts.prompt,
-      orchestrator.config.prompt ?? '',
-      orchestratorPrompts.appendPrompt,
-    );
-  } else if (
-    inlineOrchestratorPrompt !== undefined &&
-    orchestratorPrompts.prompt !== undefined
-  ) {
-    resolvePrompt(
-      'orchestrator',
-      inlineOrchestratorPrompt,
-      orchestratorPrompts.prompt,
-      '',
-    );
-  }
-
-  if (orchestratorOverride) {
-    applyOverrides(orchestrator, orchestratorOverride, inferenceOnly);
-  }
-  applyModelInheritance(orchestrator, orchestratorOverride);
-  if (!inferenceOnly) {
-    applyDefaultPermissions(
-      orchestrator,
-      registeredTools,
-      orchestratorOverride?.skills,
-      runtime,
-      true,
-    );
+  let orchestrator: AgentDefinition | undefined;
+  if (!disabled.has('orchestrator')) {
+    const model = orchestratorOverride?.model ?? DEFAULT_MODELS.orchestrator;
+    orchestrator = inferenceOnly
+      ? {
+          name: 'orchestrator',
+          config: typeof model === 'string' ? { model } : {},
+        }
+      : createOrchestratorAgent(model);
+    if (!inferenceOnly) {
+      const prompts = loadAgentPrompt('orchestrator', {
+        preset: runtime.preset,
+        projectDirectory: options?.projectDirectory,
+        hostFlavor: options?.hostFlavor,
+      });
+      orchestrator.config.prompt = resolvePrompt(
+        'orchestrator',
+        orchestratorOverride?.prompt,
+        prompts.prompt,
+        orchestrator.config.prompt ?? '',
+        prompts.appendPrompt,
+      );
+    }
+    if (orchestratorOverride) {
+      applyOverrides(orchestrator, orchestratorOverride, inferenceOnly);
+    }
+    applyModelInheritance(orchestrator, orchestratorOverride);
+    if (!inferenceOnly) {
+      applyDefaultPermissions(
+        orchestrator,
+        registeredTools,
+        orchestratorOverride?.skills,
+        runtime,
+        true,
+      );
+    }
   }
 
   // Collect all display names from orchestrator and all subagents
   const displayNameMap = new Map<string, string>();
-  if (orchestrator.displayName) {
+  if (orchestrator?.displayName) {
     displayNameMap.set('orchestrator', orchestrator.displayName);
   }
   for (const agent of allSubAgents) {
@@ -1254,7 +1225,9 @@ function createAgentViews(
 
   // Explicit project hints are independent of the native tool's roster.
   const extraOrchestratorPromptsList = (
-    inferenceOnly ? [] : [...builtInSubAgents, ...customSubAgents]
+    inferenceOnly || !orchestrator
+      ? []
+      : [...builtInSubAgents, ...customSubAgents]
   )
     .map((agent) => {
       const override = getOverrideFromAgents(mergedAgents, agent.name);
@@ -1262,11 +1235,17 @@ function createAgentViews(
     })
     .filter((prompt): prompt is string => Boolean(prompt));
 
-  const acpOrchestratorPrompts = (inferenceOnly ? [] : acpSubAgents).map(
-    (agent) => {
-      const acp = runtime.acpAgents[agent.name];
-      if (acp?.orchestratorPrompt) return acp.orchestratorPrompt;
-      return [
+  const acpOrchestratorPrompts = (
+    inferenceOnly || !orchestrator ? [] : acpSubAgents
+  ).flatMap((agent) => {
+    const acp = runtime.acpAgents[agent.name];
+    // `false` is the explicit "no routing block" setting; the wrapper
+    // agent, its prompt and tools are untouched.
+    if (acp?.orchestratorPrompt === false) return [];
+    if (typeof acp?.orchestratorPrompt === 'string')
+      return [acp.orchestratorPrompt];
+    return [
+      [
         `@${agent.name}`,
         `- Lane: External ACP-connected agent (${
           acp?.command ?? 'unknown command'
@@ -1276,9 +1255,9 @@ function createAgentViews(
         '- **Do not delegate when:** The built-in specialists can handle the task more directly or local file ownership would conflict with another writer lane.',
         '- **Delegation prompt:** Include an explicitly requested inner ACP selector in the delegation brief (for example, "Inner ACP selector: <value>").',
         '- **Result handling:** Treat returned output as external-agent work. Reconcile any reported file changes before continuing.',
-      ].join('\n');
-    },
-  );
+      ].join('\n'),
+    ];
+  });
 
   // Validate display names
   const usedDisplayNames = new Set<string>();
@@ -1308,6 +1287,7 @@ function createAgentViews(
     }
   }
 
+  if (!orchestrator) return allSubAgents;
   if (inferenceOnly) return [orchestrator, ...allSubAgents];
 
   const rewritePrompt = (promptText: string) => {
@@ -1337,26 +1317,6 @@ function createAgentViews(
 
   if (rewrittenAcps.length > 0) {
     updatedPrompt = `${updatedPrompt}\n\n${rewrittenAcps.join('\n\n')}`;
-  }
-
-  // Static pointer = roster only. The seat list lives here because v2's
-  // native subagent roster filters hidden agents out, so this line is the
-  // orchestrator's only always-present source of seat IDs. The host adds
-  // agent-param guidance ('name not in available
-  // subagents → pass through model parameter', subagent.ts:31-33) that
-  // actively steers away from exact-name dispatch; a roster-visible-but-@-hidden
-  // agent flag upstream would let the Council Mode block's dispatch clause be
-  // retired by observation.
-  // The dispatch procedure is NOT mirrored here (it reads every turn): the
-  // council-inject hook carries it, injected on the FIRST council keyword
-  // and then standing in history. The disabled variant keeps a one-line
-  // manual hint because with the hook off no block will ever appear.
-  const councillorSeats = councillorAgents.map((agent) => agent.name);
-  if (councillorSeats.length > 0) {
-    const seatList = councillorSeats.join(', ');
-    updatedPrompt = runtime.disabledHooks.has('council-inject')
-      ? `${updatedPrompt}\n\n## Council\nSeats: ${seatList} — dispatch when the user asks for consensus.`
-      : `${updatedPrompt}\n\n## Council\nSeats: ${seatList}`;
   }
 
   orchestrator.config.prompt = updatedPrompt;

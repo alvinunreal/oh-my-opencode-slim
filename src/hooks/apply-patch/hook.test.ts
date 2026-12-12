@@ -341,28 +341,31 @@ garbage
     expect(output.args.patchText).toBe(patchText);
   });
 
-  test('blocks internal guard errors before native execution', async () => {
-    const root = await createTempDir('apply-patch-hook-');
-    const lockedDir = path.join(root, 'locked');
-    await mkdir(lockedDir, { recursive: true });
-    await chmod(lockedDir, 0o000);
-    const hook = createHook(root);
-    const patchText = `*** Begin Patch
+  test.skipIf(process.platform === 'win32' || (process.getuid?.() ?? 0) === 0)(
+    'blocks internal guard errors before native execution',
+    async () => {
+      const root = await createTempDir('apply-patch-hook-');
+      const lockedDir = path.join(root, 'locked');
+      await mkdir(lockedDir, { recursive: true });
+      await chmod(lockedDir, 0o000);
+      const hook = createHook(root);
+      const patchText = `*** Begin Patch
 *** Add File: locked/child.txt
 +fresh
 *** End Patch`;
-    const output = { args: { patchText } };
+      const output = { args: { patchText } };
 
-    try {
-      await expect(
-        hook['tool.execute.before']({ tool: 'apply_patch' }, output),
-      ).rejects.toThrow('patch internal error:');
+      try {
+        await expect(
+          hook['tool.execute.before']({ tool: 'apply_patch' }, output),
+        ).rejects.toThrow('patch internal error:');
 
-      expect(output.args.patchText).toBe(patchText);
-    } finally {
-      await chmod(lockedDir, 0o755);
-    }
-  });
+        expect(output.args.patchText).toBe(patchText);
+      } finally {
+        await chmod(lockedDir, 0o755);
+      }
+    },
+  );
 
   test('rewrites anchored insertion to avoid native EOF handling', async () => {
     const root = await createTempDir('apply-patch-hook-');

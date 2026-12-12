@@ -4,7 +4,11 @@ import { createTimerHarness, tick } from '../../utils/test-timers';
 import { getAstGrepPath, runSg } from './cli';
 import { DEFAULT_TIMEOUT_MS, getSgCliPath, setSgCliPath } from './constants';
 
-const OPTIONS = { pattern: 'foo($A)', lang: 'javascript' } as const;
+const OPTIONS = {
+  pattern: 'foo($A)',
+  lang: 'javascript',
+  cwd: import.meta.dir,
+} as const;
 const MISSING_PATH = join(import.meta.dir, 'missing-ast-grep');
 const failedSpawn = () =>
   Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
@@ -277,4 +281,145 @@ describe('runSg execution lifecycle', () => {
       expect(deps.pending()).toBe(0);
     },
   );
+
+  test('spawns in the session cwd and forwards globs verbatim', async () => {
+    const deps = setup();
+    const spawn = mock(() => ({
+      stdout: async () => '[]',
+      stderr: async () => '',
+      exited: Promise.resolve(0),
+      kill: deps.kill,
+    }));
+    await runSg(
+      { ...OPTIONS, globs: ['src/**/*.ts', '!skip/**'] },
+      { ...deps, spawn },
+    );
+    const [command, options] = spawn.mock.calls[0] as [
+      string[],
+      { cwd: string },
+    ];
+    expect(options.cwd).toBe(OPTIONS.cwd);
+    expect(command).toEqual([
+      MISSING_PATH,
+      'run',
+      '--json=compact',
+      '-p',
+      'foo($A)',
+      '--lang',
+      'javascript',
+      '--globs',
+      'src/**/*.ts',
+      '--globs',
+      '!skip/**',
+      '.',
+    ]);
+    expect(deps.pending()).toBe(0);
+  });
+
+  test.skipIf(process.platform === 'win32')(
+    'anchors only relative POSIX PATH entries without changing the parent environment',
+    async () => {
+      const originalPath = process.env.PATH;
+      const originalPlatform = process.platform;
+      const spawn = mock(
+        (_command: string[], _options?: { env?: NodeJS.ProcessEnv }) => ({
+          stdout: async () => '[]',
+          stderr: async () => '',
+          exited: Promise.resolve(0),
+          kill: () => true,
+        }),
+      );
+      const deps = { ...setup(), spawn };
+      const prefix = `${process.cwd().replace(/\/$/, '')}/`;
+      try {
+        process.env.PATH = '/absolute:link/../bin::./tools:/last';
+        await runSg(OPTIONS, deps);
+        let options = spawn.mock.calls[0]?.[1] as { env?: NodeJS.ProcessEnv };
+        expect(options.env?.PATH).toBe(
+          `/absolute:${prefix}link/../bin:${prefix}:${prefix}./tools:/last`,
+        );
+        expect(process.env.PATH).toBe('/absolute:link/../bin::./tools:/last');
+
+        process.env.PATH = '/absolute:/last';
+        await runSg(OPTIONS, deps);
+        options = spawn.mock.calls[1]?.[1] as { env?: NodeJS.ProcessEnv };
+        expect(options.env).toBeUndefined();
+
+        delete process.env.PATH;
+        await runSg(OPTIONS, deps);
+        options = spawn.mock.calls[2]?.[1] as { env?: NodeJS.ProcessEnv };
+        expect(options.env).toBeUndefined();
+
+        Object.defineProperty(process, 'platform', {
+          value: 'win32',
+          configurable: true,
+        });
+        process.env.PATH = 'relative';
+        await runSg(OPTIONS, deps);
+        options = spawn.mock.calls[3]?.[1] as { env?: NodeJS.ProcessEnv };
+        expect(options.env).toBeUndefined();
+      } finally {
+        Object.defineProperty(process, 'platform', {
+          value: originalPlatform,
+          configurable: true,
+        });
+        if (originalPath === undefined) delete process.env.PATH;
+        else process.env.PATH = originalPath;
+      }
+    },
+  );
+
+  test.each([
+    ['relative', 'missing-dir'],
+    ['absolute', join(import.meta.dir, 'missing-dir')],
+  ])('reports a missing %s path instead of spawning', async (_kind, path) => {
+    const deps = setup();
+    const spawn = mock(() => {
+      throw new Error('must not spawn');
+    });
+    const result = await runSg(
+      { ...OPTIONS, paths: [path] },
+      { ...deps, spawn },
+    );
+    expect(result.error).toBe(
+      `Path does not exist: ${join(OPTIONS.cwd, 'missing-dir')}`,
+    );
+    expect(result.matches).toEqual([]);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(deps.pending()).toBe(0);
+  });
+
+  test('lists every missing path, comma separated', async () => {
+    const deps = setup();
+    const spawn = mock(() => {
+      throw new Error('must not spawn');
+    });
+    const result = await runSg(
+      { ...OPTIONS, paths: ['missing-a', 'missing-b'] },
+      { ...deps, spawn },
+    );
+    expect(result.error).toBe(
+      `Path does not exist: ${join(OPTIONS.cwd, 'missing-a')}, ${join(
+        OPTIONS.cwd,
+        'missing-b',
+      )}`,
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(deps.pending()).toBe(0);
+  });
+
+  test('reports a missing session directory instead of spawning', async () => {
+    const deps = setup();
+    const spawn = mock(() => {
+      throw new Error('must not spawn');
+    });
+    const cwd = join(import.meta.dir, 'missing-dir');
+    const result = await runSg(
+      { ...OPTIONS, cwd, paths: [import.meta.dir] },
+      { ...deps, spawn },
+    );
+    expect(result.error).toBe(`Session directory does not exist: ${cwd}`);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(deps.pending()).toBe(0);
+  });
 });

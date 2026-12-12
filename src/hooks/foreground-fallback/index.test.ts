@@ -1865,6 +1865,35 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     });
   });
 
+  test('v2 free-tier allowance switches immediately despite a long host delay', async () => {
+    const { manager } = makeManager({
+      hostFlavor: 'v2',
+      maxRetries: 3,
+      retryDelayMs: 500,
+    });
+    const switchModel = mock(async () => {});
+    const event = {
+      sessionID: 'v2-free-allowance',
+      agent: 'orchestrator',
+      model: { providerID: 'test', id: 'a' },
+      error: {
+        type: 'provider.rate-limit',
+        status: 429,
+        message:
+          "Your free allowance for ':free' models is used up. It comes back on 5 Dec 2026 at 17:00 UTC.",
+        retryAfterMs: 3_600_000,
+      },
+      decision: { retry: true, delay: 900_000 },
+    };
+    await manager.handleV2Retry(event, switchModel);
+    expect(switchModel).toHaveBeenCalledTimes(1);
+    expect(switchModel).toHaveBeenCalledWith('v2-free-allowance', {
+      providerID: 'test',
+      id: 'b',
+    });
+    expect(event.decision).toEqual({ retry: true, delay: 500 });
+  });
+
   test.each([
     ['B', 'C'],
     ['C', 'D'],
@@ -3049,6 +3078,7 @@ describe('isSpentQuotaError (issue #966)', () => {
     'Weekly usage limit reached. Resets in 2 days.',
     'AI_APICallError: The usage limit has been reached',
     'Usage exceeded for this billing period',
+    'You have exceeded your monthly quota',
   ])('classifies "%s" as spent allowance that still fails over', (signal) => {
     expect(isSpentQuotaError({ message: signal })).toBe(true);
     expect(isSpentQuotaError(signal)).toBe(true);
@@ -3067,13 +3097,31 @@ describe('isSpentQuotaError (issue #966)', () => {
     'quota exceeded, will reset at midnight',
     'quota exceeded; resets at 15:00 UTC',
     'quota exceeded per minute',
+    'You have exceeded your quota, retry in 20s',
   ])('short-horizon "%s" is not spent allowance', (signal) => {
     expect(isSpentQuotaError({ message: signal })).toBe(false);
     expect(isFailoverError({ message: signal })).toBe(true);
   });
 
-  test('free-tier exhaustion is exempt and stays permanent billing', () => {
-    const error = { message: 'Free usage exceeded, subscribe to Go' };
+  test.each([
+    'Free usage exceeded, subscribe to Go',
+    "Your free allowance for ':free' models is used up. It comes back on 5 Dec 2026 at 17:00 UTC.",
+    // Spent-quota wording plus free-tier wording must not mark the whole
+    // provider spent, or usable paid models on it would be skipped.
+    'Quota exceeded: free allowance exhausted',
+    'usage exceeded - free allowance exhausted',
+  ])(
+    'free-tier exhaustion is exempt and stays permanent billing: %s',
+    (message) => {
+      const error = { message };
+      expect(isSpentQuotaError(error)).toBe(false);
+      expect(isPermanentQuotaBillingError(error)).toBe(true);
+      expect(isFailoverError(error)).toBe(true);
+    },
+  );
+
+  test('free_tier_limit_reached code is permanent billing', () => {
+    const error = { status: 429, code: 'free_tier_limit_reached' };
     expect(isSpentQuotaError(error)).toBe(false);
     expect(isPermanentQuotaBillingError(error)).toBe(true);
     expect(isFailoverError(error)).toBe(true);

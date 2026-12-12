@@ -40,9 +40,6 @@ export const AGENT_THEME_COLORS = [
   'info',
 ] as const;
 
-/** Agents that cannot be disabled even if listed in disabled_agents config. */
-export const PROTECTED_AGENTS = new Set(['orchestrator', 'councillor']);
-
 /**
  * Default models for each agent.
  * All set to undefined so agents follow the global/session model.

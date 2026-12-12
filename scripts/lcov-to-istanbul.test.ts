@@ -32,11 +32,11 @@ test('converts line hits and function ranges from LCOV', () => {
     const output = join(dir, 'coverage-final.json');
     writeFileSync(
       source,
-      'function hit() {\n  return 1;\n}\nfunction missed() {\n  return 2;\n}\n',
+      'function hit() {\n  return 1;\n}\nfunction missed() {\n  return 2;\n}\nconst twice = (n: number) =>\n  n * 2;\nconst identity = x => x;\n',
     );
     writeFileSync(
       lcov,
-      `SF:${source}\nDA:2,1\nDA:5,0\nend_of_record\nSF:${source}\nDA:2,2\nend_of_record\n`,
+      `SF:${source}\nDA:2,1\nDA:5,0\nDA:8,0\nDA:9,1\nend_of_record\nSF:${source}\nDA:2,2\nend_of_record\n`,
     );
 
     const result = Bun.spawnSync([
@@ -52,7 +52,13 @@ test('converts line hits and function ranges from LCOV', () => {
     expect(coverage).toMatchObject({
       s: { 0: 3, 1: 0 },
       f: { 0: 1, 1: 0 },
+      statementMap: {
+        2: { end: { line: 8, column: 7 } },
+        3: { start: { line: 9, column: 17 }, end: { line: 9, column: 23 } },
+      },
       fnMap: {
+        2: { name: 'twice' },
+        3: { name: 'identity' },
         0: { name: 'hit', loc: { start: { line: 1 }, end: { line: 3 } } },
         1: { name: 'missed', loc: { start: { line: 4 }, end: { line: 6 } } },
       },
@@ -71,7 +77,7 @@ test('fallow audit consumes the pinned coverage artifact', () => {
   );
   assert(upload);
   expect(upload.with.name).toBe('test-results-bun-pinned');
-  expect(String(upload.with.path)).toContain('coverage/coverage-final.json');
+  expect(String(upload.with.path)).toContain('coverage/lcov.info');
   expect(String(upload.with.path)).toContain('reports/junit.xml');
 
   expect([fallowJob.needs].flat()).toContain('test');
@@ -88,7 +94,12 @@ test('fallow audit consumes the pinned coverage artifact', () => {
   const auditIndex = steps.findIndex((step) =>
     step.uses?.startsWith('fallow-rs/fallow@'),
   );
-  expect(auditIndex).toBeGreaterThan(steps.indexOf(download));
+  const converts = (step: Step) =>
+    step.run?.includes('bun run coverage:istanbul');
+  expect(testJob.steps.some(converts)).toBe(false);
+  const conversionIndex = steps.findIndex(converts);
+  expect(conversionIndex).toBeGreaterThan(steps.indexOf(download));
+  expect(auditIndex).toBeGreaterThan(conversionIndex);
   expect(steps[auditIndex].with['fail-on-issues']).toBe(false);
   expect(String(steps[auditIndex].with.args)).toContain(
     '--coverage coverage/coverage-final.json',

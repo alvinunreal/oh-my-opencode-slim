@@ -9,7 +9,7 @@ import {
   PLUGIN_ID,
   SUBAGENT_NAMES,
 } from './config/constants';
-import type { MultiplexerType } from './config/schema';
+import type { MultiplexerType, SidebarColor } from './config/schema';
 import { isCommandEnabled } from './hooks/command-hook-utils';
 import {
   createOnceGate,
@@ -32,6 +32,7 @@ import {
 } from './multiplexer/client/v2-host';
 import { PANE_VIEWER_ENV } from './multiplexer/shared';
 import {
+  type HostSessionInfo,
   type HostSessionViews,
   overlayHostSessions,
 } from './tui-host-sessions';
@@ -1157,6 +1158,28 @@ function agentColor(color: string | undefined, theme: AgentRowTheme): unknown {
   );
 }
 
+interface SidebarColorOverrides {
+  agentNameColor?: SidebarColor;
+  modelColor?: SidebarColor;
+}
+
+/**
+ * Resolve an independent sidebar surface color (`sidebar.agentNameColor` or
+ * `sidebar.modelColor`). Unset or `'agent'` keeps the resolved agent color;
+ * `'muted'` and `'text'` map to theme foreground tokens; hex and theme tokens
+ * resolve through `agentColor`.
+ */
+function resolveSidebarSurfaceColor(
+  override: SidebarColor | undefined,
+  fallbackAgentColor: unknown,
+  theme: AgentRowTheme,
+): unknown {
+  if (override === undefined || override === 'agent') return fallbackAgentColor;
+  if (override === 'muted') return theme.textMuted;
+  if (override === 'text') return theme.text ?? theme.textMuted;
+  return agentColor(override, theme);
+}
+
 function hasPrimarySelection(hasSelectedText?: () => boolean): boolean {
   try {
     return hasSelectedText?.() === true;
@@ -1348,6 +1371,7 @@ function statusDot(
 interface AgentRowOptions {
   label: string;
   color: unknown;
+  modelColor: unknown;
   model: string;
   modelName?: string;
   variant?: string;
@@ -1439,7 +1463,7 @@ function agentRow(options: AgentRowOptions): JSX.Element {
   if (modelParts.provider) {
     detailRows.push(detailRow('provider', modelParts.provider));
   }
-  detailRows.push(detailRow('model', modelParts.model, options.color));
+  detailRows.push(detailRow('model', modelParts.model, options.modelColor));
   if (modelName && modelName !== modelParts.model) {
     detailRows.push(detailRow('name', modelName));
   }
@@ -1496,7 +1520,7 @@ function compactAgentRow(options: AgentRowOptions): JSX.Element {
       box({ flexDirection: 'row', flexGrow: 1, shouldFill: false }),
       text(
         {
-          fg: options.color,
+          fg: options.modelColor,
           wrapMode: 'none',
           truncate: true,
           flexShrink: 1,
@@ -1779,6 +1803,7 @@ export function renderSidebar(
   /** `sidebarShowHiddenAgents`: include internal Council agents as rows. */
   showHiddenAgents = false,
   registry?: RemoteAgentRegistry,
+  sidebarColors?: SidebarColorOverrides,
 ): JSX.Element {
   // Session observations and saved teams are candidates, not authority for
   // roster membership. Reconcile only after both have projected their rows.
@@ -1862,8 +1887,6 @@ export function renderSidebar(
       flexDirection: 'column',
       border: BORDER,
       borderColor: theme.borderActive,
-      paddingTop: 1,
-      paddingBottom: 1,
       paddingRight: 1,
     },
     [
@@ -1927,14 +1950,24 @@ export function renderSidebar(
             // OpenCode registers display names as visible IDs. Only the
             // native color lookup uses that ID; sidebar state stays canonical.
             const displayName = snapshot.agentDisplayNames?.[agentName];
+            const resolvedAgentColor = theme.resolveAgentColor
+              ? theme.resolveAgentColor(
+                  displayName || agentName,
+                  snapshot.agentColors?.[agentName],
+                )
+              : agentColor(snapshot.agentColors?.[agentName], theme);
             const rowOptions: AgentRowOptions = {
               label: displayName || agentName,
-              color: theme.resolveAgentColor
-                ? theme.resolveAgentColor(
-                    displayName || agentName,
-                    snapshot.agentColors?.[agentName],
-                  )
-                : agentColor(snapshot.agentColors?.[agentName], theme),
+              color: resolveSidebarSurfaceColor(
+                sidebarColors?.agentNameColor,
+                resolvedAgentColor,
+                theme,
+              ),
+              modelColor: resolveSidebarSurfaceColor(
+                sidebarColors?.modelColor,
+                resolvedAgentColor,
+                theme,
+              ),
               model,
               modelName: modelNames?.get(model),
               variant,
@@ -2121,9 +2154,15 @@ interface V2TuiThemeTokens {
     muted?: unknown;
     default?: unknown;
     subdued?: unknown;
+    action?: {
+      primary?: { base: unknown };
+      secondary?: { base: unknown };
+    };
     feedback?: {
       success?: { base: unknown };
       warning?: { base: unknown };
+      error?: { base: unknown };
+      info?: { base: unknown };
     };
   };
   background: {
@@ -2165,7 +2204,10 @@ interface V2TuiContext extends V2PresetManagerContext {
       };
     };
     on?: (type: string, handler: (event: unknown) => void) => unknown;
-    session?: NonNullable<HostSessionViews['session']> & {
+    session?: Omit<NonNullable<HostSessionViews['session']>, 'get'> & {
+      get?: (
+        id: string,
+      ) => (HostSessionInfo & { location?: { directory: string } }) | undefined;
       list?: () => Array<{ id?: string; title?: string }>;
     };
   };
@@ -2210,6 +2252,10 @@ function v2ThemeView(ctx: V2TuiContext): Parameters<typeof renderSidebar>[2] {
     textMuted,
     success: feedback?.success?.base ?? theme.success,
     warning: feedback?.warning?.base ?? theme.warning,
+    primary: theme.text.action?.primary?.base,
+    secondary: theme.text.action?.secondary?.base,
+    error: feedback?.error?.base,
+    info: feedback?.info?.base,
     resolveAgentColor: (id, configured) => {
       const index = agents.findIndex((agent) => agent.id === id);
       const explicit = roster?.find((agent) => agent.id === id)?.color;
@@ -2228,6 +2274,7 @@ interface SidebarRuntimeAdapter {
   version: string;
   getDirectory: () => string;
   getVisibleSession: () => string | undefined;
+  getSessionDirectory?: (sessionID: string) => string | undefined;
   client?: unknown;
   renderer: { requestRender: () => void; getSelection?: () => unknown };
   theme: () => Parameters<typeof renderSidebar>[2];
@@ -2388,6 +2435,8 @@ function createSidebarRuntime(
     configInvalid,
     compactSidebar,
     showHiddenAgents,
+    agentNameColor,
+    modelColor,
     multiplexerType,
     presetName,
   } = configStateOfGates(gatesRead.gates);
@@ -2420,6 +2469,8 @@ function createSidebarRuntime(
         configInvalid,
         compactSidebar,
         showHiddenAgents,
+        ...(agentNameColor !== undefined ? { agentNameColor } : {}),
+        ...(modelColor !== undefined ? { modelColor } : {}),
         multiplexerType,
         presetName,
       },
@@ -2434,6 +2485,8 @@ function createSidebarRuntime(
       next.configInvalid !== configInvalid ||
       next.compactSidebar !== compactSidebar ||
       next.showHiddenAgents !== showHiddenAgents ||
+      next.agentNameColor !== agentNameColor ||
+      next.modelColor !== modelColor ||
       next.multiplexerType !== multiplexerType ||
       next.presetName !== presetName ||
       nextPresetEnabled !== presetEnabled;
@@ -2441,6 +2494,8 @@ function createSidebarRuntime(
       configInvalid = next.configInvalid;
       compactSidebar = next.compactSidebar;
       showHiddenAgents = next.showHiddenAgents;
+      agentNameColor = next.agentNameColor;
+      modelColor = next.modelColor;
       multiplexerType = next.multiplexerType;
       presetName = next.presetName;
       presetEnabled = nextPresetEnabled;
@@ -2483,6 +2538,8 @@ function createSidebarRuntime(
       configInvalid,
       compactSidebar,
       showHiddenAgents,
+      agentNameColor,
+      modelColor,
       multiplexerType,
       presetName,
     } = configStateOfGates(gatesRead.gates));
@@ -2534,7 +2591,7 @@ function createSidebarRuntime(
       remoteCache,
       { force: forceRemoteRefresh },
     );
-    if (disposed) return;
+    if (disposed || currentSession !== adapter.getVisibleSession()) return;
     // Fold the live picker selection in BEFORE the change check so a new
     // selection triggers requestRender on this poll (server-side state only
     // learns the switch when the next prompt commits it).
@@ -2548,7 +2605,11 @@ function createSidebarRuntime(
       SIDEBAR_FINISHED_CAP,
     );
     await hydrateModelNames(adapter.client, currentDirectory, modelNamesCache);
-    if (!isRefreshCurrent(currentDirectory, adapter.getDirectory())) {
+    if (
+      disposed ||
+      !isRefreshCurrent(currentDirectory, adapter.getDirectory()) ||
+      currentSession !== adapter.getVisibleSession()
+    ) {
       return;
     }
     const namesBefore = modelNames();
@@ -2559,11 +2620,19 @@ function createSidebarRuntime(
     if (modelNamesCache.names !== namesBefore) {
       setModelNames(modelNamesCache.names);
     }
-    if (adapter.readSessionPreset && currentSession && presetEnabled) {
+    const presetDirectory = currentSession
+      ? adapter.getSessionDirectory?.(currentSession)
+      : undefined;
+    if (
+      adapter.readSessionPreset &&
+      currentSession &&
+      presetDirectory &&
+      presetEnabled
+    ) {
       let state: SessionPresetState | undefined;
       try {
         state = await adapter.readSessionPreset(
-          currentDirectory,
+          presetDirectory,
           currentSession,
         );
       } catch {
@@ -2572,22 +2641,26 @@ function createSidebarRuntime(
       if (
         disposed ||
         currentDirectory !== adapter.getDirectory() ||
-        currentSession !== adapter.getVisibleSession()
+        currentSession !== adapter.getVisibleSession() ||
+        presetDirectory !== adapter.getSessionDirectory?.(currentSession)
       )
         return;
       const previous = sessionPreset();
       if (
-        previous?.directory !== currentDirectory ||
+        previous?.directory !== presetDirectory ||
         previous?.sessionID !== currentSession ||
         JSON.stringify(previous?.state) !== JSON.stringify(state)
       ) {
         setSessionPreset({
-          directory: currentDirectory,
+          directory: presetDirectory,
           sessionID: currentSession,
           state,
         });
         stateChanged = true;
       }
+    } else if (sessionPreset()) {
+      setSessionPreset(undefined);
+      stateChanged = true;
     }
     const previousRegistry = remoteRegistry();
     if (
@@ -2695,8 +2768,10 @@ function createSidebarRuntime(
           const projection = sessionPreset();
           const registry = remoteRegistry();
           const isCurrentProjection =
-            projection?.directory === adapter.getDirectory() &&
-            projection.sessionID === visible;
+            projection !== undefined &&
+            visible !== undefined &&
+            projection.sessionID === visible &&
+            projection.directory === adapter.getSessionDirectory?.(visible);
           // Only a settled binding that differs from the default is shown;
           // unbound, loading, or unreadable sessions show the default alone.
           const boundPreset =
@@ -2743,6 +2818,9 @@ function createSidebarRuntime(
             showHiddenAgents,
             registry?.directory === adapter.getDirectory()
               ? registry.registry
+              : undefined,
+            agentNameColor !== undefined || modelColor !== undefined
+              ? { agentNameColor, modelColor }
               : undefined,
           );
         }),
@@ -2925,6 +3003,8 @@ async function setup(
       hostFlavor: 'v2',
       getDirectory: () => ctx.location?.directory ?? process.cwd(),
       getVisibleSession: () => resolveRouteSessionId(ctx.ui.router.current()),
+      getSessionDirectory: (sessionID) =>
+        ctx.data?.session?.get?.(sessionID)?.location?.directory,
       getHostSessions: () => ({
         visibleSessionID: resolveRouteSessionId(ctx.ui.router.current()),
         session: ctx.data?.session,
@@ -2984,7 +3064,8 @@ async function setup(
         void reconcilePaneWiring();
       },
       readSessionPreset: gatesRead.gates.presetRouting
-        ? (directory, sessionID) => readSessionPreset(ctx, sessionID, directory)
+        ? (directory, sessionID) =>
+            readSessionPreset({ client: ctx.client }, sessionID, directory)
         : undefined,
       getPresetRow: (directory, presetName, sessionPreset) => {
         const name = presetName ?? '(none)';

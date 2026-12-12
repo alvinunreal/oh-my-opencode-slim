@@ -13,6 +13,7 @@ import {
   SESSION_ID,
   userTurn,
 } from '../hooks/cache-safety-harness.test';
+import { createCouncilInjectHook } from '../hooks/council-inject';
 import { createDeepworkCommandHook } from '../hooks/deepwork';
 import {
   createPhaseReminderHook,
@@ -106,15 +107,16 @@ describe('attributeAgentsByHistory (marker-walk attribution)', () => {
     expect(attributeAgentsByHistory([]).size).toBe(0);
   });
 
-  test('a marker without previous leaves its pre-segment unmapped', () => {
+  test('a marker without previous does not assign the new agent to earlier user messages', () => {
     const map = attributeAgentsByHistory([
       user('a'),
       user('b'),
       marker('m', 'build'),
       user('c'),
     ]);
-    expect(map.has('a')).toBe(false);
-    expect(map.has('b')).toBe(false);
+    expect(map.has('a')).toBe(true);
+    expect(map.get('a')).toBeUndefined();
+    expect(map.get('b')).toBeUndefined();
     expect(map.get('c')).toBe('build');
   });
 
@@ -154,6 +156,70 @@ describe('attributeAgentsByHistory (marker-walk attribution)', () => {
     expect(map.size).toBe(1);
     expect(map.get('msg_1')).toBe('build');
   });
+});
+
+test('Council does not move a trigger into unknown history or a native shell result', async () => {
+  const hook = createCouncilInjectHook({
+    wording: {
+      tool: 'subagent',
+      agentParam: 'agent',
+      resumeParam: 'sessionID',
+    },
+    synthesisAgent: 'council',
+    seatNames: ['councillor-fixture'],
+  });
+  const original = { id: 'old', type: 'user', text: 'Get a second opinion' };
+  let history: Array<Record<string, unknown>> = [original];
+  const handler = createSessionContextHandler({
+    sessionContext: async () => history,
+    isCouncilCaller: async (_, agent) => agent === 'build',
+    messagesTransform: async (_, output, hints) => {
+      await hook['experimental.chat.messages.transform'](
+        {},
+        output,
+        undefined,
+        hints?.isCouncilCaller,
+      );
+    },
+  });
+  const message = (id: string, text: string) => ({
+    id,
+    role: 'user',
+    content: [{ type: 'text', text }],
+  });
+  const first = makeEvent([message(original.id, original.text)], {
+    agent: 'general',
+  });
+  await handler(first);
+  expect(first.messages[0].content).toHaveLength(1);
+
+  history = [
+    original,
+    { type: 'agent-switched', agent: 'build' },
+    { id: 'shell', type: 'shell' },
+    { id: 'new', type: 'user' },
+  ];
+  const second = makeEvent(
+    [
+      message(original.id, original.text),
+      message('shell', 'Mention council'),
+      message('new', 'Continue'),
+    ],
+    { agent: 'build' },
+  );
+  await handler(second);
+  expect(second.messages[0].content).toEqual(first.messages[0].content);
+  expect(second.messages.map(({ content }) => content.length)).toEqual([
+    1, 1, 1,
+  ]);
+
+  const third = makeEvent(
+    [message(original.id, original.text), message('new', 'Get a council')],
+    { agent: 'build' },
+  );
+  await handler(third);
+  expect(third.messages[0].content).toEqual(first.messages[0].content);
+  expect(third.messages[1].content[1]?.text).toContain('## Council Mode');
 });
 
 describe('command marker wrap/parse', () => {
@@ -196,6 +262,31 @@ describe('command marker wrap/parse', () => {
     expect(
       parseCommandMarker(`  \n${wrapCommandMarker('reflect', 'a b')}\n  `),
     ).toEqual({ name: 'reflect', args: 'a b' });
+  });
+
+  test('captures another plugin annotation before the marker', () => {
+    for (const prefix of [
+      '§1232§ ',
+      '<!-- +2h 15m -->\n',
+      '§7§ <!-- +5m -->\n',
+    ]) {
+      expect(
+        parseCommandMarker(`${prefix}${wrapCommandMarker('reflect', 'a b')}`),
+      ).toEqual({ name: 'reflect', args: 'a b', prefix });
+    }
+  });
+
+  test('typed prose or trailing text still never matches', () => {
+    const marker = wrapCommandMarker('reflect', 'a b');
+    for (const text of [
+      `explain ${marker}`,
+      `¿qué es? ${marker}`,
+      `<!-- note --> explain ${marker}`,
+      `<b>${marker}`,
+      `§1§ ${marker} after`,
+    ]) {
+      expect(parseCommandMarker(text)).toBeUndefined();
+    }
   });
 
   test('returns undefined without a marker', () => {
@@ -478,6 +569,48 @@ describe('applyCommandMarkerToContext', () => {
     expect(commandBefore).toHaveBeenCalledTimes(1);
   });
 
+  test('expands an annotated marker, keeping the annotation', async () => {
+    const commandBefore = mock<V1CommandBeforeHook>(async (_input, output) => {
+      output.parts.push({ type: 'text', text: 'EXPANDED' });
+    });
+    const build = (tag: string) => ({
+      id: 'msg_tagged',
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `${tag}${wrapCommandMarker('reflect', 'a b')}`,
+        },
+      ],
+    });
+    const first = build('§1§ ');
+    const rebuilt = build('§2§ ');
+
+    await applyCommandMarkerToContext(makeEvent([first]), commandBefore);
+    await applyCommandMarkerToContext(makeEvent([rebuilt]), commandBefore);
+
+    expect(first.content).toEqual([{ type: 'text', text: '§1§ EXPANDED' }]);
+    expect(rebuilt.content).toEqual([{ type: 'text', text: '§2§ EXPANDED' }]);
+    expect(commandBefore).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps the annotation when the hook adds no parts', async () => {
+    const user = {
+      id: 'msg_tagged_empty',
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `§3§ ${wrapCommandMarker('reflect', 'a b')}`,
+        },
+      ],
+    };
+
+    await applyCommandMarkerToContext(makeEvent([user]), async () => {});
+
+    expect(user.content).toEqual([{ type: 'text', text: '§3§ a b' }]);
+  });
+
   test('replaces the trailing marker with hook parts; other messages untouched', async () => {
     const earlier = {
       id: 'm1',
@@ -605,8 +738,6 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
   ].join('\n');
   const refusalHandler = (refusalRecovery: (id: string) => unknown) =>
     createSessionContextHandler({
-      interviewHandleContext: async () => {},
-      messagesTransform: async () => {},
       refusalRecovery,
     } as never);
 
@@ -850,15 +981,12 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
     });
   });
 
-  test('(c) system/messages transforms + chat.message run on the same event', async () => {
+  test('(c) messages transform + chat.message preserve the native system', async () => {
     const chatCalls: Array<{ sessionID: string; agent?: string }> = [];
     const handler = createSessionContextHandler({
       interviewHandleContext: async () => {},
       chatMessage: async (input) => {
         chatCalls.push(input);
-      },
-      systemTransform: async (_input, output) => {
-        output.system.push('INJECTED');
       },
       messagesTransform: async (_input, output) => {
         output.messages[0]?.parts.push({ type: 'text', text: 'APPENDED' });
@@ -870,19 +998,32 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
       role: 'user',
       content: [{ type: 'text', text: 'hi' }],
     };
-    const event = makeEvent([message], {
-      system: [{ type: 'text', text: 'base' }],
-    });
+    const system = [
+      { type: 'text' as const, text: 'base', cache: { type: 'ephemeral' } },
+      {
+        type: 'text' as const,
+        text: 'project instructions',
+        metadata: {
+          experimental: {
+            instructions: [{ key: 'AGENTS.md', text: 'project instructions' }],
+          },
+        },
+      },
+    ];
+    const parts = [...system];
+    const systemBefore = structuredClone(system);
+    const event = makeEvent([message], { system });
 
     await handler(event);
 
     expect(chatCalls).toEqual([
       { sessionID: 'ses_cmd', agent: 'orchestrator', messageID: 'u' },
     ]);
-    expect(event.system).toEqual([
-      { type: 'text', text: 'base' },
-      { type: 'text', text: 'INJECTED' },
-    ]);
+    expect(event.system).toBe(system);
+    expect(event.system).toEqual(systemBefore);
+    for (const [index, part] of parts.entries()) {
+      expect(event.system[index]).toBe(part);
+    }
     expect(message.content).toEqual([
       { type: 'text', text: 'hi' },
       { type: 'text', text: 'APPENDED' },

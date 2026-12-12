@@ -71,12 +71,12 @@ This codemap covers the plugin repository itself and excludes the nested `openco
    - Agent definitions (incl. dynamic councillors) are produced by `src/agents/`.
    - Tool factories from `src/tools/` and MCP definitions from `src/mcp/` are registered.
    - Hooks from `src/hooks/` are attached; the observation-only cache monitor is created only when its `disabled_hooks` entry is absent.
-   - OpenCode owns child execution and Slim registers thin host-read controls. Interview support, TUI preset switching, and the init health check are initialized per their own gates. Each optional subsystem is skipped entirely when its master switch is off (`backgroundJobs.mode`, `interview.enabled`, `marketplace.enabled`, `autoUpdate`); the TUI surface/state follows `tui` (with `sidebar` narrowing it) and the live config watcher follows `liveConfigRefresh`. (Multiplexer pane lifecycle is initialized by the TUI client in `src/tui.ts`, never by the server entry.)
+   - OpenCode owns child execution and Slim registers thin host-read controls. Interview support, TUI preset switching, and the init health check are initialized per their own gates. Each optional subsystem is skipped entirely when its master switch is off (`backgroundJobs.mode`, `interview.enabled`, `marketplace.enabled`, `autoUpdate`); the TUI surface/state follows `tui` (with `sidebar` narrowing it) and the live config watcher follows `liveConfigRefresh`. The server imports the sidebar state module only when the sidebar gate is enabled. (Multiplexer pane lifecycle is initialized by the TUI client in `src/tui.ts`, never by the server entry.)
 
 2. **Interactive request handling**
    - The orchestrator prompt drives routing decisions.
    - Tool calls resolve through `src/tools/` or built-in OpenCode tools.
-   - Hooks can transform prompts/messages, normalize system message arrays, repair tool failures, or intercept runtime commands before/after execution.
+   - OpenCode assembles and serializes the registered agent system prompt. Slim's feature hooks can project command and message content or repair tool calls.
    - Prompt content is injected only through the cache-safe helpers in `src/hooks/cache-safe-injection.ts` so provider prompt-cache prefixes stay byte-stable.
 
 3. **Delegated execution**
@@ -96,10 +96,12 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 - `src/cli/skills.ts` and `src/cli/custom-skills.ts` bridge install-time skill packaging with runtime permission policy.
 - `src/multiplexer/` is client-only: `src/tui.ts` wires the per-client pane lifecycle, while the server entry must not reach `src/multiplexer/client/*` or the adapters (enforced by `src/dependency-contract.test.ts`, invariant I1).
 - `src/multiplexer/cmux/` is a plain adapter: readiness polling, retry/mutation queues, orphan cooldowns, close budgets, and global pane registries no longer exist in the module.
-- `council-agents.ts` builds the `councillor-<name>` agents. The orchestrator
-  dispatches them via OpenCode and passes their IDs to the synthesizer. The
-  `src/hooks/council-seats/` hook attaches verified host results before synthesis,
-  independent of OMOS background-job settings.
+- `council-agents.ts` builds the hidden `councillor-<name>` agents. The
+  keyword-triggered `council-inject` hook supplies their names and procedure
+  without a standing roster. The Orchestrator dispatches them via OpenCode and
+  passes their session IDs to the synthesizer. `src/hooks/council-seats/`
+  joins those native executions and attaches verified terminal host results,
+  independently of OMOS background-job settings.
 - Optional subsystems are cold-gated by one pure `resolveFeatureGates` projection: `backgroundJobs.mode`, `sessionPresetRouting` (defaults from the mode), `replaceBuiltinSubagents`, `interview.enabled`, `marketplace.enabled`, `autoUpdate`, `tui` (which also stops server sidebar state; `sidebar` narrows TUI only), and `liveConfigRefresh`. A disabled subsystem is not constructed (no tools, listeners, timers, state files, or server), and its implementation modules load only inside the branch that owns the enabled feature. The enhanced `webfetch` is skipped entirely when disabled; when enabled its JSDOM parser loads only for HTML extraction, not startup.
 
 - `src/tools/preset-switch.ts` + `src/tui-preset.ts` + `src/preset-editor-domain.ts` implement `/preset` switching: the preset name (or preset edits) is persisted to the user config file. Agent definitions are never hot-swapped mid-session; on v2 hosts the write requests the live refresh and only the inference fields (`model`, `variant`, `temperature`, `options`) apply to NEW child sessions (frozen for each child before its first request via the awaited `session.prompt` hook) plus the sidebar, while prompts/tools/permissions/skills/MCPs stay frozen for existing sessions; a malformed config is rejected before any swap (last-known-good state kept). v1 hosts apply on the next reload. The `preset-editor-domain` module holds the pure domain helpers (name validation, sentinel-safe choices, descriptions, inheritance, immutable edits, parsing) shared by the v1 JSX editor and the v2 promise-dialog editor.
@@ -119,14 +121,19 @@ This codemap covers the plugin repository itself and excludes the nested `openco
   outcomes and raw/validated preset catalog views. `jsonc.ts`, `json-file.ts`
   and `paths.ts` sit below CLI and runtime callers; installer logic stays in CLI.
 - Agent registry/projection passes reuse override/model/MCP tables locally.
-  Marketplace admission receives the lazily loaded `registry-runtime.ts`
-  Implementation after its feature gate; schema primitives have small owners.
+  `getMarketplaceService()` shares one asynchronous initialization of
+  `MarketplaceService` and `registry-runtime.ts`. Selected packages require it
+  at startup; with none selected, management tool schemas stay registered and
+  the service/store is constructed on first valid use.
 - `src/hooks/message-transform-view.ts` is request-local, rebuilt after
   structural transcript edits; injected bytes and hook ordering are unchanged.
 - `src/tui-state.ts` batches native-event recorder/projection work in an isolated
-  asynchronous scope and commits synchronously under the existing file lock.
+  asynchronous scope and commits synchronously under the existing file lock. The
+  server imports it only when the sidebar gate is enabled.
 - v2 admission shares its validated record/identity with profile capture. Native
-  event filters freeze the required type union once; Interview has one owner.
+  event filters freeze the required type union once; Interview has one eager
+  owner and drops unrelated per-session lifecycle/text traffic before state
+  handling, while deletion always reaches cleanup.
 - Native v2 owns package checks and installation; Slim's server-side v1
   updater loads only on v1, and the TUI keeps its own notice on both hosts.
   Optional implementations are

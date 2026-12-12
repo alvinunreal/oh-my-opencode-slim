@@ -7,11 +7,9 @@ export interface RegistryFactoryBridge {
   readonly hasSelectedMarketplaceAgents: boolean;
   setMarketplaceSkillReader(reader: () => Promise<readonly string[]>): void;
   verifyMarketplaceSkills(): Promise<void>;
-  /** Marketplace status/reload surface; absent when the marketplace kill
-   * switch (`marketplace.enabled: false`) skips service construction. */
-  readonly marketplaceService?: Pick<
-    MarketplaceService,
-    'status' | 'requestReload'
+  /** Resolve management state on demand; absent when Marketplace is disabled. */
+  readonly getMarketplaceService?: () => Promise<
+    Pick<MarketplaceService, 'status' | 'requestReload'>
   >;
   finalize(
     hostSnapshot: RegistryHostSnapshot,

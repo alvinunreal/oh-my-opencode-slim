@@ -22,7 +22,12 @@ import { dirname, resolve } from 'node:path';
 
 type Pos = { line: number; column: number };
 type Range = { start: Pos; end: Pos };
-type SgMatch = { text: string; file: string; range: Range };
+type SgMatch = {
+  metaVariables?: { single?: { NAME?: { text: string } } };
+  text: string;
+  file: string;
+  range: Range;
+};
 
 const FUNCTION_RULE = `id: lcov-functions
 language: TypeScript
@@ -32,6 +37,13 @@ rule:
     - kind: function_declaration
     - kind: function_expression
     - kind: generator_function_declaration
+    - all:
+        - kind: arrow_function
+        - inside:
+            kind: variable_declarator
+            has:
+              field: name
+              pattern: $NAME
     - kind: arrow_function
     - kind: method_definition
 `;
@@ -137,11 +149,24 @@ for (const [rel, lines] of records) {
   if (!abs) continue;
   const statementMap: Record<string, Range> = {};
   const s: Record<string, number> = {};
+  // Keep the synthetic span inside a function even on its boundary
+  // lines. A trailing semicolon can be outside an arrow expression.
+  const source = readFileSync(abs, 'utf8').split(/\r?\n/);
+  const starts = new Map<number, number>();
+  const ends = new Map<number, number>();
+  for (const {
+    range: { start, end },
+  } of fnsByFile.get(abs) ?? []) {
+    starts.set(start.line, start.column);
+    ends.set(end.line, end.column);
+  }
   let i = 0;
   for (const [ln, hits] of [...lines.entries()].sort((a, b) => a[0] - b[0])) {
+    const start = starts.get(ln) ?? 0;
+    const end = ends.get(ln) ?? source[ln - 1]?.length ?? start;
     statementMap[String(i)] = {
-      start: { line: ln, column: 0 },
-      end: { line: ln, column: 100 },
+      start: { line: ln, column: start },
+      end: { line: ln, column: Math.max(start, end) },
     };
     s[String(i)] = hits;
     i += 1;
@@ -149,7 +174,11 @@ for (const [rel, lines] of records) {
   const fnMap: Record<string, { name: string; decl: Range; loc: Range }> = {};
   const f: Record<string, number> = {};
   (fnsByFile.get(abs) ?? []).forEach((m, idx) => {
-    fnMap[String(idx)] = { name: nameOf(m.text), decl: m.range, loc: m.range };
+    fnMap[String(idx)] = {
+      name: m.metaVariables?.single?.NAME?.text ?? nameOf(m.text),
+      decl: m.range,
+      loc: m.range,
+    };
     let hit = 0;
     for (const [ln, hits] of lines) {
       if (hits > 0 && ln >= m.range.start.line && ln <= m.range.end.line) {

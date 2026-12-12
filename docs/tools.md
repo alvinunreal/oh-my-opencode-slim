@@ -2,6 +2,9 @@
 
 What Slim adds to OpenCode. Native tools are documented upstream; this page covers the tools Slim registers and the native calls it intercepts.
 
+See [Optional OpenCode Tools](native-tools.md) for media generation, automation,
+and their effect on model context.
+
 ## apply_patch rescue
 
 Slim intercepts the native `patch` tool before it runs. It rewrites recoverable stale patches, canonizes safe tolerant matches against the real file when unicode/trim drift is the only mismatch, keeps the authored `new_lines` bytes intact, preserves the existing file EOL/final-newline state for updates, validates malformed patches strictly before helper execution, uses a conservative bounded LCS fallback, accumulates helper state when the same path appears in multiple `Update File` hunks, blocks the call before native execution if any patch path falls outside the allowed root/worktree, and fails on ambiguity instead of guessing. It does not rewrite `edit` or `write` inputs. Disable with `disabled_hooks: ["apply-patch"]` (see [Hooks](configuration.md#hooks)).
@@ -60,6 +63,17 @@ are applied. Write failures and timeouts return errors instead of a successful
 `[APPLIED]` report.
 If the report is truncated, the output distinguishes successful writes from
 dry-run previews and does not claim complete replacement or file totals.
+
+For both `ast_grep` tools, relative `paths` resolve against the session
+directory, and omitting `paths` searches it. A `paths` entry that does not
+exist returns an error instead of an empty result. `globs` are matched against
+the file path relative to the session directory: a pattern containing `/`
+counts from there, while a pattern without `/` matches file names at any
+depth. When `paths` points outside the session directory, its files keep a
+path the glob cannot anchor to, so prefix slash patterns with `**/`.
+On OpenCode v2, the tools use the new directory after a session move takes
+effect. If the session lookup fails or returns an invalid directory, the
+tools stop instead of searching or rewriting in the original checkout.
 
 Before the built-in `grep`/`glob` tools run, the plugin pre-checks that the
 requested `path` is valid, using the host's resolution rules for both tools.

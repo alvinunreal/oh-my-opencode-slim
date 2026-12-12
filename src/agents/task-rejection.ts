@@ -5,21 +5,18 @@ export function appendTaskRejectionInstruction(prompt: string): string {
   return `${prompt}\n\n${TASK_REJECTION_INSTRUCTION}`;
 }
 
-/** Advisory-role line enabling the observer dispatch route. Injected only
- * when the observer agent is enabled; capability-neutral so it stays true
- * for both vision and non-vision models. */
-const OBSERVER_DISPATCH_INSTRUCTION =
-  "Read visual files directly when you can. If you can't view one or need help, send @observer the path and goal.";
+/** Direct visual-read guidance for advisory roles when Observer is enabled. */
+const VISUAL_READ_INSTRUCTION = 'Read visual files directly when you can.';
 
-export const OBSERVER_DISPATCH_ROLES = new Set<string>([
+export const VISUAL_READ_ROLES = new Set<string>([
   'explorer',
   'oracle',
   'designer',
 ]);
 
-export function appendObserverDispatchInstruction(
+export function appendVisualReadInstruction(
   prompt: string,
   enabled: boolean,
 ): string {
-  return enabled ? `${prompt}\n\n${OBSERVER_DISPATCH_INSTRUCTION}` : prompt;
+  return enabled ? `${prompt}\n\n${VISUAL_READ_INSTRUCTION}` : prompt;
 }

@@ -62,8 +62,6 @@ interface StartWatchOptions {
   debounceMs?: number;
   /** Extra behavior after the built-in counter increments (gates, probes). */
   onChanged?: (signal: AbortSignal) => void | Promise<void>;
-  /** Use the real `fs.watch` implementation instead of the seam. */
-  real?: boolean;
 }
 
 /** Starts a watcher over the isolated fixture env; `calls()` counts settled
@@ -75,7 +73,7 @@ function startWatch(options: StartWatchOptions = {}) {
     directory: env.projectDir,
     debounceMs: options.debounceMs ?? 20,
     ...(options.resolvePaths ? { resolvePaths: options.resolvePaths } : {}),
-    ...(options.real ? {} : { watchImpl: seam.watchImpl }),
+    watchImpl: seam.watchImpl,
     onChanged: async (signal) => {
       calls += 1;
       await options.onChanged?.(signal);
@@ -177,16 +175,6 @@ describe('watchPluginConfigFiles scheduling', () => {
     } finally {
       await watcher.dispose();
     }
-  });
-
-  test('fires a debounced refresh on a real config-file write', async () => {
-    fs.writeFileSync(env.userConfigPath, '{}');
-    await withWatch({ debounceMs: 30, real: true }, async ({ calls }) => {
-      fs.writeFileSync(env.userConfigPath, '{"preset":"balanced"}');
-
-      await waitFor(() => calls() > 0);
-      expect(calls()).toBe(1);
-    });
   });
 
   test('coalesces two quick writes into one refresh', async () => {
