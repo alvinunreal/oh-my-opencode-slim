@@ -82,7 +82,8 @@ hook, tool or utility barrels:
   the native `subagent` executor with a cancellable join over the exact seats;
   the host still owns child creation, permissions, completion and recovery.
   Interview and Marketplace retain their gates, with one Interview owner per
-  host.
+  host. The v2 Interview bridge forwards status/execution/text only for sessions
+  it owns or is currently admitting; session deletion always reaches cleanup.
 - Disabled Companion startup uses a small cleanup module. It still disposes
   managers from earlier generations when no state file exists; persisted state
   uses the original manager's locking and pruning path.

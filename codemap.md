@@ -128,7 +128,9 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 - `src/tui-state.ts` batches native-event recorder/projection work in an isolated
   asynchronous scope and commits synchronously under the existing file lock.
 - v2 admission shares its validated record/identity with profile capture. Native
-  event filters freeze the required type union once; Interview has one owner.
+  event filters freeze the required type union once; Interview has one eager
+  owner and drops unrelated per-session lifecycle/text traffic before state
+  handling, while deletion always reaches cleanup.
 - Native v2 owns package checks and installation; Slim's server-side v1
   updater loads only on v1, and the TUI keeps its own notice on both hosts.
   Optional implementations are

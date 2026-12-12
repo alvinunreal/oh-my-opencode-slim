@@ -233,6 +233,16 @@ export function createV2InterviewBridge(
   const commandBefore: V1CommandBeforeHook = async (input, output) => {
     commandContexts.add(input.sessionID);
     try {
+      // The turn's first execution.started event precedes command ownership,
+      // so the owned-event gate below drops it. Seed the busy state here,
+      // before the marker expands, or the matching idle never posts the
+      // turn's notice.
+      await manager.handleEvent({
+        event: {
+          type: 'session.status',
+          properties: { sessionID: input.sessionID, status: { type: 'busy' } },
+        },
+      });
       await manager.handleCommandExecuteBefore(input, output);
     } finally {
       commandContexts.delete(input.sessionID);
@@ -286,6 +296,15 @@ export function createV2InterviewBridge(
     if (!sessionID) return;
 
     const managed = isManagedInterviewSession(sessionID);
+    // Sessions owned through an in-flight command or a queued notice still
+    // need their own lifecycle events; every other session is unrelated and
+    // must not reach the manager, which would record per-session state for
+    // the whole host.
+    const owned =
+      managed ||
+      commandContexts.has(sessionID) ||
+      pendingNotices.has(sessionID) ||
+      refusedMessages.has(sessionID);
     if (type === 'session.text.ended') {
       if (!managed) return;
       const { assistantMessageID, ordinal, text } = properties;
@@ -319,6 +338,8 @@ export function createV2InterviewBridge(
       transcripts.delete(sessionID);
       pendingNotices.delete(sessionID);
       refusedMessages.delete(sessionID);
+      // Deletion is cleanup, not ownership-gated: every deletion reaches the
+      // eager manager so durable document ownership is released.
       await manager.handleEvent({
         event: { type: 'session.deleted', properties: { sessionID } },
       });
@@ -341,6 +362,7 @@ export function createV2InterviewBridge(
       type === 'session.execution.failed' ||
       type === 'session.execution.interrupted'
     ) {
+      if (!owned) return;
       // Live v2 publishes lifecycle as durable `session.execution.*` events
       // and no longer streams busy/idle `session.status` (see
       // event-adapter.ts). The bridge receives the RAW event, so without this
@@ -384,6 +406,7 @@ export function createV2InterviewBridge(
     }
 
     if (type === 'session.status') {
+      if (!owned) return;
       await manager.handleEvent({
         event: { type, properties },
       });
