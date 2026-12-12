@@ -42,4 +42,14 @@ describe('parseFrontmatter', () => {
   it('returns null for missing closing delimiter', () => {
     expect(parseFrontmatter('---\nkey: value')).toBeNull();
   });
+
+  it('parses frontmatter after a UTF-8 BOM', () => {
+    const input = '\uFEFF---\nkey: value\n---\nbody';
+    expect(parseFrontmatter(input)).toEqual({ key: 'value' });
+  });
+
+  it('parses BOM frontmatter with CRLF line endings', () => {
+    const input = '\uFEFF---\r\nkey: value\r\n---\r\nbody';
+    expect(parseFrontmatter(input)).toEqual({ key: 'value' });
+  });
 });
