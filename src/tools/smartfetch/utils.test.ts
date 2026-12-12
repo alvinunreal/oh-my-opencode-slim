@@ -81,6 +81,15 @@ describe('smartfetch/utils', () => {
     );
   });
 
+  test('counts tab stops when protecting list code', () => {
+    for (const prefix of ['- ', '-\t']) {
+      const input = `${prefix}\`\`\`md\n\t# 'Quoted'\n\t\`\`\`\n\n# 'Outside'`;
+      expect(cleanFetchedMarkdown(input)).toBe(
+        input.replace("# 'Outside'", '# Outside'),
+      );
+    }
+  });
+
   test('keeps the indent of a leading code block in text output', async () => {
     const html =
       '<html><body><pre><code>  - name: a\n    run: b</code></pre></body></html>';
