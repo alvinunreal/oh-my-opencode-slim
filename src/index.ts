@@ -66,18 +66,6 @@ import { createBuiltinMcps, getOverriddenBuiltinMcpKeys } from './mcp';
 import type { createAcpRunTool } from './tools/acp-run';
 import type { createWebfetchTool } from './tools/smartfetch';
 import {
-  clearTuiAgentActivities,
-  collectAgentColors,
-  collectAgentDisplayNames,
-  flushTuiSnapshotBatch,
-  readTuiSessionParents,
-  recordTuiAgentActivity,
-  recordTuiAgentModel,
-  recordTuiAgentModels,
-  recordTuiSessionParent,
-  withTuiSnapshotBatch,
-} from './tui-state';
-import {
   normalizeAgentName,
   resolveRuntimeAgentName,
 } from './utils/agent-variant';
@@ -324,6 +312,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let config: ReturnType<typeof loadPluginConfig>;
   let startupConfigSnapshot: PluginConfigSnapshot;
   let runtime: RuntimeConfig;
+  let sidebarState: typeof import('./tui-state') | undefined;
   // Per-generation image capability cache; the config hook drops the
   // cached promise on config changes and each factory run starts fresh.
   let imageRelay:
@@ -394,7 +383,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     variant?: string,
   ): void => {
     if (!tuiWritesEnabled()) return;
-    recordTuiAgentModel(
+    sidebarState?.recordTuiAgentModel(
       { agentName, model, variant: variant ?? null, sessionID },
       tuiActivityDirectory(sessionID),
     );
@@ -411,7 +400,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     if (!tuiWritesEnabled()) return;
     const directory = tuiActivityDirectory(sessionID);
     const details = status ? { status } : undefined;
-    recordTuiAgentActivity(
+    sidebarState?.recordTuiAgentActivity(
       {
         sessionID,
         agentName,
@@ -441,7 +430,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       query: { directory: string };
     }) => Promise<{ data?: unknown; error?: unknown; parentID?: unknown }>;
     const visited = new Set<string>();
-    let parents = readTuiSessionParents(directory);
+    let parents = sidebarState?.readTuiSessionParents(directory) ?? {};
     let current = startSessionID;
     while (!visited.has(current)) {
       visited.add(current);
@@ -479,10 +468,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         return;
       }
       if (typeof parentID === 'string' && parentID !== current) {
-        recordTuiSessionParent(current, parentID, directory);
+        sidebarState?.recordTuiSessionParent(current, parentID, directory);
         hydratedTuiParents.delete(current);
         current = parentID;
-        parents = readTuiSessionParents(directory);
+        parents = sidebarState?.readTuiSessionParents(directory) ?? {};
         continue;
       }
       if (parentID !== undefined && parentID !== null) {
@@ -500,7 +489,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     const directory =
       ownedTuiActivitySessions.get(sessionID) ??
       tuiActivityDirectory(sessionID);
-    recordTuiAgentActivity({ sessionID, active: false }, directory);
+    sidebarState?.recordTuiAgentActivity(
+      { sessionID, active: false },
+      directory,
+    );
     ownedTuiActivitySessions.delete(sessionID);
   };
   const clearTuiActivities = (): void => {
@@ -509,13 +501,16 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       return;
     }
     for (const [sessionID, directory] of ownedTuiActivitySessions) {
-      recordTuiAgentActivity({ sessionID, active: false }, directory);
+      sidebarState?.recordTuiAgentActivity(
+        { sessionID, active: false },
+        directory,
+      );
     }
     ownedTuiActivitySessions.clear();
   };
   let sessionLifecycle: SessionLifecycle | undefined;
   const batchEvent = <T>(operation: () => Promise<T>): Promise<T> =>
-    runtime.sidebarEnabled ? withTuiSnapshotBatch(operation) : operation();
+    sidebarState ? sidebarState.withTuiSnapshotBatch(operation) : operation();
   // Mirror of the runtime fallback switches, hoisted out of the try so the
   // returned hooks object can gate v2-only surfaces (retry registration).
   let fallbackRetryHookEnabled = false;
@@ -677,6 +672,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
 
     runtime = RuntimeConfig.get(ctx.directory);
+    if (runtime.sidebarEnabled) {
+      sidebarState = await import('./tui-state');
+    }
     if (runtime.imageRouting === 'auto') {
       const [attachments, capability] = await Promise.all([
         import('./hooks/image-hook'),
@@ -699,7 +697,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     // writes TUI state, so the previous generation's stale active-session
     // marks are left to the client surface that owns them.
     if (runtime.sidebarEnabled) {
-      clearTuiAgentActivities(ctx.directory);
+      sidebarState?.clearTuiAgentActivities(ctx.directory);
     }
 
     // lifecycle, native controls, AST-grep, final registration filter).
@@ -1640,7 +1638,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       // generation below still republishes.
       const registry = resolvedAgentRegistry;
       if (runtime.sidebarEnabled) {
-        recordTuiAgentModels(
+        sidebarState?.recordTuiAgentModels(
           {
             agentModels: {
               ...(registry?.tuiAgentModels ?? {}),
@@ -1650,8 +1648,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               ...(registry?.tuiAgentVariants ?? {}),
               ...projection.agentVariants,
             },
-            agentDisplayNames: collectAgentDisplayNames(registry?.identities),
-            agentColors: collectAgentColors(
+            agentDisplayNames: sidebarState?.collectAgentDisplayNames(
+              registry?.identities,
+            ),
+            agentColors: sidebarState?.collectAgentColors(
               registry?.finalAgentConfig,
               registry?.agentNames,
             ),
@@ -1916,12 +1916,14 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       opencodeConfig.mcp = { ...effectiveMcps, ...hostMcpConfig };
       injectedMcps = effectiveMcps;
       if (runtime.sidebarEnabled) {
-        recordTuiAgentModels(
+        sidebarState?.recordTuiAgentModels(
           {
             agentModels: registry.tuiAgentModels,
             agentVariants: registry.tuiAgentVariants,
-            agentDisplayNames: collectAgentDisplayNames(registry.identities),
-            agentColors: collectAgentColors(
+            agentDisplayNames: sidebarState?.collectAgentDisplayNames(
+              registry.identities,
+            ),
+            agentColors: sidebarState?.collectAgentColors(
               registry.finalAgentConfig,
               registry.agentNames,
             ),
@@ -2109,7 +2111,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           ) {
             // Persist the child→parent link so any process can resolve the
             // conversation root, surviving restarts and revives (#1147).
-            recordTuiSessionParent(
+            sidebarState?.recordTuiSessionParent(
               createdSessionId,
               createdSessionParent,
               createdSessionDir ?? ctx.directory,
@@ -2123,7 +2125,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         // Commit this event's status projection before the fallback can
         // re-prompt: the re-prompt's busy event commits in its own scope,
         // and a still-staged "inactive" must not land after it (#1697).
-        flushTuiSnapshotBatch();
+        sidebarState?.flushTuiSnapshotBatch();
 
         if (event.type === 'server.instance.disposed') {
           clearTuiActivities();
@@ -2131,7 +2133,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
 
         // Runtime model fallback for foreground agents (rate-limit detection).
         // Same ordering rule as above: commit staged state before re-prompt.
-        flushTuiSnapshotBatch();
+        sidebarState?.flushTuiSnapshotBatch();
         await foregroundFallback?.handleEvent(input.event);
 
         if (input.event.type === 'session.deleted') {

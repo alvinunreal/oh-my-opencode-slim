@@ -71,7 +71,7 @@ This codemap covers the plugin repository itself and excludes the nested `openco
    - Agent definitions (incl. dynamic councillors) are produced by `src/agents/`.
    - Tool factories from `src/tools/` and MCP definitions from `src/mcp/` are registered.
    - Hooks from `src/hooks/` are attached; the observation-only cache monitor is created only when its `disabled_hooks` entry is absent.
-   - OpenCode owns child execution and Slim registers thin host-read controls. Interview support, TUI preset switching, and the init health check are initialized per their own gates. Each optional subsystem is skipped entirely when its master switch is off (`backgroundJobs.mode`, `interview.enabled`, `marketplace.enabled`, `autoUpdate`); the TUI surface/state follows `tui` (with `sidebar` narrowing it) and the live config watcher follows `liveConfigRefresh`. (Multiplexer pane lifecycle is initialized by the TUI client in `src/tui.ts`, never by the server entry.)
+   - OpenCode owns child execution and Slim registers thin host-read controls. Interview support, TUI preset switching, and the init health check are initialized per their own gates. Each optional subsystem is skipped entirely when its master switch is off (`backgroundJobs.mode`, `interview.enabled`, `marketplace.enabled`, `autoUpdate`); the TUI surface/state follows `tui` (with `sidebar` narrowing it) and the live config watcher follows `liveConfigRefresh`. The server imports the sidebar state module only when the sidebar gate is enabled. (Multiplexer pane lifecycle is initialized by the TUI client in `src/tui.ts`, never by the server entry.)
 
 2. **Interactive request handling**
    - The orchestrator prompt drives routing decisions.
@@ -126,7 +126,8 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 - `src/hooks/message-transform-view.ts` is request-local, rebuilt after
   structural transcript edits; injected bytes and hook ordering are unchanged.
 - `src/tui-state.ts` batches native-event recorder/projection work in an isolated
-  asynchronous scope and commits synchronously under the existing file lock.
+  asynchronous scope and commits synchronously under the existing file lock. The
+  server imports it only when the sidebar gate is enabled.
 - v2 admission shares its validated record/identity with profile capture. Native
   event filters freeze the required type union once; Interview has one owner.
 - Native v2 owns package checks and installation; Slim's server-side v1

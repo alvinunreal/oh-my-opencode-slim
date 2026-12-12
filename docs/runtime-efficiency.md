@@ -19,7 +19,9 @@ still detects external multiplexer edits, but unchanged files are not parsed
 again. `OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS` overrides the interval (minimum
 10 ms); leave this test knob unset in normal use. `tui: false` also stops the
 server-side sidebar recorder: no state-file writes or parent-hydration
-`session.get` reads.
+`session.get` reads. With either `tui: false` or `sidebar: false`, server setup
+also leaves the sidebar-state implementation unloaded; enabled sidebars retain
+the same file locking, batching and activity semantics.
 `disabled_tools: ["webfetch"]` skips the enhanced implementation. Even when
 enabled, its JSDOM parser stays unloaded until HTML extraction is requested.
 Companion request detection keeps its 250ms interval; its config refresh is a
