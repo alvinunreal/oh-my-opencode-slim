@@ -132,6 +132,14 @@ export function parseInterviewStateJson(
   }
 }
 
+/** JSON escape for a raw control character (U+0000-U+001F). */
+function escapeControl(char: string): string {
+  if (char === '\n') return '\\n';
+  if (char === '\r') return '\\r';
+  if (char === '\t') return '\\t';
+  return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+}
+
 function repairJsonNewlines(json: string): string {
   let result = '';
   let inString = false;
@@ -140,7 +148,9 @@ function repairJsonNewlines(json: string): string {
     const char = json[i];
     if (inString) {
       if (escaped) {
-        result += char;
+        // A backslash before a raw control is not a valid escape; keep both
+        // characters by escaping the backslash and the control.
+        result += char < ' ' ? `\\${escapeControl(char)}` : char;
         escaped = false;
       } else if (char === '\\') {
         result += char;
@@ -148,15 +158,9 @@ function repairJsonNewlines(json: string): string {
       } else if (char === '"') {
         result += char;
         inString = false;
-      } else if (char === '\n') {
-        result += '\\n';
-      } else if (char === '\r') {
-        result += '\\r';
-      } else if (char === '\t') {
-        result += '\\t';
       } else if (char < ' ') {
         // JSON forbids every raw control character inside a string.
-        result += `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+        result += escapeControl(char);
       } else {
         result += char;
       }

@@ -248,6 +248,17 @@ describe('parseAssistantState', () => {
     expect(result.state?.summary).toBe('Indent:\tthen\u0001end');
     expect(result.state?.questions[0].question).toBe('Use\ttabs?');
   });
+
+  test('repairs a raw control character that follows a backslash', () => {
+    const text = [
+      '<interview_state>',
+      '{"summary": "path C:\\\tnext", "questions": []}',
+      '</interview_state>',
+    ].join('\n');
+    const result = parseStateFromAssistantText(text);
+
+    expect(result.state?.summary).toBe('path C:\\\tnext');
+  });
 });
 
 describe('flattenMessage', () => {
