@@ -39,6 +39,57 @@ describe('smartfetch/utils', () => {
     expect(fallback.text).toStartWith('Hello world !\n\nNext block\n\n');
   });
 
+  test('keeps code blocks intact: indentation and inner backtick fences', async () => {
+    const html =
+      '<html><body><p>Intro</p><pre><code>\n  - name: a\n    run: b\n</code></pre>' +
+      '<p>Fences</p><pre><code>Use:\n```js\nx\n```</code></pre><p>Outro</p></body></html>';
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+
+    expect(result.markdown).toContain('```\n  - name: a\n    run: b\n```');
+    expect(result.markdown).toContain('````\nUse:\n```js\nx\n```\n````');
+    expect(result.markdown).toEndWith('Outro');
+    expect(result.text).toContain('  - name: a\n    run: b');
+
+    const cleaned = cleanFetchedMarkdown(result.markdown);
+    expect(cleaned).toContain('````\nUse:\n```js\nx\n```\n````');
+  });
+
+  test('cleanFetchedMarkdown leaves heading-like lines inside a long fence alone', () => {
+    const input = "````\n```\n# 'Quoted'\n```\n````\n# 'Outside'";
+    expect(cleanFetchedMarkdown(input)).toBe(
+      "````\n```\n# 'Quoted'\n```\n````\n# Outside",
+    );
+  });
+
+  test('only standalone matching fence lines close a code block', () => {
+    for (const fence of ['````', '~~~~']) {
+      const input = `${fence}\ninside ${fence} text\n# 'Quoted'\n${fence}\n# 'Outside'`;
+      expect(cleanFetchedMarkdown(input)).toBe(
+        `${fence}\ninside ${fence} text\n# 'Quoted'\n${fence}\n# Outside`,
+      );
+    }
+  });
+
+  test('keeps the indent of a leading code block in text output', async () => {
+    const html =
+      '<html><body><pre><code>  - name: a\n    run: b</code></pre></body></html>';
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+    expect(result.text).toBe('  - name: a\n    run: b');
+    expect(result.markdown).toBe('```\n  - name: a\n    run: b\n```');
+  });
+
+  test('handles code with very many backtick runs', async () => {
+    const code = '`\n'.repeat(1_000_000);
+    const html = `<html><body><pre><code>${code}</code></pre></body></html>`;
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+    expect(result.markdown.startsWith('```\n`\n')).toBe(true);
+  });
+
+  test('cleanFetchedMarkdown leaves an unclosed trailing fence alone', () => {
+    const input = "# 'Title'\n````\n```\n# 'Quoted'";
+    expect(cleanFetchedMarkdown(input)).toBe("# Title\n````\n```\n# 'Quoted'");
+  });
+
   test('extracts article content without boilerplate or joined inline words', async () => {
     const html = `<html><body><nav>NAVTOKENR3</nav><article><h1>Main heading</h1><p><b>line break</b> <script>1</script>C# F#</p><p>${'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(12)}</p></article><footer>FOOTERTOKENR3</footer></body></html>`;
     const result = await extractFromHtml(

@@ -86,17 +86,75 @@ export function trimBlankRuns(input: string): string {
 }
 
 function cleanExtractedText(input: string) {
-  return trimBlankRuns(input);
+  // Same as trimBlankRuns, but a leading <pre> keeps its first-line indent.
+  return trimCodeBlock(input);
 }
 
 function mapOutsideCodeBlocks(
   input: string,
   transform: (value: string) => string,
 ) {
-  const parts = input.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
-  return parts
-    .map((part, index) => (index % 2 === 1 ? part : transform(part)))
-    .join('');
+  // Only fence lines close a block, with the same marker and at least the
+  // opening length. Inline runs and shorter fences remain code. The optional
+  // list marker accounts for a fence beginning on the first list-item line.
+  let output = '';
+  let last = 0;
+  let open:
+    | { start: number; marker: string; length: number; indent: number }
+    | undefined;
+  const fences =
+    /^( *)((?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm;
+  for (const match of input.matchAll(fences)) {
+    const [, spaces, list, run, info] = match;
+    if (!open) {
+      if (spaces.length > 3 || (run[0] === '`' && info.includes('`'))) continue;
+      open = {
+        start: match.index,
+        marker: run[0],
+        length: run.length,
+        indent: list ? spaces.length + list.length : 0,
+      };
+      continue;
+    }
+    const closes =
+      !list &&
+      spaces.length <= open.indent + 3 &&
+      run[0] === open.marker &&
+      run.length >= open.length &&
+      info.trim() === '';
+    if (!closes) continue;
+    const end = match.index + match[0].length;
+    output +=
+      transform(input.slice(last, open.start)) + input.slice(open.start, end);
+    last = end;
+    open = undefined;
+  }
+  if (open) {
+    // An unclosed fence runs through the remaining input.
+    return (
+      output +
+      transform(input.slice(last, open.start)) +
+      input.slice(open.start)
+    );
+  }
+  return output + transform(input.slice(last));
+}
+
+/** Code text without its blank first and last lines; indentation is kept. */
+function trimCodeBlock(input: string): string {
+  return input
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd();
+}
+
+/** A backtick fence longer than any backtick run inside `text`. */
+function codeFence(text: string): string {
+  let longest = 0;
+  for (const match of text.matchAll(/`+/g)) {
+    longest = Math.max(longest, match[0].length);
+  }
+  return '`'.repeat(Math.max(3, longest + 1));
 }
 
 function extractStructuredText(root: Element | null) {
@@ -139,7 +197,7 @@ function extractStructuredText(root: Element | null) {
       return;
     }
     if (tag === 'PRE') {
-      const text = trimBlankRuns(element.textContent || '');
+      const text = trimCodeBlock(element.textContent || '');
       if (!text) return;
       pushBreak(2);
       chunks.push(text);
@@ -251,11 +309,12 @@ turndown.addRule('fenced-pre-code', {
   },
   replacement(_content: string, node: unknown) {
     const code = (node as Element).querySelector('code');
-    const text = trimBlankRuns(
+    const text = trimCodeBlock(
       code?.textContent || (node as Element).textContent || '',
     );
     if (!text) return '';
-    return `\n\n\`\`\`\n${text}\n\`\`\`\n\n`;
+    const fence = codeFence(text);
+    return `\n\n${fence}\n${text}\n${fence}\n\n`;
   },
 });
 
