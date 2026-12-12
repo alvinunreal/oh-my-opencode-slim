@@ -128,6 +128,37 @@ describe('applyUnifiedDiff', () => {
 });
 
 describe('rewriteInterviewDocument', () => {
+  test('applies an LF patch through a complete CRLF interview document', async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'interview-crlf-'),
+    );
+    const record: InterviewRecord = {
+      id: 'crlf',
+      sessionID: 'crlf-session',
+      idea: 'Windows spec',
+      markdownPath: path.join(directory, 'spec.md'),
+      status: 'active',
+      baseMessageCount: 0,
+    };
+    try {
+      const original = await rewriteInterviewDocument(record, SOURCE);
+      await fs.writeFile(record.markdownPath, original.replace(/\n/g, '\r\n'));
+      const patched = await rewriteInterviewDocument(
+        record,
+        '',
+        undefined,
+        '@@ -3,1 +3,1 @@\n-alpha\n+beta',
+      );
+      expect(patched).toContain('# Introduction\n\nbeta');
+      expect(patched).toContain('## Q&A history');
+      expect(patched).toContain('No answers yet.');
+      expect(patched).toContain('crlf-session');
+      expect(await fs.readFile(record.markdownPath, 'utf8')).toBe(patched);
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('uses the kickoff summary when the empty patch targets the placeholder', async () => {
     const directory = await fs.mkdtemp(
       path.join(os.tmpdir(), 'interview-patch-empty-kickoff-'),

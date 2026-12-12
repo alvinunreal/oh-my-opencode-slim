@@ -382,13 +382,12 @@ function extractHistorySection(document: string): string {
 }
 
 export function extractSummarySection(document: string): string {
-  const marker = '## Current spec\n\n';
-  const start = document.indexOf(marker);
-  if (start < 0) {
+  const marker = /## Current spec\r?\n\r?\n/.exec(document);
+  if (!marker) {
     return '';
   }
-  const summaryStart = start + marker.length;
-  const historyMarker = /\n\n## Q&A history/i;
+  const summaryStart = marker.index + marker[0].length;
+  const historyMarker = /\r?\n\r?\n## Q&A history/i;
   const historyMatch = document.slice(summaryStart).match(historyMarker);
   const summaryEnd =
     historyMatch?.index !== undefined
