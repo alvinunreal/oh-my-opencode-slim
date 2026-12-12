@@ -15,7 +15,7 @@ const plugin = {
     if (isPluginDisabledByEnv()) return;
 
     const directory = ctx.location?.directory ?? process.cwd();
-    const gatesRead = readTuiGatesOnly(directory, 'v2');
+    const gatesRead = readTuiGatesOnly(directory);
     if (!gatesRead.gates.tuiEnabled) {
       // `tui: false` master switch: the TUI entry registers nothing — no
       // sidebar, no keymap, no preset manager, no update notice.

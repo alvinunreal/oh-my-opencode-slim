@@ -9,12 +9,7 @@ import {
   seek,
   seekMatch,
 } from './matching';
-import type {
-  MatchHit,
-  PatchChunk,
-  PatchHostFlavor,
-  ResolvedChunk,
-} from './types';
+import type { MatchHit, PatchChunk, ResolvedChunk } from './types';
 
 type FileLines = {
   lines: string[];
@@ -108,7 +103,6 @@ export function locateChunk(
   file: string,
   chunk: PatchChunk,
   start: number,
-  flavor: PatchHostFlavor = 'v1',
 ): ResolvedChunk {
   let old_lines = chunk.old_lines;
   let new_lines = chunk.new_lines;
@@ -116,9 +110,7 @@ export function locateChunk(
     seekMatch(
       lines,
       old,
-      flavor === 'v2' && chunk.is_end_of_file
-        ? Math.max(start, lines.length - old.length)
-        : start,
+      chunk.is_end_of_file ? Math.max(start, lines.length - old.length) : start,
       chunk.is_end_of_file ?? false,
     );
   let match = find(old_lines);
@@ -222,7 +214,6 @@ export function resolveUpdate(
   file: string,
   text: string,
   chunks: PatchChunk[],
-  flavor: PatchHostFlavor = 'v1',
 ): {
   resolved: ResolvedChunk[];
   nextText: string;
@@ -240,20 +231,16 @@ export function resolveUpdate(
     const contextRewritten = canonicalContext !== chunk.change_context;
 
     if (chunk.old_lines.length === 0) {
-      const appendAt =
-        flavor === 'v1' && lines.at(-1) === ''
-          ? lines.length - 1
-          : lines.length;
+      const appendAt = lines.length;
       if (chunk.is_end_of_file || !chunk.change_context) {
-        const consumesBlank = appendAt < lines.length ? 1 : 0;
         resolved.push(
           buildResolvedChunk(
             lines,
             chunk,
-            { start: appendAt, del: consumesBlank, add: [...chunk.new_lines] },
-            contextRewritten || consumesBlank !== 0,
+            { start: appendAt, del: 0, add: [...chunk.new_lines] },
+            contextRewritten,
             appendAt,
-            appendAt + consumesBlank,
+            appendAt,
             chunk.new_lines,
             canonicalContext,
           ),
@@ -314,12 +301,8 @@ export function resolveUpdate(
       continue;
     }
 
-    const found = locateChunk(lines, file, chunk, chunkStart, flavor);
-    if (
-      flavor === 'v2' &&
-      chunk.is_end_of_file &&
-      !found.resolved_is_end_of_file
-    ) {
+    const found = locateChunk(lines, file, chunk, chunkStart);
+    if (chunk.is_end_of_file && !found.resolved_is_end_of_file) {
       throw new Error(`Failed to find EOF-anchored lines in ${file}`);
     }
     if (

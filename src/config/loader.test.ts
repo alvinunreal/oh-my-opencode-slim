@@ -61,8 +61,7 @@ describe('loadPluginConfig', () => {
       preset: 'new',
       presets: { new: {} },
     });
-    const load = () =>
-      loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true });
+    const load = () => loadPluginConfig(projectDir, { silent: true });
     expect(load).toThrow(UnsupportedHostConfigError);
     expect(load).toThrow(`${file}: presets.old.agents.orchestrator.subagents`);
     expect(load).toThrow('agents.<id>.permissions in opencode.json[c]');
@@ -94,7 +93,6 @@ describe('loadPluginConfig', () => {
         const warnings: ConfigLoadWarning[] = [];
         const load = () =>
           loadPluginConfig(projectDir, {
-            hostFlavor: 'v2',
             silent: true,
             onWarning: (warning) => warnings.push(warning),
           });
@@ -117,16 +115,13 @@ describe('loadPluginConfig', () => {
           fallback: { [key]: value },
           disabled_tools: ['webfetch'],
         });
-        const load = () =>
-          loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true });
+        const load = () => loadPluginConfig(projectDir, { silent: true });
         expect(load).toThrow(file);
         expect(load).toThrow(`fallback.${key}`);
         expect(load).toThrow('then run /reload');
       }
       writeProjectConfig(ancestor, { disabled_tools: ['webfetch'] });
-      expect(
-        loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true }),
-      ).toMatchObject({
+      expect(loadPluginConfig(projectDir, { silent: true })).toMatchObject({
         disabled_tools: ['webfetch'],
         backgroundJobs: { mode: 'off' },
         fallback: { enabled: false, retryDelayMs: 125 },
@@ -134,30 +129,28 @@ describe('loadPluginConfig', () => {
     });
   });
 
-  describe('host-aware background jobs retirement matrix', () => {
+  describe('background jobs retirement matrix', () => {
     test('migrates managed mode in every reader without discarding the layer', () => {
       const projectDir = path.join(tempDir, 'project');
       const file = writeProjectConfig(projectDir, {
         backgroundJobs: { mode: 'managed' },
         agents: { oracle: { model: 'test/model' } },
       });
-      for (const hostFlavor of [undefined, 'v1', 'v2']) {
-        const warnings: ConfigLoadWarning[] = [];
-        const config = loadPluginConfig(projectDir, {
-          hostFlavor,
-          silent: true,
-          onWarning: (w) => warnings.push(w),
-        });
-        expect(config.backgroundJobs?.mode).toBe('native');
-        expect(config.agents?.oracle?.model).toBe('test/model');
-        expect(warnings).toContainEqual(
-          expect.objectContaining({
-            path: file,
-            kind: 'removed-key',
-            message: expect.stringContaining('backgroundJobs.mode'),
-          }),
-        );
-      }
+
+      const warnings: ConfigLoadWarning[] = [];
+      const config = loadPluginConfig(projectDir, {
+        silent: true,
+        onWarning: (w) => warnings.push(w),
+      });
+      expect(config.backgroundJobs?.mode).toBe('native');
+      expect(config.agents?.oracle?.model).toBe('test/model');
+      expect(warnings).toContainEqual(
+        expect.objectContaining({
+          path: file,
+          kind: 'removed-key',
+          message: expect.stringContaining('backgroundJobs.mode'),
+        }),
+      );
     });
 
     test('strips inert and malformed managed values with warnings', () => {
@@ -192,7 +185,6 @@ describe('loadPluginConfig', () => {
         });
         const warnings: ConfigLoadWarning[] = [];
         const config = loadPluginConfig(projectDir, {
-          hostFlavor: 'v2',
           silent: true,
           onWarning: (w) => warnings.push(w),
         });
@@ -220,12 +212,12 @@ describe('loadPluginConfig', () => {
         const file = writeProjectConfig(projectDir, {
           backgroundJobs: { mode: 'off', [key]: value },
         });
-        expect(() =>
-          loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true }),
-        ).toThrow(UnsupportedHostConfigError);
-        expect(() =>
-          loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true }),
-        ).toThrow(file);
+        expect(() => loadPluginConfig(projectDir, { silent: true })).toThrow(
+          UnsupportedHostConfigError,
+        );
+        expect(() => loadPluginConfig(projectDir, { silent: true })).toThrow(
+          file,
+        );
       }
     });
 
@@ -239,12 +231,9 @@ describe('loadPluginConfig', () => {
         JSON.stringify({ backgroundJobs: { wallClockTimeoutMs: 60000 } }),
       );
       writeProjectConfig(projectDir, { backgroundJobs: { mode: 'off' } });
-      expect(() =>
-        loadPluginConfig(projectDir, { hostFlavor: 'v2', silent: true }),
-      ).toThrow(userPath);
-      expect(
-        loadPluginConfig(projectDir, { silent: true }).backgroundJobs?.mode,
-      ).toBe('off');
+      expect(() => loadPluginConfig(projectDir, { silent: true })).toThrow(
+        userPath,
+      );
     });
 
     test('retains other disable switches and layered precedence', () => {
@@ -262,33 +251,30 @@ describe('loadPluginConfig', () => {
       writeProjectConfig(projectDir, {
         backgroundJobs: { childInputWakeKinds: { question: true } },
       });
-      for (const hostFlavor of ['v1', 'v2']) {
-        const config = loadPluginConfig(projectDir, {
-          hostFlavor,
-          silent: true,
-        });
-        expect(resolveFeatureGates(config)).toMatchObject({
-          updateChecker: false,
-          webfetch: false,
-        });
-        expect(config.backgroundJobs).not.toHaveProperty('childInputWake');
-      }
+
+      const config = loadPluginConfig(projectDir, {
+        silent: true,
+      });
+      expect(resolveFeatureGates(config)).toMatchObject({
+        updateChecker: false,
+        webfetch: false,
+      });
+      expect(config.backgroundJobs).not.toHaveProperty('childInputWake');
+
       // A nearer empty disabled_tools list replaces the whole family and
       // re-enables webfetch; a nearer autoUpdate: true re-enables updates.
       writeProjectConfig(projectDir, {
         autoUpdate: true,
         disabled_tools: [],
       });
-      for (const hostFlavor of ['v1', 'v2']) {
-        const config = loadPluginConfig(projectDir, {
-          hostFlavor,
-          silent: true,
-        });
-        expect(resolveFeatureGates(config)).toMatchObject({
-          updateChecker: true,
-          webfetch: true,
-        });
-      }
+
+      const reloaded = loadPluginConfig(projectDir, {
+        silent: true,
+      });
+      expect(resolveFeatureGates(reloaded)).toMatchObject({
+        updateChecker: true,
+        webfetch: true,
+      });
     });
   });
 
@@ -337,14 +323,11 @@ describe('loadPluginConfig', () => {
       },
     });
 
-    expect(loadPluginConfig(worktree, { hostFlavor: 'v2' })).toEqual(
-      loadPluginConfig(workspace, { hostFlavor: 'v2' }),
+    expect(loadPluginConfig(worktree)).toEqual(loadPluginConfig(workspace));
+    expect(loadPluginConfig(worktree).agents?.['backend-fixer']?.prompt).toBe(
+      'Implement backend changes.',
     );
-    expect(
-      loadPluginConfig(worktree, { hostFlavor: 'v2' }).agents?.['backend-fixer']
-        ?.prompt,
-    ).toBe('Implement backend changes.');
-    const paths = findPluginConfigPaths(worktree, 'v2');
+    const paths = findPluginConfigPaths(worktree);
     expect(paths.projectConfigPaths).toEqual([configPath]);
     // Discovery for reads must not redirect project-scoped writes to parents.
     expect(paths.projectConfigPath).toBeNull();
@@ -837,9 +820,9 @@ describe('loadPluginConfig', () => {
       }),
     );
 
-    expect(() =>
-      loadPluginConfig(projectDir, { silent: true, hostFlavor: 'v2' }),
-    ).toThrow('Invalid backgroundJobs.mode');
+    expect(() => loadPluginConfig(projectDir, { silent: true })).toThrow(
+      'Invalid backgroundJobs.mode',
+    );
   });
 
   test('a project backgroundJobs layer without mode keeps the user mode off', () => {
@@ -857,7 +840,7 @@ describe('loadPluginConfig', () => {
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        backgroundJobs: { concurrency: { defaultConcurrency: 2 } },
+        backgroundJobs: { concurrency: { defaultConcurrency: 0 } },
       }),
     );
 
@@ -1413,7 +1396,7 @@ describe('onWarning callback', () => {
     const originalWarn = console.warn;
     console.warn = (message: string) => warnings.push(message);
     try {
-      const config = loadPluginConfig(projectDir, { hostFlavor: 'v1' });
+      const config = loadPluginConfig(projectDir);
       for (const key of [
         'backgroundJobs.maxContextLines',
         'backgroundJobs.readContextMinLines',
@@ -2389,25 +2372,23 @@ describe('deepMerge behavior', () => {
       }),
     );
 
-    for (const hostFlavor of ['v1', 'v2']) {
-      const config = loadPluginConfig(projectDir, { hostFlavor });
-      expect(config.fallback).toMatchObject({
-        enabled: false,
-        maxRetries: 7,
-        retryDelayMs: 200,
-      });
-      expect(config.council?.default_preset).toBe('review');
-      expect(config.council?.presets.review.alpha.models).toEqual([
-        { id: 'openai/gpt-6' },
-      ]);
-      expect(config.acpAgents?.reviewer).toMatchObject({
-        command: 'new-acp',
-        args: ['--acp'],
-        env: {},
-        timeoutMs: 1200,
-        permissionMode: 'allow',
-      });
-    }
+    const config = loadPluginConfig(projectDir);
+    expect(config.fallback).toMatchObject({
+      enabled: false,
+      maxRetries: 7,
+      retryDelayMs: 200,
+    });
+    expect(config.council?.default_preset).toBe('review');
+    expect(config.council?.presets.review.alpha.models).toEqual([
+      { id: 'openai/gpt-6' },
+    ]);
+    expect(config.acpAgents?.reviewer).toMatchObject({
+      command: 'new-acp',
+      args: ['--acp'],
+      env: {},
+      timeoutMs: 1200,
+      permissionMode: 'allow',
+    });
   });
 
   test('an ACP orchestratorPrompt false survives merging and sanitization', () => {
@@ -3522,14 +3503,13 @@ describe('env variable interpolation', () => {
         setDefaultAgent: false,
       }),
     );
-    for (const hostFlavor of ['v1', 'v2']) {
-      const config = loadPluginConfig(projectDir, { hostFlavor });
-      expect(config.acpAgents?.reviewer.command).toBe(process.env.ACP_COMMAND);
-      expect(config.agents?.oracle?.prompt).toBe(
-        `Run ${process.env.ACP_COMMAND} safely`,
-      );
-      expect(config.setDefaultAgent).toBe(false);
-    }
+
+    const config = loadPluginConfig(projectDir);
+    expect(config.acpAgents?.reviewer.command).toBe(process.env.ACP_COMMAND);
+    expect(config.agents?.oracle?.prompt).toBe(
+      `Run ${process.env.ACP_COMMAND} safely`,
+    );
+    expect(config.setDefaultAgent).toBe(false);
   });
 
   test('undefined variable: {env:NONEXISTENT} resolves to empty string', () => {
@@ -3729,8 +3709,8 @@ describe('removed config keys', () => {
     const { config, warnings } = load({
       backgroundJobs: {
         enabled: false,
-        maxSessionsPerAgent: 4,
-        concurrency: { defaultConcurrency: 2 },
+        maxSessionsPerAgent: 0,
+        concurrency: { defaultConcurrency: 0 },
       },
     });
 

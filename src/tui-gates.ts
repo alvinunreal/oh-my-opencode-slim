@@ -176,13 +176,9 @@ export interface TuiGatesProbe {
  * Unsupported configs remain visible as invalid; other thrown reads fail open
  * without becoming the poll baseline.
  */
-export function probeTuiGates(
-  directory: string,
-  hostFlavor?: string,
-  fresh = false,
-): TuiGatesProbe {
+export function probeTuiGates(directory: string, fresh = false): TuiGatesProbe {
   try {
-    const snapshot = readPluginConfigSnapshot(directory, { hostFlavor, fresh });
+    const snapshot = readPluginConfigSnapshot(directory, { fresh });
     return {
       read: {
         gates: deriveTuiGates(snapshot),
@@ -218,10 +214,9 @@ export function probeTuiGates(
 /** Light gate read (no pane wiring); see `probeTuiGates`. */
 export function readTuiGatesOnly(
   directory: string,
-  hostFlavor?: string,
   fresh = false,
 ): TuiGatesRead {
-  return probeTuiGates(directory, hostFlavor, fresh).read;
+  return probeTuiGates(directory, fresh).read;
 }
 
 /**
@@ -230,11 +225,8 @@ export function readTuiGatesOnly(
  * one cheap identity revalidation instead of a full layer-stack parse.
  * Fail-open on a thrown read.
  */
-export function loadTuiGates(
-  directory: string,
-  hostFlavor?: string,
-): TuiGatesSnapshot {
-  return readTuiGatesOnly(directory, hostFlavor).gates;
+export function loadTuiGates(directory: string): TuiGatesSnapshot {
+  return readTuiGatesOnly(directory).gates;
 }
 
 /** Project the gates onto the sidebar runtime's config-state view. */
@@ -254,11 +246,8 @@ export function configStateOfGates(
   };
 }
 
-export function readConfigState(
-  directory: string,
-  hostFlavor?: string,
-): SidebarConfigState {
-  return configStateOfGates(loadTuiGates(directory, hostFlavor));
+export function readConfigState(directory: string): SidebarConfigState {
+  return configStateOfGates(loadTuiGates(directory));
 }
 
 /**

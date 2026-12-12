@@ -4,8 +4,6 @@ import {
   createToolLoopGuardHook,
   LOOP_GUARD_WARNING,
   MAX_TRACKED_SESSIONS,
-  WAIT_GUARD_MARKER,
-  WAIT_GUARD_WARNING,
 } from './hook';
 
 function beforeInput(
@@ -50,36 +48,8 @@ describe('tool-loop-guard', () => {
     return output;
   }
 
-  function makeTaskStatusOutput(
-    overrides: {
-      state?: string;
-      lastActivityAt?: string;
-      idleForSeconds?: number;
-      guidance?: boolean;
-    } = {},
-  ) {
-    const state = overrides.state ?? 'busy';
-    const lastActivityAt =
-      overrides.lastActivityAt ?? '2026-08-30T00:00:00.000Z';
-    const idleForSeconds = overrides.idleForSeconds ?? 0;
-    const lines = [
-      'Task #1 (ses_child1)',
-      `state: ${state}`,
-      'agent: fixer',
-      `last_activity_at: ${lastActivityAt}`,
-      `idle_for_seconds: ${idleForSeconds}`,
-      'possibly_stuck: false',
-    ];
-    if (
-      overrides.guidance ??
-      (state === 'busy' || state === 'running' || state === 'retry')
-    ) {
-      lines.push(
-        '',
-        '[guidance]: The task is still running. Work on non-overlapping tasks, or conclude your response now to await the completion event.',
-      );
-    }
-    return lines.join('\n');
+  function makeTaskStatusOutput(state = 'running') {
+    return `Session ses_child1\nagent: fixer\nstate: ${state}`;
   }
 
   test('leaves output untouched for first and second identical calls', async () => {
@@ -139,14 +109,14 @@ describe('tool-loop-guard', () => {
     ).rejects.toThrow();
   });
 
-  test('task_status with identical state: busy output appends warning on 3rd call and does not block at call 5 and beyond', async () => {
+  test('task_status with identical running output appends warning on 3rd call and does not block at call 5 and beyond', async () => {
     const statusOutput = makeTaskStatusOutput();
 
     for (let i = 1; i <= 6; i++) {
       const output = await runToolCall(
         'task_status',
         `s${i}`,
-        { task_id: 'child-1' },
+        { sessionID: 'ses_child1' },
         statusOutput,
       );
       if (i < 3) {
@@ -157,65 +127,26 @@ describe('tool-loop-guard', () => {
     }
   });
 
-  test('task_status and task_status result mode share one stream for the same running task', async () => {
-    const statusOutput = makeTaskStatusOutput({ state: 'busy' });
-    const resultOutput = [
-      'task_id: ses_child1',
-      'state: running',
-      'message: Task is still running. Wait for its terminal result.',
-    ].join('\n');
-
-    for (let i = 1; i <= 3; i++) {
-      const output = await runToolCall(
-        'task_status',
-        `poll${i}`,
-        { task_id: 'ses_child1', ...(i % 2 === 0 ? { result: true } : {}) },
-        i % 2 === 1 ? statusOutput : resultOutput,
-      );
-      if (i < 3) expect(output.output).not.toContain(LOOP_GUARD_WARNING);
-      else expect(output.output).toContain(LOOP_GUARD_WARNING);
-    }
-  });
-
-  test('recognizes v2 sessionID args and emitted labels', async () => {
-    const statusOutput = [
-      'sessionID: ses_child1',
-      'state: busy',
-      'agent: fixer',
-    ].join('\n');
-
-    for (let i = 1; i <= 3; i++) {
-      const output = await runToolCall(
-        'task_status',
-        `v2-${i}`,
-        { sessionID: 'ses_child1' },
-        statusOutput,
-      );
-      if (i < 3) expect(output.output).toBe(statusOutput);
-      else expect(output.output).toContain(LOOP_GUARD_WARNING);
-    }
-  });
-
   test('a new parent turn resets polling counters but not within-turn detection', async () => {
     const statusOutput = makeTaskStatusOutput();
 
     await runToolCall(
       'task_status',
       'turn-1-status',
-      { task_id: 'ses_child1' },
+      { sessionID: 'ses_child1' },
       statusOutput,
     );
     const withinTurn = await runToolCall(
       'task_status',
-      'turn-1-result',
-      { task_id: 'ses_child1', result: true },
-      'task_id: ses_child1\nstate: running',
+      'turn-1-repeat',
+      { sessionID: 'ses_child1' },
+      statusOutput,
     );
     expect(withinTurn.output).not.toContain(LOOP_GUARD_WARNING);
     await runToolCall(
       'task_status',
       'turn-1-status-2',
-      { task_id: 'ses_child1' },
+      { sessionID: 'ses_child1' },
       statusOutput,
     );
 
@@ -223,24 +154,20 @@ describe('tool-loop-guard', () => {
 
     const newTurn = await runToolCall(
       'task_status',
-      'turn-2-result',
-      { task_id: 'ses_child1', result: true },
-      'task_id: ses_child1\nstate: running',
+      'turn-2-repeat',
+      { sessionID: 'ses_child1' },
+      statusOutput,
     );
     expect(newTurn.output).not.toContain(LOOP_GUARD_WARNING);
   });
 
-  test('volatile idle_for_seconds changes do not break consecutive identical detection for task_status', async () => {
+  test('changes in status details do not break consecutive identical detection for task_status', async () => {
     for (let i = 1; i <= 6; i++) {
-      const rawOutput = makeTaskStatusOutput({
-        lastActivityAt: `2026-08-30T00:00:${i.toString().padStart(2, '0')}.000Z`,
-        idleForSeconds: i * 5,
-      });
       const output = await runToolCall(
         'task_status',
         `s${i}`,
-        { task_id: 'child-1' },
-        rawOutput,
+        { sessionID: 'ses_child1' },
+        makeTaskStatusOutput(`running (detail ${i})`),
       );
       if (i < 3) {
         expect(output.output).not.toContain(LOOP_GUARD_WARNING);
@@ -250,37 +177,14 @@ describe('tool-loop-guard', () => {
     }
   });
 
-  test('task_status result mode called repeatedly for a running task warns on 3rd call and does not block at call 5 and beyond', async () => {
-    const runningOutput = [
-      'task_id: ses_child1',
-      'state: running',
-      'message: Task is still running. Wait for its terminal result.',
-      'next: inspect the task without result',
-    ].join('\n');
-
-    for (let i = 1; i <= 6; i++) {
-      const output = await runToolCall(
-        'task_status',
-        `r${i}`,
-        { task_id: 'ses_child1', result: true },
-        runningOutput,
-      );
-      if (i < 3) {
-        expect(output.output).toBe(runningOutput);
-      } else {
-        expect(output.output).toContain(LOOP_GUARD_WARNING);
-      }
-    }
-  });
-
   test('genuine state change resets the consecutive run counter', async () => {
-    // 2 busy calls
+    // 2 running calls
     for (let i = 1; i <= 2; i++) {
       const output = await runToolCall(
         'task_status',
         `s${i}`,
-        { task_id: 'child-1' },
-        makeTaskStatusOutput({ state: 'busy' }),
+        { sessionID: 'ses_child1' },
+        makeTaskStatusOutput(),
       );
       expect(output.output).not.toContain(LOOP_GUARD_WARNING);
     }
@@ -289,8 +193,8 @@ describe('tool-loop-guard', () => {
     const completedOutput = await runToolCall(
       'task_status',
       's3',
-      { task_id: 'child-1' },
-      makeTaskStatusOutput({ state: 'completed' }),
+      { sessionID: 'ses_child1' },
+      makeTaskStatusOutput('completed'),
     );
     expect(completedOutput.output).not.toContain(LOOP_GUARD_WARNING);
 
@@ -298,8 +202,8 @@ describe('tool-loop-guard', () => {
     const completedOutput2 = await runToolCall(
       'task_status',
       's4',
-      { task_id: 'child-1' },
-      makeTaskStatusOutput({ state: 'completed' }),
+      { sessionID: 'ses_child1' },
+      makeTaskStatusOutput('completed'),
     );
     expect(completedOutput2.output).not.toContain(LOOP_GUARD_WARNING);
 
@@ -307,18 +211,16 @@ describe('tool-loop-guard', () => {
     const completedOutput3 = await runToolCall(
       'task_status',
       's5',
-      { task_id: 'child-1' },
-      makeTaskStatusOutput({ state: 'completed' }),
+      { sessionID: 'ses_child1' },
+      makeTaskStatusOutput('completed'),
     );
     expect(completedOutput3.output).toContain(LOOP_GUARD_WARNING);
   });
 
-  test('task and task lifecycle/control tools (cancel, message, revive) remain exempt', async () => {
+  test('task and task_cancel remain exempt', async () => {
     const exemptTools = [
       { tool: 'task', args: { subagent_type: 'explorer', prompt: 'find x' } },
-      { tool: 'task_cancel', args: { task_id: 'child-1' } },
-      { tool: 'task_message', args: { task_id: 'child-1', message: 'hello' } },
-      { tool: 'task_revive', args: { task_id: 'child-1' } },
+      { tool: 'task_cancel', args: { sessionID: 'ses_child1' } },
     ];
 
     for (const { tool: toolName, args } of exemptTools) {
@@ -502,7 +404,7 @@ describe('tool-loop-guard', () => {
   test('session reset removes pending calls and ignores late after hooks', async () => {
     await hook['tool.execute.before'](
       beforeInput({ tool: 'task_status', callID: 'pending' }),
-      { args: { task_id: 'ses_child1' } },
+      { args: { sessionID: 'ses_child1' } },
     );
     hook.resetSession('s1');
 
@@ -514,128 +416,6 @@ describe('tool-loop-guard', () => {
       );
       expect(output.output).not.toContain(LOOP_GUARD_WARNING);
     }
-  });
-
-  test('first wait_for_user call passes through untouched', async () => {
-    const output = await runToolCall(
-      'wait_for_user',
-      'w1',
-      { reason: 'user must restart the server' },
-      'state: waiting_for_user\nreason: user must restart the server',
-    );
-    expect(output.output).not.toContain(WAIT_GUARD_WARNING);
-  });
-
-  test('second wait_for_user call with different reason still warns', async () => {
-    await runToolCall(
-      'wait_for_user',
-      'w1',
-      { reason: 'user must restart the server' },
-      'state: waiting_for_user\nreason: user must restart the server',
-    );
-    const output = await runToolCall(
-      'wait_for_user',
-      'w2',
-      { reason: 'idle wake again' },
-      'state: waiting_for_user\nreason: idle wake again',
-    );
-    expect(output.output).toContain(WAIT_GUARD_WARNING);
-  });
-
-  test('third wait_for_user call is refused', async () => {
-    for (let i = 1; i <= 2; i++) {
-      await runToolCall(
-        'wait_for_user',
-        `w${i}`,
-        { reason: `reason ${i}` },
-        `state: waiting_for_user\nreason: reason ${i}`,
-      );
-    }
-    await expect(
-      hook['tool.execute.before'](
-        beforeInput({ tool: 'wait_for_user', callID: 'w3' }),
-        {
-          args: { reason: 'reason 3' },
-        },
-      ),
-    ).rejects.toThrow('end your turn');
-  });
-
-  test('wait_for_user and wait_for_background_tasks share one stream', async () => {
-    await runToolCall(
-      'wait_for_user',
-      'w1',
-      { reason: 'waiting on user' },
-      'state: waiting_for_user',
-    );
-    const output = await runToolCall(
-      'wait_for_background_tasks',
-      'w2',
-      {},
-      'state: waiting',
-    );
-    expect(output.output).toContain(WAIT_GUARD_WARNING);
-    await expect(
-      hook['tool.execute.before'](
-        beforeInput({ tool: 'wait_for_background_tasks', callID: 'w3' }),
-        { args: {} },
-      ),
-    ).rejects.toThrow('end your turn');
-  });
-
-  test('observeNewUserMessage resets the wait counter', async () => {
-    await runToolCall(
-      'wait_for_user',
-      'w1',
-      { reason: 'waiting on user' },
-      'state: waiting_for_user',
-    );
-    hook.observeNewUserMessage('s1', 'msg-1');
-    const output = await runToolCall(
-      'wait_for_user',
-      'w2',
-      { reason: 'waiting again after reply' },
-      'state: waiting_for_user',
-    );
-    expect(output.output).not.toContain(WAIT_GUARD_WARNING);
-  });
-
-  test('resetTurn resets the wait counter', async () => {
-    await runToolCall(
-      'wait_for_user',
-      'w1',
-      { reason: 'waiting on user' },
-      'state: waiting_for_user',
-    );
-    hook.resetTurn('s1');
-    const output = await runToolCall(
-      'wait_for_user',
-      'w2',
-      { reason: 'new turn wait' },
-      'state: waiting_for_user',
-    );
-    expect(output.output).not.toContain(WAIT_GUARD_WARNING);
-  });
-
-  test('wait tool calls do not poison the fingerprint stream', async () => {
-    await runToolCall(
-      'wait_for_user',
-      'w1',
-      { reason: 'waiting on user' },
-      'state: waiting_for_user',
-    );
-    await runToolCall(
-      'wait_for_user',
-      'w2',
-      { reason: 'still waiting' },
-      'state: waiting_for_user',
-    );
-    // Identical read calls still warn on the 3rd consecutive call.
-    await runIdenticalCall('c1', { filePath: 'a.ts' });
-    await runIdenticalCall('c2', { filePath: 'a.ts' });
-    const o3 = await runIdenticalCall('c3', { filePath: 'a.ts' });
-    expect(o3.output).toContain(LOOP_GUARD_WARNING);
-    expect(o3.output).not.toContain(WAIT_GUARD_MARKER);
   });
 
   test('normalizes equivalent read path spellings and allows forward pagination after truncation', async () => {
@@ -696,30 +476,6 @@ describe('tool-loop-guard', () => {
     hook.observeNewUserMessage('s1', 'msg-internal-wake', {
       internalAdmission: true,
     });
-    // ...while still resetting the per-turn wait counter.
-    for (let i = 1; i <= 2; i++) {
-      await hook['tool.execute.before'](
-        { tool: 'wait_for_background_tasks', sessionID: 's1', callID: `w${i}` },
-        {},
-      );
-      await hook['tool.execute.after'](
-        { tool: 'wait_for_background_tasks', sessionID: 's1', callID: `w${i}` },
-        { output: 'ok', metadata: {} },
-      );
-    }
-    hook.observeNewUserMessage('s1', 'msg-internal-wake-2', {
-      internalAdmission: true,
-    });
-    await expect(
-      hook['tool.execute.before'](
-        {
-          tool: 'wait_for_background_tasks',
-          sessionID: 's1',
-          callID: 'w_after',
-        },
-        {},
-      ),
-    ).resolves.toBeUndefined();
     await expect(
       hook['tool.execute.before'](beforeInput({ callID: 't1_blocked' }), {
         args: { filePath: 'a.ts' },

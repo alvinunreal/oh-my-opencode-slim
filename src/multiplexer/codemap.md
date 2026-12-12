@@ -50,7 +50,7 @@ multiplexer-specific command translation.
     direction only (no layout primitives), soft split timeout
 - **Client lifecycle core** (`client/`): see below.
 - **Shared Utilities** (`shared.ts`): `quoteShellArg`, `PaneShell`,
-  `buildOpencodeAttachCommand`, `buildShellLaunchArgs`, `findBinary`,
+  `buildViewCommand`, `buildShellLaunchArgs`, `findBinary`,
   `resolveHostOpencodeBinary`, `gracefulClosePane`.
 - **Factory** (`factory.ts`): Creates the appropriate multiplexer instance
   based on configuration and environment detection.
@@ -67,13 +67,8 @@ multiplexer-specific command translation.
   back to the TUI launch directory), so resumed cross-directory sessions keep
   their child panes. Owns
   admission (`multiplexer.type` × client environment), config reading, plugin
-  log initialization, serverUrl reflection (v1: `api.client.client.getConfig()
-  .baseUrl` + `/session/status` probe; embedded-sentinel fail-closed), raw
-  event projection (v1: `properties.info.directory`,
-  `properties.status.type`), the periodic reconcile pass, and best-effort
-  disposal. The v2 `setup()` calls it with options from `v2-host.ts` (base
-  URL, authenticated `server.info()` probe, status/list readers and projected
-  events) that replace the v1 reflection, probe, readers and projection.
+  log initialization, periodic reconciliation and disposal. The host adapter
+  supplies the base URL, authenticated probe, session readers and events.
 - **`sweep.ts`**: FR-8 crash-leftover sweep. Closes views whose encoded owner
   pid is dead **and** whose child session is gone; candidates come from pane
   titles (tmux/zellij/herdr/kitty) or, for cmux-tui, `terminal list` +
@@ -137,21 +132,21 @@ projected by `v2-host.ts`) for `session.created`, `session.status`,
 
 ### Pane Creation Flow (client)
 
-Shown for v1. On v2, `v2-host.ts` supplies the base URL, an authenticated
-`server.info()` probe and `session.list` + `session.active` readers instead.
+`v2-host.ts` supplies the base URL, an authenticated
+`server.info()` probe and `session.list` + `session.active` readers.
 
 ```
 1. Client starts → createTuiPaneWiring():
    ├─ init plugin log (oh-my-opencode-slim.tui-<stamp>.log)
    ├─ load multiplexer config (invalid → type:none + one diagnostic)
    ├─ detect adapter from client env; apply FR-9 admission
-   ├─ reflect serverUrl; embedded sentinel / probe failure → host-unreachable
-   └─ construct PaneLifecycle + subscribe to the four session events
+   ├─ check the host URL; embedded sentinel / probe failure → host-unreachable
+   └─ construct PaneLifecycle + subscribe to session events
 2. session.created for a child whose parentID is the displayed session:
    ├─ subagent filter: excluded by multiplexer.agents → agent-filtered, no pane
    ├─ resolve server URL (fail-closed when unreachable)
    ├─ create adapter (unavailable → adapter-unavailable)
-   ├─ readiness gate: /session/status?directory=<dir>, bounded retries
+   ├─ readiness gate: session.list and session.active, bounded retries
    │  └─ timeout → readiness-timeout, no pane
    ├─ adapter.spawnPane() → create the view in the client's own parent pane
    │  (split it, or append a sibling tab inside it for cmux-tui)
@@ -183,7 +178,7 @@ Shown for v1. On v2, `v2-host.ts` supplies the base URL, an authenticated
 ### Consumers
 
 - **TUI entry** (`src/tui.ts`): the only production wiring point for the
-  client-side pane lifecycle (v1 `tui()` and the v2 `setup()`).
+  client-side pane lifecycle (`setup()`).
 - **Adapters**: instantiated by the lifecycle core per operation through
   `factory.ts`; the sweep uses the same instances via its structural
   capability.
@@ -210,7 +205,7 @@ interface MultiplexerConfig {
   layout: 'main-horizontal' | 'main-vertical' | 'tiled' | 'even-horizontal' | 'even-vertical';
   main_pane_size?: number; // 20-80; main-* sizing varies by adapter, Rex applies it to each parent split
   cmux_tui_binary?: string; // Explicit cmux-tui binary path
-  viewer?: 'tui' | 'mini'; // Host default: v1 'tui', v2 'mini'; explicit wins
+  viewer?: 'tui' | 'mini'; // Default: 'mini'; explicit wins
   equalize_panes?: boolean; // Legacy Herdr only; no effect on Rex
   agents: string[]; // Which subagents get a pane ("*"/"!name" list; default ["*"])
 }
@@ -223,10 +218,7 @@ filter is applied when a pane would be created, so an excluded subagent still
 runs as a normal child session; its pane is simply skipped (reason
 `agent-filtered`).
 
-The host wiring resolves an omitted viewer. v1 mini uses `attach ... --dir
-<dir> --mini` (OpenCode >= 1.17.10), without extra pane-cwd pinning; v2 mini
-uses the `mini` subcommand without a positional directory, so adapters pin
-the cwd. Herdr, Rex, kitty, and WezTerm always set their native cwd flags; Orca
+The default viewer uses the `mini` subcommand without a positional directory, so adapters pin the cwd. Herdr, Rex, kitty, and WezTerm always set their native cwd flags; Orca
 has no cwd flag (the split inherits the anchor's working directory).
 
 ### Environment Detection
@@ -282,7 +274,7 @@ has no cwd flag (the split inherits the anchor's working directory).
   Desktop does not apply configured layout, size panes, or rebalance them.
 - Detection `HERDR_PANE_ID` (required; no `--current` fallback).
 - `pane split --direction`, `pane rename` (label) for FR-8 metadata,
-  `pane run` for the attach command; spawns are serialized to protect the
+  `pane run` for the viewer command; spawns are serialized to protect the
   `main-vertical` agent-area tracking.
 - `main-vertical` approximates a main/agent column: the first right-side pane
   becomes the agent area, later children stack down inside it.
@@ -297,8 +289,8 @@ has no cwd flag (the split inherits the anchor's working directory).
   `main-horizontal`/`even-vertical` → `below`. New-pane percentage is
   `100 - main_pane_size` for `main-*`, otherwise `50`. Every child splits the
   original parent; no agent-area tracking, rebalancing or FR-8 sweep.
-- Shared viewer helpers select v1/v2, TUI/mini and shared-service commands.
-  Windows and password-bearing v2-remote/v1 viewers fail closed before
+- Shared viewer helpers select TUI or mini for shared and remote services.
+  Windows and password-bearing remote viewers fail closed before
   mutation: Rex has no supported spawn-time credential injection.
 - Close addresses only the returned block in its original Rex session.
 
@@ -329,8 +321,7 @@ has no cwd flag (the split inherits the anchor's working directory).
   other failures are hard errors (no second split). No rebalancing.
 - Viewer password: `split-pane` has no env flag and panes inherit WezTerm's
   environment, so the launch script uses the `/proc` bridge, exporting
-  `OPENCODE_PASSWORD` (v2 remote) or only `OPENCODE_SERVER_PASSWORD` plus any
-  `OPENCODE_SERVER_USERNAME` (v1). Linux and a POSIX shell are required;
+  `OPENCODE_PASSWORD` for remote viewers. Linux and a POSIX shell are required;
   otherwise no pane, with a once-per-process `viewer-secret` diagnostic.
 - Close: Ctrl+C via `send-text`, then `kill-pane`. A failed `kill-pane` counts
   as closed only on WezTerm's `no such pane N` error (`isAlreadyClosed`); any
@@ -404,7 +395,7 @@ has no cwd flag (the split inherits the anchor's working directory).
 | File | Purpose |
 |------|---------|
 | `types.ts` | Core interfaces (`Multiplexer`, `PaneResult`, `PaneSpawnOptions`) |
-| `shared.ts` | Shared infrastructure (quoteShellArg, PaneShell, buildOpencodeAttachCommand, buildShellLaunchArgs, findBinary, resolveHostOpencodeBinary, gracefulClosePane) |
+| `shared.ts` | Shared infrastructure (quoteShellArg, PaneShell, buildViewCommand, buildShellLaunchArgs, findBinary, resolveHostOpencodeBinary, gracefulClosePane) |
 | `factory.ts` | Multiplexer instance creation and environment detection |
 | `client/lifecycle.ts` | Per-client pane lifecycle core (FR-3/4/6/7/10/11) |
 | `client/tui-wiring.ts` | TUI host wiring: admission, config, logs, serverUrl, events, reconcile |

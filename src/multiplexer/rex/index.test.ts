@@ -176,7 +176,7 @@ describe('RexMultiplexer', () => {
       description,
       'http://127.0.0.1:4321',
       '/repo path',
-      { viewerFlavor: 'v1' },
+      { viewerFlavor: 'v2-shared' },
     );
 
     expect(result).toEqual({ success: true, paneId: 'block:child-1' });
@@ -206,7 +206,7 @@ describe('RexMultiplexer', () => {
       '/bin/zsh',
       '-l',
     ]);
-    expect(split.at(-1)).toContain("attach 'http://127.0.0.1:4321'");
+    expect(split.at(-1)).toContain("--session 'child session'");
     expect(split.at(-1)).toContain('OH_MY_OPENCODE_SLIM_PANE_VIEWER=1');
     expect(split.at(-1)).not.toContain(description);
   });
@@ -455,11 +455,6 @@ describe('RexMultiplexer', () => {
     ).toEqual({ success: false, error: 'unavailable' });
     expect(crossSpawnMock.mock.calls).toHaveLength(0);
 
-    process.env.OPENCODE_SERVER_PASSWORD = 'secret-v1';
-    expect(
-      await rex.spawnPane('child', 'label', 'http://server', '/repo'),
-    ).toEqual({ success: false, error: 'unavailable' });
-    expect(crossSpawnMock.mock.calls).toHaveLength(0);
     expect(JSON.stringify(logMock.mock.calls)).not.toContain('secret-');
 
     delete process.env.OPENCODE_SERVER_PASSWORD;
@@ -468,10 +463,6 @@ describe('RexMultiplexer', () => {
         viewerFlavor: 'v2-remote',
         viewerPassword: '',
       }),
-    ).toEqual({ success: false, error: 'unavailable' });
-    process.env.OPENCODE_SERVER_PASSWORD = '';
-    expect(
-      await rex.spawnPane('child', 'label', 'http://server', '/repo'),
     ).toEqual({ success: false, error: 'unavailable' });
     expect(crossSpawnMock.mock.calls).toHaveLength(0);
   });

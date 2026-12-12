@@ -3284,7 +3284,7 @@ describe('HerdrMultiplexer', () => {
     expect(commands()).toEqual([[lookupCommand, 'herdr']]);
   });
 
-  test('spawns an opencode attach process in a herdr split pane', async () => {
+  test('spawns a shared viewer in a herdr split pane', async () => {
     const { HerdrMultiplexer } = await importFreshHerdr();
     const herdr = new HerdrMultiplexer('main-vertical', 60);
 
@@ -3334,7 +3334,7 @@ describe('HerdrMultiplexer', () => {
       'pane',
       'run',
       'w1:p2',
-      "opencode attach 'http://localhost:4096' --session 'session-1' --dir '/repo'",
+      "opencode --session 'session-1' '/repo'",
     ]);
   });
 

@@ -2,7 +2,7 @@
  * Pure feature-gate projection over the plugin config.
  *
  * Every optional subsystem reads one frozen object, so the enable/disable
- * decisions live in one place and cannot drift between the v1 factory, the v2
+ * decisions live in one place and cannot drift between the plugin factory, the
  * setup pre-flight, the TUI gates, and the runtime getters. No IO or registry;
  * the v2 host owns the native background lifecycle.
  *
@@ -60,7 +60,6 @@ function retiredSubagentScope(agents: unknown): string | undefined {
 /** Reject unsupported settings before a layer can be skipped or merged. */
 export function validateExplicitHostConfig(
   config: unknown,
-  hostFlavor?: string,
   sourcePath?: string,
 ): void {
   if (!isRecord(config)) return;
@@ -93,16 +92,6 @@ export function validateExplicitHostConfig(
     }
   }
   const fallback = config.fallback;
-  if (
-    hostFlavor === 'v1' &&
-    isRecord(fallback) &&
-    Object.hasOwn(fallback, 'reprobe')
-  ) {
-    throw new UnsupportedHostConfigError(
-      `${source}fallback.reprobe is only supported on OpenCode v2. Remove the key, then run /reload.`,
-    );
-  }
-  if (hostFlavor !== 'v2') return;
   if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) {
     const removed = ['continuationPolicy', 'initialRetryDelayMs'].filter(
       (key) => Object.hasOwn(fallback, key),
@@ -193,7 +182,7 @@ export function resolveFeatureGates(
   if (config.backgroundJobs?.mode === 'managed') {
     throw new UnsupportedHostConfigError(UNSUPPORTED_MANAGED_MODE_MESSAGE);
   }
-  validateExplicitHostConfig(config, 'v2');
+  validateExplicitHostConfig(config);
   const backgroundJobsMode = config.backgroundJobs?.mode ?? 'native';
   const tui = config.tui !== false;
   const sidebarEnabled =

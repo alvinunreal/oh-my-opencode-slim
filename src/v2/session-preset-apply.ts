@@ -26,14 +26,11 @@ interface AvailablePresets {
 }
 
 /** Presets visible from `directory`, deduped and sorted, plus the default. */
-function readAvailablePresets(
-  directory: string,
-  hostFlavor = 'v2',
-): AvailablePresets {
-  const config = loadPluginConfig(directory, { silent: true, hostFlavor });
+function readAvailablePresets(directory: string): AvailablePresets {
+  const config = loadPluginConfig(directory, { silent: true });
   const names = [
     ...new Set([
-      ...Object.keys(getAllConfiguredPresets(directory, hostFlavor)),
+      ...Object.keys(getAllConfiguredPresets(directory)),
       ...Object.keys(config.presets ?? {}),
     ]),
   ].sort((a, b) => a.localeCompare(b));
@@ -51,11 +48,11 @@ function sessionPresetAppliedMessage(presetName: string): string {
 export async function bindSessionPreset(options: {
   directory: string;
   presetName: string;
-  hostFlavor?: string;
+
   bind: (presetName: string) => Promise<SessionPresetState>;
 }): Promise<SessionPresetOutcome> {
-  const { directory, presetName, hostFlavor = 'v2', bind } = options;
-  const { names } = readAvailablePresets(directory, hostFlavor);
+  const { directory, presetName, bind } = options;
+  const { names } = readAvailablePresets(directory);
   if (!names.includes(presetName)) {
     return {
       ok: false,

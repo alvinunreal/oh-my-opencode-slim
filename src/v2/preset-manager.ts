@@ -505,9 +505,8 @@ async function runPresetList(run: ManagerRun): Promise<void> {
   for (;;) {
     const config = loadPluginConfig(run.directory, {
       silent: true,
-      hostFlavor: 'v2',
     });
-    const allPresets = getAllConfiguredPresets(run.directory, 'v2');
+    const allPresets = getAllConfiguredPresets(run.directory);
     const names = Array.from(
       new Set([
         ...Object.keys(allPresets),
@@ -551,8 +550,7 @@ async function runPresetList(run: ManagerRun): Promise<void> {
     }
 
     const options: V2PresetDialogOption<PresetChoice>[] = names.map((name) => {
-      const isProject =
-        getPresetSource(run.directory, name, 'v2') === 'project';
+      const isProject = getPresetSource(run.directory, name) === 'project';
       const tag = isProject ? ' [project - read-only]' : '';
       return {
         title: `${name}${sessionState?.status === 'bound' && name === sessionState.presetName ? ' (current session)' : ''}${name === activePreset ? ' (default)' : ''}${tag}`,
@@ -606,8 +604,7 @@ async function showPresetActions(
   presetName: string,
 ): Promise<'list' | 'exit'> {
   for (;;) {
-    const isProject =
-      getPresetSource(run.directory, presetName, 'v2') === 'project';
+    const isProject = getPresetSource(run.directory, presetName) === 'project';
     const options: V2PresetDialogOption<string>[] = [
       { title: 'Apply preset', value: 'apply' },
       ...(isProject
@@ -685,11 +682,8 @@ async function applyPresetWithMessage(
     }
     const config = loadPluginConfig(run.directory, {
       silent: true,
-      hostFlavor: 'v2',
     });
-    const result = switchPresetOnDisk(run.directory, presetName, config, {
-      hostFlavor: 'v2',
-    });
+    const result = switchPresetOnDisk(run.directory, presetName, config);
     if (!result.ok) {
       toast(
         run.ctx,
@@ -730,7 +724,7 @@ async function confirmDeletePreset(
     );
     return 'cancelled';
   }
-  if (getPresetSource(run.directory, presetName, 'v2') === 'project') {
+  if (getPresetSource(run.directory, presetName) === 'project') {
     toast(
       run.ctx,
       'warning',
@@ -742,7 +736,7 @@ async function confirmDeletePreset(
 
   const dependents = findPresetDependents(
     presetName,
-    getAllConfiguredPresets(run.directory, 'v2'),
+    getAllConfiguredPresets(run.directory),
   );
   if (dependents.length > 0) {
     toast(
@@ -763,7 +757,7 @@ async function confirmDeletePreset(
   if (confirmed === undefined) return 'dismiss';
   if (confirmed !== true) return 'cancelled';
 
-  const ok = deletePreset(run.directory, presetName, 'v2');
+  const ok = deletePreset(run.directory, presetName);
   toast(
     run.ctx,
     ok ? 'success' : 'warning',
@@ -794,9 +788,9 @@ async function promptAndCreatePreset(
     }
     // Check for a name collision before opening an empty working copy, to
     // avoid silently overwriting an existing preset on save.
-    const allPresets = getAllConfiguredPresets(run.directory, 'v2');
+    const allPresets = getAllConfiguredPresets(run.directory);
     if (Object.hasOwn(allPresets, name)) {
-      if (getPresetSource(run.directory, name, 'v2') === 'project') {
+      if (getPresetSource(run.directory, name) === 'project') {
         toast(
           run.ctx,
           'warning',
@@ -830,7 +824,7 @@ async function editPreset(
     );
     return 'back';
   }
-  if (getPresetSource(run.directory, presetName, 'v2') === 'project') {
+  if (getPresetSource(run.directory, presetName) === 'project') {
     toast(
       run.ctx,
       'warning',
@@ -844,7 +838,7 @@ async function editPreset(
   // into the working copy. Snapshot the on-disk definition as the merge
   // base so a config change behind the editor surfaces a conflict instead
   // of being clobbered (v1 `presetEditBases` parity).
-  const editable = getEditablePreset(run.directory, presetName, 'v2');
+  const editable = getEditablePreset(run.directory, presetName);
   const editBase = structuredClone(editable);
   return editPresetWorkingCopy(
     run,
@@ -988,7 +982,7 @@ function buildWorkingOptions(
   const { inheritedAgents, error } = resolveInheritedAgents(
     presetName,
     working,
-    getAllConfiguredPresets(run.directory, 'v2'),
+    getAllConfiguredPresets(run.directory),
     wouldCreatePresetCycle,
   );
 
@@ -1027,7 +1021,7 @@ async function pickBasePreset(
   presetName: string,
   working: PresetDefinition,
 ): Promise<SubFlowResult> {
-  const allPresets = getAllConfiguredPresets(run.directory, 'v2');
+  const allPresets = getAllConfiguredPresets(run.directory);
   const options: V2PresetDialogOption<PresetChoice>[] = [
     {
       title: '(none) — No base preset',
@@ -1193,7 +1187,7 @@ async function savePreset(
     }
     return { ok: false };
   }
-  const committed = getEditablePreset(run.directory, presetName, 'v2');
+  const committed = getEditablePreset(run.directory, presetName);
   const baseline = structuredClone(committed);
   working.extends = committed.extends;
   working.agents = structuredClone(committed.agents);
@@ -1267,7 +1261,7 @@ async function editAgent(
  * (description-only use — must not block the flow). */
 function resolveBaseAgents(run: ManagerRun, base: string): Preset {
   try {
-    return resolvePreset(base, getAllConfiguredPresets(run.directory, 'v2'));
+    return resolvePreset(base, getAllConfiguredPresets(run.directory));
   } catch {
     return {};
   }

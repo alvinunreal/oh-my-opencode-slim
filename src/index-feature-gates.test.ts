@@ -88,14 +88,13 @@ describe('plugin feature gates through exported hooks', () => {
     );
   };
 
-  const createHooks = (hostFlavor?: 'v1' | 'v2', client = createClient()) =>
+  const createHooks = (client = createClient()) =>
     plugin({
       client,
       directory: projectDir,
       worktree: projectDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
       experimental_v2: { wait: async () => {} },
-      ...(hostFlavor ? { hostFlavor } : {}),
     } as never);
 
   test.each([
@@ -139,7 +138,7 @@ describe('plugin feature gates through exported hooks', () => {
         get: readSession,
         messages: readMessages,
       });
-      const hooks = await createHooks('v2', client);
+      const hooks = await createHooks(client);
       try {
         const messages = [
           {
@@ -210,55 +209,53 @@ describe('plugin feature gates through exported hooks', () => {
     });
   }
 
-  for (const flavor of ['v2'] as const) {
-    test(`${flavor}: disabling managed jobs preserves headers and real retry steering`, async () => {
-      await configure({
-        backgroundJobs: { mode: 'off' },
-        fallback: { enabled: true, maxRetries: 0 },
-        agents: {
-          orchestrator: { model: ['openai/gpt-b', 'openai/gpt-c'] },
-        },
-      });
-      const retrySpy = spyOn(
-        foregroundFallbackFactories.ForegroundFallbackManager.prototype,
-        'handleV2Retry',
-      );
-      let hooks: PluginHooks | undefined;
-      try {
-        hooks = await createHooks(flavor);
-        for (const name of [
-          'task_status',
-          'task_reply',
-          'task_cancel',
-          'task_revive',
-          'wait_for_user',
-        ]) {
-          expect(hooks.tool?.[name]).toBeUndefined();
-        }
-        expect(hooks['v2.backgroundGeneration']).toBeUndefined();
-        expect(hooks['chat.headers']).toBeFunction();
-
-        const switchModel = mock(async () => ({}));
-        const retry = {
-          sessionID: `ses_${flavor}_retry`,
-          agent: 'orchestrator',
-          model: { providerID: 'openai', id: 'gpt-b' },
-          error: { message: 'Rate limit exceeded' },
-          decision: { retry: true, delay: 2_000 },
-        };
-        await hooks['v2.session.retry']?.(retry as never, switchModel as never);
-        expect(retrySpy).toHaveBeenCalledTimes(1);
-        expect(switchModel).toHaveBeenCalledWith(retry.sessionID, {
-          providerID: 'openai',
-          id: 'gpt-c',
-        });
-        expect(retry.decision).toEqual({ retry: true, delay: 500 });
-      } finally {
-        await hooks?.dispose?.();
-        retrySpy.mockRestore();
-      }
+  test(`disabling managed jobs preserves headers and real retry steering`, async () => {
+    await configure({
+      backgroundJobs: { mode: 'off' },
+      fallback: { enabled: true, maxRetries: 0 },
+      agents: {
+        orchestrator: { model: ['openai/gpt-b', 'openai/gpt-c'] },
+      },
     });
-  }
+    const retrySpy = spyOn(
+      foregroundFallbackFactories.ForegroundFallbackManager.prototype,
+      'handleV2Retry',
+    );
+    let hooks: PluginHooks | undefined;
+    try {
+      hooks = await createHooks();
+      for (const name of [
+        'task_status',
+        'task_reply',
+        'task_cancel',
+        'task_revive',
+        'wait_for_user',
+      ]) {
+        expect(hooks.tool?.[name]).toBeUndefined();
+      }
+      expect(hooks['v2.backgroundGeneration']).toBeUndefined();
+      expect(hooks['chat.headers']).toBeFunction();
+
+      const switchModel = mock(async () => ({}));
+      const retry = {
+        sessionID: `ses_v2_retry`,
+        agent: 'orchestrator',
+        model: { providerID: 'openai', id: 'gpt-b' },
+        error: { message: 'Rate limit exceeded' },
+        decision: { retry: true, delay: 2_000 },
+      };
+      await hooks['v2.session.retry']?.(retry as never, switchModel as never);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(switchModel).toHaveBeenCalledWith(retry.sessionID, {
+        providerID: 'openai',
+        id: 'gpt-c',
+      });
+      expect(retry.decision).toEqual({ retry: true, delay: 500 });
+    } finally {
+      await hooks?.dispose?.();
+      retrySpy.mockRestore();
+    }
+  });
 
   test('v2 native disabled task_reply and task_report skip their own factories', async () => {
     await configure({
@@ -275,7 +272,7 @@ describe('plugin feature gates through exported hooks', () => {
     const report = spyOn(taskReportFactories, 'createTaskReportTool');
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       // The shared native factory remains necessary for status/cancel; the
       // disabled permission reply is filtered from its returned tools.
       expect(nativeControl).toHaveBeenCalledTimes(1);
@@ -300,7 +297,7 @@ describe('plugin feature gates through exported hooks', () => {
     });
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       await hooks['chat.message']?.(
         {
           sessionID: 'ses_policy',
@@ -355,88 +352,82 @@ describe('plugin feature gates through exported hooks', () => {
     }
   });
 
-  for (const flavor of ['v2'] as const) {
-    test(`${flavor}: native mode registers the host-supported task tools`, async () => {
-      await configure({ backgroundJobs: { mode: 'native' } });
-      let hooks: PluginHooks | undefined;
-      try {
-        hooks = await createHooks(flavor);
-        expect(hooks.tool?.task_status).toBeDefined();
-        expect(hooks.tool?.task_cancel).toBeDefined();
-        if (flavor === 'v2') {
-          expect(hooks.tool?.task_reply).toBeDefined();
-          expect(hooks.tool?.task_report).toBeDefined();
-        } else {
-          expect(hooks.tool?.task_reply).toBeUndefined();
-          expect(hooks.tool?.task_report).toBeUndefined();
-        }
-        for (const name of ['task_revive', 'task_message', 'wait_for_user']) {
-          expect(hooks.tool?.[name]).toBeUndefined();
-        }
-      } finally {
-        await hooks?.dispose?.();
+  test(`native mode registers the host-supported task tools`, async () => {
+    await configure({ backgroundJobs: { mode: 'native' } });
+    let hooks: PluginHooks | undefined;
+    try {
+      hooks = await createHooks();
+      expect(hooks.tool?.task_status).toBeDefined();
+      expect(hooks.tool?.task_cancel).toBeDefined();
+      expect(hooks.tool?.task_reply).toBeDefined();
+      expect(hooks.tool?.task_report).toBeDefined();
+      for (const name of ['task_revive', 'task_message', 'wait_for_user']) {
+        expect(hooks.tool?.[name]).toBeUndefined();
       }
-    });
+    } finally {
+      await hooks?.dispose?.();
+    }
+  });
 
-    test(`${flavor}: native mode returns no tool whose registered native controls are disabled`, async () => {
-      await configure({
-        backgroundJobs: { mode: 'native' },
-        disabled_tools: [
-          'task_cancel',
-          'task_status',
-          'webfetch',
-          ...(flavor === 'v2' ? ['task_reply', 'task_report'] : []),
-        ],
-        marketplace: { enabled: false },
-        disabled_hooks: ['foreground-fallback'],
-        disabled_commands: ['deepwork', 'reflect'],
-      });
-      const nativeControlSpy = spyOn(
-        nativeTaskControlFactories,
-        'createNativeTaskControlTools',
-      );
-      const reportSpy = spyOn(taskReportFactories, 'createTaskReportTool');
-      let hooks: PluginHooks | undefined;
-      try {
-        hooks = await createHooks(flavor);
-        expect(nativeControlSpy).not.toHaveBeenCalled();
-        expect(reportSpy).not.toHaveBeenCalled();
-        for (const name of [
-          'task_cancel',
-          'task_status',
-          'task_reply',
-          'task_report',
-        ]) {
-          expect(hooks.tool?.[name]).toBeUndefined();
-        }
-      } finally {
-        await hooks?.dispose?.();
-        nativeControlSpy.mockRestore();
-        reportSpy.mockRestore();
-      }
+  test(`native mode returns no tool whose registered native controls are disabled`, async () => {
+    await configure({
+      backgroundJobs: { mode: 'native' },
+      disabled_tools: [
+        'task_cancel',
+        'task_status',
+        'webfetch',
+        'task_reply',
+        'task_report',
+      ],
+      marketplace: { enabled: false },
+      disabled_hooks: ['foreground-fallback'],
+      disabled_commands: ['deepwork', 'reflect'],
     });
+    const nativeControlSpy = spyOn(
+      nativeTaskControlFactories,
+      'createNativeTaskControlTools',
+    );
+    const reportSpy = spyOn(taskReportFactories, 'createTaskReportTool');
+    let hooks: PluginHooks | undefined;
+    try {
+      hooks = await createHooks();
+      expect(nativeControlSpy).not.toHaveBeenCalled();
+      expect(reportSpy).not.toHaveBeenCalled();
+      for (const name of [
+        'task_cancel',
+        'task_status',
+        'task_reply',
+        'task_report',
+      ]) {
+        expect(hooks.tool?.[name]).toBeUndefined();
+      }
+    } finally {
+      await hooks?.dispose?.();
+      nativeControlSpy.mockRestore();
+      reportSpy.mockRestore();
+    }
+  });
 
-    test(`${flavor}: mode off registers no task control tool`, async () => {
-      await configure({ backgroundJobs: { mode: 'off' } });
-      let hooks: PluginHooks | undefined;
-      try {
-        hooks = await createHooks(flavor);
-        for (const name of [
-          'task_status',
-          'task_cancel',
-          'task_reply',
-          'task_report',
-          'task_revive',
-          'task_message',
-          'wait_for_user',
-        ]) {
-          expect(hooks.tool?.[name]).toBeUndefined();
-        }
-      } finally {
-        await hooks?.dispose?.();
+  test(`mode off registers no task control tool`, async () => {
+    await configure({ backgroundJobs: { mode: 'off' } });
+    let hooks: PluginHooks | undefined;
+    try {
+      hooks = await createHooks();
+      for (const name of [
+        'task_status',
+        'task_cancel',
+        'task_reply',
+        'task_report',
+        'task_revive',
+        'task_message',
+        'wait_for_user',
+      ]) {
+        expect(hooks.tool?.[name]).toBeUndefined();
       }
-    });
-  }
+    } finally {
+      await hooks?.dispose?.();
+    }
+  });
 
   test('foreground-fallback disabled hook does not dispatch retry steering', async () => {
     await configure({
@@ -453,7 +444,7 @@ describe('plugin feature gates through exported hooks', () => {
     );
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       const switchModel = mock(async () => ({}));
       const retry = {
         sessionID: 'ses_disabled_retry',
@@ -485,7 +476,7 @@ describe('plugin feature gates through exported hooks', () => {
     });
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       const sessionID = 'ses_live_enabled_retry';
       // A live config refresh pins the refreshed bundle with fallback on.
       hooks['v2.pinSessionChains']?.(
@@ -522,7 +513,7 @@ describe('plugin feature gates through exported hooks', () => {
     });
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       // An explicit /preset (or a persisted child binding) can turn fallback on
       // without the file watcher; the retry hook must stay registered.
       hooks['v2.pinSessionChains']?.(
@@ -567,7 +558,7 @@ describe('plugin feature gates through exported hooks', () => {
     });
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       expect(submitStateSpy).not.toHaveBeenCalled();
       expect(hooks.tool?.interview_submit_state).toBeUndefined();
     } finally {
@@ -586,7 +577,7 @@ describe('plugin feature gates through exported hooks', () => {
     };
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       expect(managerSpy).not.toHaveBeenCalled();
       expect(hooks.tool?.interview_submit_state).toBeDefined();
       hooks['v2.setInterviewService']?.(service as never);
@@ -607,7 +598,7 @@ describe('plugin feature gates through exported hooks', () => {
     const onLoadSpy = spyOn(CompanionManager.prototype, 'onLoad');
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       // companion.enabled defaults to false in this suite's config: no
       // manager is constructed, so no onLoad (and its state-file cleanup
       // I/O) ever runs and no state file is created.
@@ -635,7 +626,7 @@ describe('plugin feature gates through exported hooks', () => {
     );
     let hooks: PluginHooks | undefined;
     try {
-      hooks = await createHooks('v2');
+      hooks = await createHooks();
       const state = JSON.parse(readFileSync(file, 'utf8')) as {
         sessions: Array<{ session_id: string }>;
       };
@@ -660,7 +651,7 @@ describe('plugin feature gates through exported hooks', () => {
       const onLoadSpy = spyOn(CompanionManager.prototype, 'onLoad');
       let hooks: PluginHooks | undefined;
       try {
-        hooks = await createHooks('v2');
+        hooks = await createHooks();
         expect(onLoadSpy).toHaveBeenCalledTimes(1);
         expect(existsSync(stateFilePath())).toBe(true);
       } finally {
@@ -670,20 +661,18 @@ describe('plugin feature gates through exported hooks', () => {
     });
   });
 
-  for (const flavor of ['v2'] as const) {
-    test(`${flavor}: no post-tool consumers means no v1 after hook`, async () => {
-      await configure({
-        backgroundJobs: { mode: 'off' },
-        disabled_hooks: ['tool-loop-guard'],
-      });
-      const hooks = await createHooks(flavor);
-      try {
-        expect(hooks['tool.execute.after']).toBeUndefined();
-      } finally {
-        await hooks.dispose?.();
-      }
+  test(`no post-tool consumers means no after hook`, async () => {
+    await configure({
+      backgroundJobs: { mode: 'off' },
+      disabled_hooks: ['tool-loop-guard'],
     });
-  }
+    const hooks = await createHooks();
+    try {
+      expect(hooks['tool.execute.after']).toBeUndefined();
+    } finally {
+      await hooks.dispose?.();
+    }
+  });
 
   async function exerciseSidebar(hooks: PluginHooks, externalDir: string) {
     const call = { tool: 'task', sessionID: 'ses_p', callID: 'call_1' };
@@ -752,7 +741,6 @@ describe('plugin feature gates through exported hooks', () => {
     let hooks: PluginHooks | undefined;
     try {
       hooks = await createHooks(
-        undefined,
         createClient((sessionID) => sessionReads.push(sessionID)),
       );
       await exerciseSidebar(hooks, externalDir);

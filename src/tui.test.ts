@@ -26,13 +26,11 @@ import {
   isRefreshCurrent,
   makeRouteNavigator,
   overlaySelectedRootModel,
-  paneWiringOptions,
   readConfigState,
   reconcileAgentModels,
   renderSidebar,
   resolveHoverBackground,
   resolveSelectedRootModel,
-  resolveTuiPaneDirectory,
   retainEqualModelNames,
   STATUS_DOT_GLYPH,
   STATUS_STOPPED_GLYPH,
@@ -64,58 +62,6 @@ import { SESSION_ABORT_TIMEOUT_MS } from './utils/session';
 import { createTimerHarness, tick } from './utils/test-timers';
 
 const ACTIVITY_FRAME_PATTERN = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/;
-
-describe('TUI multiplexer directory scope', () => {
-  test('uses the displayed session directory when launch scope differs', () => {
-    expect(
-      resolveTuiPaneDirectory({
-        route: {
-          current: { name: 'session', params: { sessionID: 'ses_project' } },
-        },
-        state: {
-          path: { directory: '/home/user' },
-          session: {
-            get: () => ({ directory: '/home/user/project' }),
-          },
-        },
-      }),
-    ).toBe('/home/user/project');
-  });
-
-  test('falls back to the TUI directory when session metadata is unavailable', () => {
-    expect(
-      resolveTuiPaneDirectory({
-        route: {
-          current: { name: 'session', params: { sessionID: 'ses_missing' } },
-        },
-        state: {
-          path: { directory: '/home/user/project' },
-          session: { get: () => undefined },
-        },
-      }),
-    ).toBe('/home/user/project');
-  });
-
-  test('passes route-derived directory and session getters to pane wiring', () => {
-    const api = {
-      route: { current: { name: 'session', params: { sessionID: 'a' } } },
-      state: {
-        path: { directory: '/launch' },
-        session: { get: (id: string) => ({ directory: `/sessions/${id}` }) },
-      },
-    };
-    const options = paneWiringOptions(api);
-    expect(options.directory).toBe('/sessions/a');
-    expect(options.getDirectory()).toBe('/sessions/a');
-    expect(options.getDisplayedSessionId()).toBe('a');
-    api.route.current.params.sessionID = 'b';
-    expect(options.getDirectory()).toBe('/sessions/b');
-    expect(options.getDisplayedSessionId()).toBe('b');
-  });
-});
-
-// v1 only: both hosts run createSidebarRuntime; v1 is the host that
-// rendered after disposal before the runtime was shared.
 
 function createSnapshot(overrides: Partial<TuiSnapshot> = {}): TuiSnapshot {
   return {
@@ -417,32 +363,34 @@ describe('tui sidebar agents', () => {
     expect(agentNames).not.toContain('observer');
   });
 
-  test('fills empty snapshot models from the v1 host agent list (#1133)', async () => {
+  test('fills empty snapshot models from the nested agent list (#1133)', async () => {
     const seen: unknown[] = [];
     const client = {
-      app: {
-        async agents(input?: unknown) {
-          seen.push(input);
-          return {
-            data: [
-              {
-                name: 'explorer',
-                model: { providerID: 'openai', modelID: 'gpt-6-luna' },
-              },
-              {
-                name: 'fixer',
-                model: { providerID: 'openai', modelID: 'gpt-6' },
-              },
-              { name: 'unrelated', model: { providerID: 'x', modelID: 'y' } },
-              { name: 'oracle' },
-            ],
-          };
+      v2: {
+        agent: {
+          async list(input?: unknown) {
+            seen.push(input);
+            return {
+              data: [
+                {
+                  id: 'explorer',
+                  model: { providerID: 'openai', id: 'gpt-6-luna' },
+                },
+                {
+                  id: 'fixer',
+                  model: { providerID: 'openai', id: 'gpt-6' },
+                },
+                { id: 'unrelated', model: { providerID: 'x', id: 'y' } },
+                { id: 'oracle' },
+              ],
+            };
+          },
         },
       },
     };
 
     const remote = await fetchRemoteAgentRegistry(client, '/tmp/project');
-    expect(seen).toEqual([{ directory: '/tmp/project' }]);
+    expect(seen).toEqual([{ location: { directory: '/tmp/project' } }]);
     expect(remote.models).toEqual({
       explorer: 'openai/gpt-6-luna',
       fixer: 'openai/gpt-6',
@@ -492,6 +440,26 @@ describe('tui sidebar agents', () => {
       explorer: 'openai/gpt-6-luna',
       fixer: 'openai/gpt-6',
       unrelated: 'x/y',
+    });
+  });
+
+  test('only agent and model IDs identify remote registry entries', async () => {
+    const client = {
+      agent: {
+        list: async () => [
+          { name: 'display only' },
+          { id: 'oracle', model: { providerID: 'x', modelID: 'missing-id' } },
+          {
+            id: 'fixer',
+            model: { providerID: 'x', id: 'live', modelID: 'old' },
+          },
+          { id: 'fixer' },
+        ],
+      },
+    };
+    expect(await fetchRemoteAgentRegistry(client, '/project')).toEqual({
+      names: ['oracle', 'fixer'],
+      models: { fixer: 'x/live' },
     });
   });
 
@@ -2032,37 +2000,27 @@ describe('clickable sidebar sessions', () => {
     expect(interaction.expandedAgents().size).toBe(0);
   });
 
-  test('makeRouteNavigator wraps v1 (name,params) and v2 (route object) shapes', () => {
-    const v1Calls: unknown[][] = [];
-    const v1Owner = {
-      navigate(...args: unknown[]) {
-        v1Calls.push([this === v1Owner, ...args]);
-      },
-    };
-    const v1 = makeRouteNavigator(v1Owner, 'navigate', false);
-    v1?.('ses-1');
-    expect(v1Calls).toEqual([[true, 'session', { sessionID: 'ses-1' }]]);
-
+  test('makeRouteNavigator preserves the router receiver and sends a session route', () => {
     const v2Calls: unknown[] = [];
     const v2Owner = {
       navigate(route: unknown) {
         v2Calls.push({ self: this === v2Owner, route });
       },
     };
-    const v2 = makeRouteNavigator(v2Owner, 'navigate', true);
+    const v2 = makeRouteNavigator(v2Owner);
     v2?.('ses-2');
     expect(v2Calls).toEqual([
       { self: true, route: { type: 'session', sessionID: 'ses-2' } },
     ]);
 
-    expect(makeRouteNavigator(undefined, 'navigate', false)).toBeUndefined();
-    expect(makeRouteNavigator({}, 'navigate', false)).toBeUndefined();
+    expect(makeRouteNavigator(undefined)).toBeUndefined();
+    expect(makeRouteNavigator({})).toBeUndefined();
     const throwingOwner = {
       navigate() {
         throw new Error('host');
       },
     };
-    const throwing = makeRouteNavigator(throwingOwner, 'navigate', false);
+    const throwing = makeRouteNavigator(throwingOwner);
     expect(() => throwing?.('ses-3')).not.toThrow();
   });
 
@@ -3314,8 +3272,6 @@ describe('clickable sidebar sessions', () => {
     }
   });
 
-  // v2 only: guards the v2 route shape; the v1 shape is covered by the
-  // other click tests below.
   test('mounted sidebar: 1 session navigates (v2)', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omos-click-'));
     const projectDir = path.join(root, 'project');
@@ -4005,7 +3961,6 @@ describe('clickable sidebar sessions', () => {
     // Review updates with OMO_REVIEW_SIDEBAR_FRAMES=1 bun test src/tui.test.ts
     // -t 'sidebar frame text and colors remain byte-identical'; inspect frames
     // and colors before copying the printed hashes to sidebar-frame-golden.json.
-    // V2 only: both hosts share the renderer; v1 adapter paths have separate tests.
     if (process.env.OMO_REVIEW_SIDEBAR_FRAMES === '1') {
       console.log('SIDEBAR FRAME HASHES', JSON.stringify(hashes, null, 2));
     }
@@ -4166,12 +4121,7 @@ describe('kill-all running subagents', () => {
         },
       },
     };
-    const pending = killAllRunningSubagents(
-      client,
-      snapshot,
-      'conv-1',
-      '/proj',
-    );
+    const pending = killAllRunningSubagents(client, snapshot, 'conv-1');
     try {
       await tick();
       expect(notices).toEqual([
@@ -4217,13 +4167,7 @@ describe('kill-all running subagents', () => {
         },
       },
     };
-    const pending = killAllRunningSubagents(
-      client,
-      snapshot,
-      'conv-1',
-      '/proj',
-      clock,
-    );
+    const pending = killAllRunningSubagents(client, snapshot, 'conv-1', clock);
     await clock.tick();
     expect(interrupts).toEqual([]);
     await clock.advance(SESSION_ABORT_TIMEOUT_MS);
@@ -4232,12 +4176,12 @@ describe('kill-all running subagents', () => {
     expect(await pending).toEqual({ killed: 1, failed: 0, total: 1 });
   });
 
-  test('empty targets issue no aborts', async () => {
-    const aborts: unknown[][] = [];
+  test('empty targets issue no interrupts', async () => {
+    const interrupts: unknown[][] = [];
     const client = {
       session: {
-        abort: async (args: unknown) => {
-          aborts.push([args]);
+        interrupt: async (args: unknown) => {
+          interrupts.push([args]);
         },
       },
     };
@@ -4247,23 +4191,20 @@ describe('kill-all running subagents', () => {
       'conv-2',
     );
 
-    expect(aborts).toHaveLength(0);
+    expect(interrupts).toHaveLength(0);
     expect(result).toEqual({ killed: 0, failed: 0, total: 0 });
     expect(killAllSummaryMessage(result)).toBe(
       'No running subagents in this conversation.',
     );
   });
 
-  test('one failing abort does not stop the others (fail-soft aggregation)', async () => {
-    const aborts: string[] = [];
+  test('one failing interrupt does not stop the others (fail-soft aggregation)', async () => {
+    const interrupts: string[] = [];
     const client = {
-      // v1 marker: app.agents is the exclusive discriminator used by
-      // fetchRemoteAgentRegistry.
-      app: { agents: async () => ({}) },
       session: {
-        abort: async (args: { path: { id: string } }) => {
-          aborts.push(args.path.id);
-          if (args.path.id === 'ora-busy') throw new Error('host down');
+        interrupt: async (args: { sessionID: string }) => {
+          interrupts.push(args.sessionID);
+          if (args.sessionID === 'ora-busy') throw new Error('host down');
         },
       },
     };
@@ -4274,7 +4215,7 @@ describe('kill-all running subagents', () => {
       'conv-1',
     );
 
-    expect(aborts.sort()).toEqual(['ora-busy', 'ora-retry']);
+    expect(interrupts.sort()).toEqual(['ora-busy', 'ora-retry']);
     expect(result).toEqual({ killed: 1, failed: 1, total: 2 });
     expect(killAllSummaryMessage(result)).toContain('2 running subagents');
     expect(killAllSummaryMessage(result)).toContain('1 failed');
@@ -4284,84 +4225,6 @@ describe('kill-all running subagents', () => {
     expect(killAllSummaryMessage({ killed: 1, failed: 0, total: 1 })).toBe(
       'Kill-all sent to 1 running subagent.',
     );
-  });
-
-  test('resolved error envelopes and false results count as failures', async () => {
-    // The SDKs resolve (rather than reject) rejected aborts, so a resolved
-    // error envelope must not be counted as a killed session.
-    const v1Client = {
-      app: { agents: async () => ({}) },
-      session: {
-        abort: async (args: { path: { id: string } }) => ({
-          error: `reject ${args.path.id}`,
-        }),
-      },
-    };
-    const v1Result = await killAllRunningSubagents(
-      v1Client,
-      killSnapshot(),
-      'conv-1',
-    );
-    expect(v1Result).toEqual({ killed: 0, failed: 2, total: 2 });
-
-    const v2Client = {
-      app: { agents: async () => ({}) },
-      v2: {},
-      session: {
-        abort: async () => ({ error: 'busy' }),
-      },
-    };
-    const v2Result = await killAllRunningSubagents(
-      v2Client,
-      killSnapshot(),
-      'conv-1',
-    );
-    expect(v2Result).toEqual({ killed: 0, failed: 2, total: 2 });
-
-    const falseClient = {
-      app: { agents: async () => ({}) },
-      session: {
-        abort: async () => false,
-      },
-    };
-    const falseResult = await killAllRunningSubagents(
-      falseClient,
-      killSnapshot(),
-      'conv-1',
-    );
-    expect(falseResult).toEqual({ killed: 0, failed: 2, total: 2 });
-  });
-
-  test('v1 SDK v2 accessor aborts with flat sessionID + directory', async () => {
-    const calls: Record<string, unknown>[] = [];
-    // Real v2 clients carry app.agents AND the v2 accessor — this fixture
-    // reproduces both, so the old app.agents-first routing would misroute
-    // it to the v1 branch and this test would fail.
-    const client = {
-      app: { agents: async () => ({}) },
-      v2: {},
-      session: {
-        abort: async (args: Record<string, unknown>) => {
-          calls.push(args);
-        },
-      },
-    };
-
-    const result = await killAllRunningSubagents(
-      client,
-      killSnapshot(),
-      'conv-1',
-      '/proj',
-    );
-
-    expect(result).toEqual({ killed: 2, failed: 0, total: 2 });
-    expect(calls).toHaveLength(2);
-    expect(calls[0]).toMatchObject({ directory: '/proj' });
-    expect(calls.every((c) => !('path' in c))).toBe(true);
-    expect(calls.map((c) => c.sessionID).sort()).toEqual([
-      'ora-busy',
-      'ora-retry',
-    ]);
   });
 
   test('v2 TUI client interrupts each target and counts failures', async () => {
@@ -4376,7 +4239,7 @@ describe('kill-all running subagents', () => {
     };
 
     expect(
-      await killAllRunningSubagents(client, killSnapshot(), 'conv-1', '/proj'),
+      await killAllRunningSubagents(client, killSnapshot(), 'conv-1'),
     ).toEqual({ killed: 1, failed: 1, total: 2 });
     expect(calls).toEqual([
       { sessionID: 'ora-busy', resume: false },
@@ -4425,7 +4288,7 @@ describe('sidebar model display names', () => {
     }
   }
 
-  function providersClient(options: {
+  function modelsClient(options: {
     empty?: boolean;
     fail?: boolean;
     hang?: boolean;
@@ -4437,24 +4300,21 @@ describe('sidebar model display names', () => {
     return {
       calls: () => calls,
       client: {
-        config: {
-          providers: async () => {
+        model: {
+          list: async () => {
             calls++;
-            if (options.fail) throw new Error('providers unavailable');
+            if (options.fail) throw new Error('models unavailable');
             if (options.hang) return new Promise<never>(() => {});
             return {
-              data: {
-                providers: options.empty
-                  ? []
-                  : [
-                      {
-                        id: 'anthropic',
-                        models: {
-                          'claude-haiku': { name: 'Claude Haiku' },
-                        },
-                      },
-                    ],
-              },
+              data: options.empty
+                ? []
+                : [
+                    {
+                      providerID: 'anthropic',
+                      id: 'claude-haiku',
+                      name: 'Claude Haiku',
+                    },
+                  ],
             };
           },
         },
@@ -4732,7 +4592,7 @@ describe('sidebar model display names', () => {
 
     test('serves TTL hits and refetches when the directory changes', async () => {
       let clock = 0;
-      const stub = providersClient({});
+      const stub = modelsClient({});
       const namesCache = cache();
       const now = () => clock;
 
@@ -4762,7 +4622,7 @@ describe('sidebar model display names', () => {
 
     test('falls back silently to the previous map on fetch failure', async () => {
       let clock = 0;
-      const stub = providersClient({});
+      const stub = modelsClient({});
       const namesCache = cache();
       const now = () => clock;
 
@@ -4774,7 +4634,7 @@ describe('sidebar model display names', () => {
       );
       expect(first.get('anthropic/claude-haiku')).toBe('Claude Haiku');
 
-      const fail = providersClient({ fail: true });
+      const fail = modelsClient({ fail: true });
       clock = 100_000; // past the TTL, so a refetch is attempted
       const failed = await hydrateModelNames(
         fail.client,
@@ -4799,7 +4659,7 @@ describe('sidebar model display names', () => {
 
     test('a failed fetch for a new directory drops the previous names', async () => {
       let clock = 0;
-      const stub = providersClient({});
+      const stub = modelsClient({});
       const namesCache = cache();
       const now = () => clock;
 
@@ -4811,7 +4671,7 @@ describe('sidebar model display names', () => {
       );
       expect(first.get('anthropic/claude-haiku')).toBe('Claude Haiku');
 
-      const fail = providersClient({ fail: true });
+      const fail = modelsClient({ fail: true });
       clock = 100_000; // past the TTL, so a refetch is attempted
       const failed = await hydrateModelNames(
         fail.client,
@@ -4824,9 +4684,9 @@ describe('sidebar model display names', () => {
       expect(failed).not.toBe(first);
     });
 
-    test('a stalled providers fetch resolves via the fetch timeout', async () => {
+    test('a stalled model list fetch resolves via the fetch timeout', async () => {
       const namesCache = cache();
-      const hung = providersClient({ hang: true });
+      const hung = modelsClient({ hang: true });
 
       const result = await hydrateModelNames(
         hung.client,
@@ -4842,7 +4702,7 @@ describe('sidebar model display names', () => {
 
     test('serves the empty map within the TTL without refetching', async () => {
       let clock = 0;
-      const stub = providersClient({ empty: true });
+      const stub = modelsClient({ empty: true });
       const namesCache = cache();
       const now = () => clock;
 

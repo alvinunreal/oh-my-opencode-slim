@@ -139,7 +139,7 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
 | Dependency | Purpose |
 |------------|---------|
 | `@opencode-ai/plugin` | Tool schema and execution framework |
-| `Session Runtime Status` (`src/utils/session-runtime-status.ts`) | Bounded live session-status reads for `task_status` |
+| `Session Runtime Status` (`src/utils/session-runtime-status.ts`) | Combines the native `session.get` outcome with transcript evidence for `task_status` |
 | `Config System` (`src/config/`) | ACP agent configurations and presets |
 | `TUI State` (`src/tui-state.ts`) | Preset visualization in terminal UI |
 | `AST-grep CLI` | Pattern matching and transformation engine |

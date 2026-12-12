@@ -20,11 +20,10 @@ busy rebuilds and reconciliation; Rex adds no parallel lifecycle.
   pane's percentage**: `100 - main_pane_size` for `main-*`, otherwise `50`.
   Every child splits the original parent: no dedicated agent area,
   equalization or layout rebalancing.
-- Shared viewer command helpers handle TUI/mini and host version/service
+- Shared viewer command helpers handle TUI/mini and service
   differences. The split supplies the working directory natively.
 - Windows is unsupported. No supported environment-injection transport:
-  v2-remote `viewerPassword !== undefined` or v1
-  `OPENCODE_SERVER_PASSWORD !== undefined` refuses before mutation, including
+  a remote viewer with `viewerPassword !== undefined` refuses before mutation, including
   empty values. Credentials never enter viewer command text or labels.
 - Only a new non-anchor block ID from `block_ids` may become a pane handle;
   a reported anchor must match. Dispatched splits with an uncertain

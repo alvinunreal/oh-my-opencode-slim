@@ -12,13 +12,9 @@ import { getProjectConfigDirectories } from './loader';
  */
 export function discoverProjectLocalSkillNames(
   projectDirectory: string,
-  hostFlavor?: string,
 ): string[] {
   const names = new Set<string>();
-  for (const configDirectory of getProjectConfigDirectories(
-    projectDirectory,
-    hostFlavor,
-  )) {
+  for (const configDirectory of getProjectConfigDirectories(projectDirectory)) {
     const projectRoot = path.dirname(configDirectory);
     for (const skillDirectory of ['.opencode', '.agents'] as const) {
       for (const name of discoverLocalSkills(projectRoot, skillDirectory)) {

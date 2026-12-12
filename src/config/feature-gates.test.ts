@@ -7,7 +7,7 @@ import {
 } from './feature-gates';
 import type { PluginConfig } from './schema';
 
-test('retired delegation settings refuse to load without a host version', () => {
+test('retired delegation settings report the source path', () => {
   const scope = { orchestrator: { subagents: [] } };
   const cases = [
     [{ routingBlock: true }, 'routingBlock'],
@@ -21,7 +21,7 @@ test('retired delegation settings refuse to load without a host version', () => 
   ] as const;
   for (const [config, key] of cases) {
     const validate = () =>
-      validateExplicitHostConfig(config, undefined, '/config/slim.json');
+      validateExplicitHostConfig(config, '/config/slim.json');
     expect(validate).toThrow(UnsupportedHostConfigError);
     expect(validate).toThrow(`/config/slim.json: ${key} was removed`);
     expect(validate).toThrow('then run /reload');
@@ -39,7 +39,7 @@ test('agent names and provider options are not retired keys', () => {
       wrapped: { agents: { subagents: { model: 'test/model' } } },
     },
   };
-  expect(() => validateExplicitHostConfig(config, 'v2')).not.toThrow();
+  expect(() => validateExplicitHostConfig(config)).not.toThrow();
 });
 
 test('removed fallback keys refuse startup even without task controls', () => {
@@ -52,7 +52,6 @@ test('removed fallback keys refuse startup even without task controls', () => {
       const validate = () =>
         validateExplicitHostConfig(
           { fallback, backgroundJobs, disabled_hooks: ['foreground-fallback'] },
-          'v2',
           '/config/slim.json',
         );
       expect(validate).toThrow(UnsupportedHostConfigError);
@@ -64,34 +63,15 @@ test('removed fallback keys refuse startup even without task controls', () => {
     }
   }
   expect(() =>
-    validateExplicitHostConfig(
-      { fallback: { enabled: false, maxRetries: 7, retryDelayMs: 125 } },
-      'v2',
-    ),
+    validateExplicitHostConfig({
+      fallback: { enabled: false, maxRetries: 7, retryDelayMs: 125 },
+    }),
   ).not.toThrow();
 });
 
-test('fallback reprobe is rejected on OpenCode v1', () => {
+test('fallback reprobe is supported', () => {
   expect(() =>
-    validateExplicitHostConfig(
-      { fallback: { reprobe: { afterHours: 5 } } },
-      'v1',
-      '/config/slim.json',
-    ),
-  ).toThrow(UnsupportedHostConfigError);
-  expect(() =>
-    validateExplicitHostConfig(
-      { fallback: { reprobe: { afterHours: 5 } } },
-      'v1',
-      '/config/slim.json',
-    ),
-  ).toThrow('fallback.reprobe is only supported on OpenCode v2');
-  expect(() =>
-    validateExplicitHostConfig(
-      { fallback: { reprobe: { afterHours: 5 } } },
-      'v2',
-      '/config/slim.json',
-    ),
+    validateExplicitHostConfig({ fallback: { reprobe: { afterHours: 5 } } }),
   ).not.toThrow();
 });
 
@@ -116,7 +96,7 @@ test('explicit positive managed limits are refused with their full paths', () =>
   ] as const;
   for (const [backgroundJobs, key, value] of cases) {
     const validate = () =>
-      validateExplicitHostConfig({ backgroundJobs }, 'v2', '/config/slim.json');
+      validateExplicitHostConfig({ backgroundJobs }, '/config/slim.json');
     expect(validate).toThrow(UnsupportedHostConfigError);
     expect(validate).toThrow('/config/slim.json');
     expect(validate).toThrow(`backgroundJobs.${key}`);
@@ -138,7 +118,6 @@ test('reports every positive managed limit in one error', () => {
           },
         },
       },
-      'v2',
       '/config/slim.json',
     );
 
@@ -214,7 +193,7 @@ describe('resolveFeatureGates', () => {
     for (const mode of ['of', null, false, 42, {}]) {
       const config = { backgroundJobs: { mode } };
       expect(() =>
-        validateExplicitHostConfig(config, 'v2', '/config/slim.json'),
+        validateExplicitHostConfig(config, '/config/slim.json'),
       ).toThrow('Invalid backgroundJobs.mode');
       expect(() => resolveFeatureGates(config as FeatureGateConfig)).toThrow(
         'Invalid backgroundJobs.mode',

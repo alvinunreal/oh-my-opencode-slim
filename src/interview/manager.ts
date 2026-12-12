@@ -1,5 +1,4 @@
 import type { Server } from 'node:http';
-import type { PluginInput } from '@opencode-ai/plugin';
 import type { InterviewConfig, PluginConfig } from '../config';
 import { type DashboardConfig, DEFAULT_DASHBOARD_PORT } from './dashboard';
 import { createDashboardManager } from './dashboard-manager';
@@ -26,15 +25,14 @@ export function computeInterviewMode(config: InterviewConfig | undefined): {
 }
 
 export function createInterviewManager(
-  ctx: PluginInput,
+  ctx: { directory: string },
   config: PluginConfig,
   options: {
     /** Already-listening server for the dashboard role to adopt. */
     server?: Server;
-    runtime?: InterviewSessionRuntime;
+    runtime: InterviewSessionRuntime;
     sessionClient?: DashboardConfig['sessionClient'];
-    hostFlavor?: DashboardConfig['hostFlavor'];
-  } = {},
+  },
 ): {
   service: ReturnType<typeof createInterviewService>;
   registerCommand: (
@@ -65,10 +63,11 @@ export function createInterviewManager(
   }
 
   // ─── Dashboard mode ─────────────────────────────────────────────
-  return createDashboardManager(ctx, config, dashboardPort, outputFolder, {
-    ...options,
-    hostFlavor:
-      options.hostFlavor ??
-      (ctx as PluginInput & { hostFlavor?: string }).hostFlavor,
-  });
+  return createDashboardManager(
+    ctx,
+    config,
+    dashboardPort,
+    outputFolder,
+    options,
+  );
 }

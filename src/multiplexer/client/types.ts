@@ -52,11 +52,7 @@ export interface SessionLifecycleEvent {
   kind: SessionLifecycleEventKind;
   sessionId: string;
   parentSessionId?: string;
-  /**
-   * Project directory the event belongs to. The raw TUI `api.event` envelope
-   * carries no top-level `directory`: it lives at `properties.info.directory`
-   * (stage A evidence 1.1); wiring must project it from there.
-   */
+  /** The wiring remembers the child directory for later status events. */
   directory?: string;
   /** Present for `status` events. */
   status?: SessionRuntimeStatus;

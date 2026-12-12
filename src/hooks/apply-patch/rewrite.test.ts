@@ -125,7 +125,7 @@ PATCH`;
     ).toEqual(['prefix', ' \tverbatim  ""  Ω  ', 'suffix']);
   });
 
-  test('rewritePatchText removes EOF when a rescue moves the chunk away from the real end', async () => {
+  test('rewritePatchText rejects a rescue that moves the chunk away from the real end', async () => {
     const root = await createTempDir();
     await writeFixture(
       root,
@@ -142,16 +142,9 @@ PATCH`;
 *** End of File
 *** End Patch`;
 
-    const rewrittenText = await rewritePatchText(root, patchText);
-    const rewritten = parsePatch(rewrittenText).hunks[0];
-
-    expect(rewrittenText.includes('*** End of File')).toBeFalse();
-    expect(rewritten.type).toBe('update');
-    expect(
-      rewritten.type === 'update'
-        ? rewritten.chunks[0]?.is_end_of_file
-        : undefined,
-    ).toBeUndefined();
+    await expect(rewritePatchText(root, patchText)).rejects.toThrow(
+      'EOF-anchored',
+    );
   });
 
   test('rewritePatchText keeps EOF when the resolved chunk still ends at the real end', async () => {

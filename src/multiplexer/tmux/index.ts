@@ -31,7 +31,7 @@ export class TmuxMultiplexer implements Multiplexer {
   private hasChecked = false;
   private isPsmux = false;
   private splitMutex: Promise<unknown> = Promise.resolve();
-  private supportsSplitEnv = false;
+
   private supportsPaneOptions = false;
   private storedLayout: MultiplexerLayout;
   private storedMainPaneSize: number;
@@ -57,7 +57,7 @@ export class TmuxMultiplexer implements Multiplexer {
         if (!match) return;
         const major = Number(match[1]);
         const minor = Number(match[2]);
-        this.supportsSplitEnv = major >= 3;
+
         this.supportsPaneOptions =
           major > 3 || (major === 3 && (minor > 0 || !!match[3]));
       },
@@ -97,16 +97,7 @@ export class TmuxMultiplexer implements Multiplexer {
       return { success: false, error: 'unavailable' };
     }
 
-    const v1Credentials =
-      (options?.viewerFlavor ?? 'v1') === 'v1'
-        ? [
-            process.env.OPENCODE_SERVER_PASSWORD,
-            process.env.OPENCODE_SERVER_USERNAME,
-          ]
-        : [];
-    const secrets = [...v1Credentials, options?.viewerPassword].filter(
-      (value): value is string => !!value,
-    );
+    const secrets = options?.viewerPassword ? [options.viewerPassword] : [];
     const redact = (text: string): string =>
       secrets.reduce(
         (result, secret) => result.replaceAll(secret, '<redacted>'),
@@ -135,15 +126,7 @@ export class TmuxMultiplexer implements Multiplexer {
         options?.viewerFlavor === 'v2-remote' &&
         options.viewerPassword !== undefined
           ? ['-e', `OPENCODE_PASSWORD=${options.viewerPassword}`]
-          : (this.supportsSplitEnv ? v1Credentials : []).flatMap(
-              (value, index) =>
-                value === undefined
-                  ? []
-                  : [
-                      '-e',
-                      `${index === 0 ? 'OPENCODE_SERVER_PASSWORD' : 'OPENCODE_SERVER_USERNAME'}=${value}`,
-                    ],
-            );
+          : [];
 
       const result = await this.splitPane(
         tmux,

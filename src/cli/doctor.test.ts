@@ -108,7 +108,7 @@ describe('runDoctorCheck', () => {
     );
     fs.writeFileSync(newConfig, '{"backgroundJobs":{"mode":"native"}}');
 
-    const result = runDoctorCheck(project, 'v2');
+    const result = runDoctorCheck(project);
     expect(result.ok).toBe(false);
     expect(result.configs).toContainEqual(
       expect.objectContaining({
@@ -122,7 +122,6 @@ describe('runDoctorCheck', () => {
         },
       }),
     );
-    expect(runDoctorCheck(project, 'v1').ok).toBe(true);
   });
 
   test('removed fallback keys name the invalid layer without hiding valid disables', () => {
@@ -166,7 +165,7 @@ describe('runDoctorCheck', () => {
             disabled_tools: ['webfetch'],
           }),
         );
-        const result = runDoctorCheck(project, 'v2');
+        const result = runDoctorCheck(project);
         expect(result.ok).toBe(false);
         expect(
           JSON.parse(formatJsonDoctorResult(result)).configs,

@@ -22,9 +22,7 @@ export function createApplyPatchHook(ctx: PluginInput) {
       input: ToolExecuteBeforeInput,
       output: ToolExecuteBeforeOutput,
     ): Promise<void> => {
-      // v1 hosts name the native patch tool `apply_patch`; v2 names it
-      // `patch` (same `{ patchText }` input shape).
-      if (input.tool !== 'apply_patch' && input.tool !== 'patch') {
+      if (input.tool !== 'patch') {
         return;
       }
 
@@ -37,12 +35,7 @@ export function createApplyPatchHook(ctx: PluginInput) {
       const root = input.directory || ctx.directory || process.cwd();
       const worktree = ctx.worktree || root;
       try {
-        const result = await rewritePatch(
-          root,
-          patchText,
-          worktree,
-          input.tool === 'patch' ? 'v2' : 'v1',
-        );
+        const result = await rewritePatch(root, patchText, worktree);
 
         if (result.changed) {
           args.patchText = result.patchText;

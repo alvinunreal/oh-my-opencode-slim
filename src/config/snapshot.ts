@@ -31,7 +31,6 @@ export interface PluginConfigSnapshot {
 }
 
 export interface ReadPluginConfigSnapshotOptions {
-  hostFlavor?: string;
   presetName?: string;
   /** Existing watcher/notification proved a write despite unchanged stats. */
   fresh?: boolean;
@@ -60,12 +59,8 @@ export function cloneConfigValue<T>(value: T): T {
   return structuredClone(value);
 }
 
-function contextKey(
-  directory: string,
-  hostFlavor: string | undefined,
-  presetName: string | undefined,
-): string {
-  return `${directory}\u0000${hostFlavor ?? ''}\u0000${presetName ?? ''}`;
+function contextKey(directory: string, presetName: string | undefined): string {
+  return `${directory}\u0000${presetName ?? ''}`;
 }
 
 function selectedFiles(paths: PluginConfigSnapshotPaths): string[] {
@@ -149,15 +144,15 @@ export function readPluginConfigSnapshot(
   options: ReadPluginConfigSnapshotOptions = {},
 ): PluginConfigSnapshot {
   const resolved = path.resolve(directory);
-  const key = contextKey(resolved, options.hostFlavor, options.presetName);
+  const key = contextKey(resolved, options.presetName);
   if (options.fresh) {
-    const prefix = `${resolved}\u0000${options.hostFlavor ?? ''}\u0000`;
+    const prefix = `${resolved}\u0000`;
     for (const cachedKey of entries.keys()) {
       if (cachedKey.startsWith(prefix)) entries.delete(cachedKey);
     }
   }
 
-  const paths = findPluginConfigPaths(resolved, options.hostFlavor);
+  const paths = findPluginConfigPaths(resolved);
   const files = selectedFiles(paths);
   const stats = statSignature(files);
   const cached = stats === null ? undefined : entries.get(key);
@@ -172,7 +167,6 @@ export function readPluginConfigSnapshot(
 
   const warnings: ConfigLoadWarning[] = [];
   const config = loadPluginConfig(resolved, {
-    hostFlavor: options.hostFlavor,
     presetName: options.presetName,
     silent: true,
     onWarning: (warning) => warnings.push(warning),

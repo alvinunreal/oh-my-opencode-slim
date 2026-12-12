@@ -27,13 +27,13 @@ Pure lifecycle logic with fully injected IO:
 - **Reconnect logic**: FR-7 reconciliation that backfills missing children from server session list
 
 #### `tui-wiring.ts` - `createTuiPaneWiring`
-TUI host wiring (v1 `tui()` and v2 `setup()`) that:
+TUI host wiring (`setup()`) that:
 - **Initializes plugin log**: `oh-my-opencode-slim.tui-<timestamp>.log`
 - **Loads multiplexer config**: Accepts the TUI's pre-read admission snapshot; invalid config → `type:none` + diagnostic. v2 reuses the URL resolution's authenticated `server.info()` result for its first probe; later probes read fresh.
 - **Detects adapter**: From client environment; applies FR-9 admission control
-- **Reflects serverUrl**: v1 default via `api.client.client.getConfig().baseUrl` + `/session/status` probe, authenticated for password-protected hosts with the client's own `Authorization` header (set by `opencode attach` from `-p`/`-u` or the environment), else `OPENCODE_SERVER_PASSWORD` from the client env; v2 passes `baseUrl` and an authenticated `server.info()` probe from `v2-host.ts`
+- Uses the URL and authenticated probe supplied by `v2-host.ts`.
 - **Embeds sentinel**: Fail-closed when host unreachable
-- **Projects raw events**: v1 envelope (`properties.info.directory`, `properties.status.type`); v2 passes already-projected `sessionEvents`
+- Subscribes to projected lifecycle events from `v2-host.ts`.
 - **Runs periodic reconcile**: 30-second pass for reconnect compensation
 - **Provides disposal**: Best-effort cleanup
 
@@ -89,21 +89,21 @@ export interface PaneLifecycleConfig {
 
 ### Pane Creation Flow
 
-Shown for v1. On v2, `v2-host.ts` supplies the base URL, an authenticated
-`server.info()` probe and `session.list` + `session.active` readers instead.
+`v2-host.ts` supplies the base URL, an authenticated
+`server.info()` probe and `session.list` + `session.active` readers.
 
 ```
 1. Client startup → createTuiPaneWiring():
    ├─ Init plugin log (oh-my-opencode-slim.tui-<timestamp>.log)
    ├─ Load multiplexer config (invalid → type:none + diagnostic)
    ├─ Detect adapter from client env; apply FR-9 admission
-   ├─ Reflect serverUrl; embedded sentinel / probe failure → host-unreachable
+   ├─ Check the host URL; embedded sentinel / probe failure → host-unreachable
    └─ Construct PaneLifecycle + subscribe to four session events
 
 2. session.created for child whose parentID is displayed session:
    ├─ Resolve server URL (fail-closed when unreachable)
    ├─ Create adapter (unavailable → adapter-unavailable)
-   ├─ Readiness gate: /session/status?directory=<dir>, bounded retries
+   ├─ Readiness gate: session.list and session.active, bounded retries
    │  └─ Timeout → readiness-timeout, no pane
    ├─ Adapter.spawnPane() → split client's own parent pane
    ├─ Record in in-process map + log pane created (identity fields)
@@ -145,7 +145,7 @@ Shown for v1. On v2, `v2-host.ts` supplies the base URL, an authenticated
 
 ### Consumers
 
-- **TUI entry** (`src/tui.ts`): Only production wiring point for client-side pane lifecycle (v1 `tui()` and v2 `setup()`)
+- **TUI entry** (`src/tui.ts`): Only production wiring point for client-side pane lifecycle (`setup()`)
 - **Adapters**: Instantiated by lifecycle core per operation through `factory.ts`
 - **Server boundary**: `src/index.ts` must not import `src/multiplexer/client/*` or `factory.ts` (invariant I1)
 

@@ -53,7 +53,7 @@ export interface PaneLifecycleConfig {
   readiness: ReadinessPolicy;
   /**
    * Viewer spawn options, including the in-process `v2-remote` password.
-   * The wiring supplies the surface; adapters default to v1/full TUI.
+   * The wiring supplies the surface; adapters default to the shared service and full TUI.
    */
   viewer?: Pick<
     PaneSpawnOptions,
@@ -917,13 +917,8 @@ export class PaneLifecycle {
     const record = this.panes.get(childSessionId);
     if (record?.status !== 'active') return;
 
-    // Re-check right before closing (FR-10). On a valid read, an absent
-    // session is quiescent, not busy: opencode removes the entry from
-    // `/session/status` when a turn ends (real-host semantics; see
-    // `src/utils/session-runtime-status.ts` — "An absent session in a valid
-    // response is quiescent, not terminal"). So absence allows the close,
-    // while `busy`/`retry` keeps the pane. An unverifiable read keeps the
-    // pane (fail-closed, I3).
+    // Re-check before closing. A valid snapshot with no active entry
+    // permits closure. Busy, retry and unverifiable reads keep the pane.
     const epoch = this.activityEpoch.get(childSessionId) ?? 0;
     const read = await this.readStatus(record.directory);
     if (read.error) {

@@ -26,10 +26,7 @@ export interface SessionStatusRead {
   error?: string;
 }
 
-/**
- * Reads live session statuses for one directory. The implementation must pass
- * `directory` through to `session.status({ query: { directory } })` (FR-4).
- */
+/** Read session status for the displayed directory. */
 export interface SessionStatusReader {
   readStatus(directory: string): Promise<SessionStatusRead>;
 }
@@ -65,7 +62,7 @@ export interface AdapterFactory {
 
 /** Reflected server URL; a guessed default is never substituted (D3). */
 interface ServerUrlResolution {
-  /** Usable base URL for `opencode attach`; absent when unreachable. */
+  /** Host service URL; absent when unreachable. */
   url?: string;
   /** True for the embedded-mode sentinel: no listener to attach to. */
   unreachable?: boolean;
