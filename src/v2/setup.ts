@@ -98,8 +98,10 @@ import { mapV2EventToV1 } from './event-adapter';
 import { buildV2EventSubscriptionTypes } from './event-subscription';
 import { appendFreshDelegationPolicy } from './fresh-delegation';
 import {
+  hasPendingSynthetic,
   isInternalAdmission,
-  isInternalSyntheticMessageID,
+  isInternalSynthetic,
+  observeSyntheticHistory,
   recordInternalAdmission,
 } from './internal-admissions';
 import type { V2InterviewBridge } from './interview-bridge';
@@ -406,6 +408,26 @@ export function createSessionContextHandler(
         log('[v2] chat.message agent-discovery bridge failed', String(err));
       }
     }
+    // Share the attribution read with synthetic classification before headers.
+    let storedHistory: Array<Record<string, unknown>> | undefined;
+    if (
+      Array.isArray(event.messages) &&
+      (hasPendingSynthetic(event.sessionID) ||
+        (deps.messagesTransform &&
+          event.messages.some(
+            (message) =>
+              message.role === 'user' &&
+              (deps.isCouncilCaller || message.agent === undefined),
+          )))
+    ) {
+      try {
+        storedHistory = await deps.sessionContext?.(event.sessionID);
+        if (storedHistory)
+          observeSyntheticHistory(event.sessionID, storedHistory);
+      } catch (err) {
+        log('[v2] session.context attribution read failed', String(err));
+      }
+    }
     // chat.headers state (trailing user message identity + internal
     // initiator marker) for the model.request bridge below.
     if (deps.observeChatHeaders) {
@@ -451,21 +473,6 @@ export function createSessionContextHandler(
       // failure or map miss degrades to the event's current agent. Synthetic
       // wakes need their first text part re-flagged (host drops internal
       // part metadata). Idempotent across context events.
-      let storedHistory: Array<Record<string, unknown>> | undefined;
-      if (
-        deps.messagesTransform &&
-        event.messages.some(
-          (message) =>
-            message.role === 'user' &&
-            (deps.isCouncilCaller || message.agent === undefined),
-        )
-      ) {
-        try {
-          storedHistory = await deps.sessionContext?.(event.sessionID);
-        } catch (err) {
-          log('[v2] session.context attribution read failed', String(err));
-        }
-      }
       const attribution = attributeAgentsByHistory(storedHistory, event.agent);
       for (const message of event.messages) {
         if (message.sessionID === undefined) {
@@ -486,9 +493,9 @@ export function createSessionContextHandler(
         }
         // session.synthetic bypasses session.prompt and the host turns its
         // text into a flagless user part. Restore the v1 internal marker by
-        // the client-chosen id (not the bounded admission registry or the
-        // envelope metadata, which foreground fallback can also carry).
-        if (message.id && isInternalSyntheticMessageID(message.id)) {
+        // stored synthetic admission. Foreground fallback can carry the
+        // same metadata on a normal prompt.
+        if (message.id && isInternalSynthetic(event.sessionID, message.id)) {
           const index = message.content.findIndex(
             (part) => part.type === 'text',
           );

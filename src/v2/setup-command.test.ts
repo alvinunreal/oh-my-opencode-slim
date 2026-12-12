@@ -32,10 +32,7 @@ import {
   INTERNAL_INITIATOR_METADATA_KEY,
   SLIM_INTERNAL_INITIATOR_MARKER,
 } from '../utils/internal-initiator';
-import {
-  createInternalSyntheticMessageID,
-  isInternalAdmission,
-} from './internal-admissions';
+import { isInternalAdmission } from './internal-admissions';
 import { createV2InterviewBridge, markerText } from './interview-bridge';
 import {
   createSessionSubmit,
@@ -1708,7 +1705,7 @@ describe('context bridge: transcript identity enrichment', () => {
   });
 
   test.each([
-    ['current id format', () => createInternalSyntheticMessageID()],
+    ['host-minted id from stored sessions', () => 'msg_native'],
     ['legacy msg_omos_ id from stored sessions', () => 'msg_omos_wake'],
   ])(
     'synthetic continuation (%s) gets no new phase reminder',
@@ -1743,6 +1740,13 @@ describe('context bridge: transcript identity enrichment', () => {
       );
       const handler = createSessionContextHandler({
         interviewHandleContext: async () => {},
+        sessionContext: async () => [
+          {
+            id: 'msg_native',
+            type: 'synthetic',
+            metadata: { [INTERNAL_INITIATOR_METADATA_KEY]: true },
+          },
+        ],
         messagesTransform: async (_input, output) => pipeline.run(output),
       });
 
