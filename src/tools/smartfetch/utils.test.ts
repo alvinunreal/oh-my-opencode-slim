@@ -3,6 +3,7 @@ import { loadJSDOM } from '../../utils/jsdom';
 import {
   cleanFetchedMarkdown,
   extractFromHtml,
+  extractHeadingsFromMarkdown,
   withCssTreeWarningsSuppressed,
   withJsdomCssParsingErrorsSuppressed,
 } from './utils';
@@ -216,5 +217,51 @@ describe('smartfetch/utils', () => {
     expect(result.extractedMain).toBe(false);
     expect(result.html).toBe(html);
     expect(result.text).toContain('Content');
+  });
+
+  test('does not extract headings from fenced code blocks', () => {
+    const markdown = [
+      '# Real title',
+      '',
+      '```bash',
+      '# install deps',
+      'npm install',
+      '```',
+      '',
+      '## Usage',
+      '',
+      '~~~python',
+      '# not a heading either',
+      'x = 1',
+      '~~~',
+      '',
+      '### After',
+    ].join('\n');
+    expect(extractHeadingsFromMarkdown(markdown)).toEqual([
+      'Real title',
+      'Usage',
+      'After',
+    ]);
+  });
+
+  test('a shorter inner fence does not close a longer outer fence', () => {
+    const markdown = [
+      '# Title',
+      '````markdown',
+      '```',
+      '# still code',
+      '```',
+      '````',
+      '## Real section',
+    ].join('\n');
+    expect(extractHeadingsFromMarkdown(markdown)).toEqual([
+      'Title',
+      'Real section',
+    ]);
+  });
+
+  test('an unclosed fence keeps the rest of the document as code', () => {
+    const markdown = '# Title\n\n```sh\n# comment\n## also code';
+    expect(extractHeadingsFromMarkdown(markdown)).toEqual(['Title']);
   });
 });
