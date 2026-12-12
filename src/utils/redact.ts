@@ -63,16 +63,13 @@ const REDACTION_RULES: RedactionRule[] = [
       return `${split[1]}${split[2]}${maskToken(split[3])}`;
     },
   },
-  // URL credentials scheme://user:password@ — mask ONLY the password;
-  // scheme://user@ without a password stays untouched. Neither userinfo
-  // half may contain an unencoded / ? # (RFC 3986: those delimit the
-  // path/query/fragment, so a conforming password carries them
-  // percent-encoded). Without that boundary, a plain host:port URL
-  // with an @ later in the path/query/fragment — e.g. a dev server's
-  // http://localhost:5173/@vite/client — reads "5173/" as a password
-  // and masks the port away.
+  // Skip recognizable host:port prefixes followed by a path, query or
+  // fragment (e.g. localhost:5173/@vite/client). Skip via lookahead so a
+  // nested URL can still match. Otherwise mask even malformed passwords
+  // containing raw / ? #, including ambiguous single-label user names.
   {
-    pattern: /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:@/?#]+:([^@\s/?#]+)@/g,
+    pattern:
+      /[a-z][a-z0-9+.-]*:\/\/(?!(?:localhost|[\da-z-]+(?:\.[\da-z-]+)+|\[[\da-f:.]+\]):\d{1,5}[/?#])[^\s:@/]+:([^@\s]+)@/gi,
     replace: (match, groups) =>
       groups.length === 0 || groups[0].length === 0
         ? maskWhole(match)

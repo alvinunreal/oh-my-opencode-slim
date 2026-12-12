@@ -103,6 +103,8 @@ describe('redactSecretsForLog', () => {
       'redirect https://example.com:8080/login?next=@me',
       'anchor https://example.com:8080/docs#@section',
       'ipv6 http://[::1]:5173/@vite/client',
+      'http://127.0.0.1:8080?user=@me',
+      'https://example.com:8080#@section',
     ];
     for (const text of cases) {
       expect(redactSecretsForLog(text)).toBe(text);
@@ -113,6 +115,15 @@ describe('redactSecretsForLog', () => {
     const out = redactSecretsForLog(`creds ${encoded}`);
     expect(out).not.toContain('p%40ss%2Fword');
     expect(out).toContain('@example.com/path');
+  });
+
+  test('still masks malformed credentials with raw delimiters', () => {
+    for (const password of ['pa/ss', 'pa?ss', 'pa#ss', '1234/ss', '5173']) {
+      const url = `https://user:${password}@example.com`;
+      expect(redactSecretsForLog(url)).toBe('https://user:…@example.com');
+    }
+    const nested = 'http://localhost:5173/?to=https://user:pass@example.com';
+    expect(redactSecretsForLog(nested)).toBe(nested.replace('pass', '…'));
   });
 
   test('masks generic long opaque runs (32+ chars)', () => {
