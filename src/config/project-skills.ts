@@ -73,9 +73,7 @@ function discoverLocalSkills(
       }
 
       try {
-        const content = fs
-          .readFileSync(entryPath, 'utf-8')
-          .replace(/^\uFEFF/, '');
+        const content = fs.readFileSync(entryPath, 'utf-8');
         const name = parseFrontmatter(content)?.name?.trim();
         if (name) {
           names.add(name);

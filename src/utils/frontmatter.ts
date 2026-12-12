@@ -1,12 +1,14 @@
 /**
  * Parse `---` delimited frontmatter from a string.
- * Handles both `\n` and `\r\n` line endings.
+ * Handles both `\n` and `\r\n` line endings, and an optional UTF-8 BOM
+ * (Windows editors and some static-site generators emit one; callers
+ * should not each have to strip it before parsing).
  * Returns null if no frontmatter is found.
  */
 export function parseFrontmatter(
   content: string,
 ): Record<string, string> | null {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  const match = content.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   if (!match) return null;
   const result: Record<string, string> = {};
   for (const line of match[1].split(/\r?\n/)) {
