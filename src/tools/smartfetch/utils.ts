@@ -402,35 +402,16 @@ export function inferCanonicalUrlFromText(content: string, finalUrl: string) {
 
 export function extractHeadingsFromMarkdown(content: string) {
   const headings: string[] = [];
-  // A `# comment` inside a fenced code block is not a heading. Track the
-  // open fence (marker char + length) so a shorter inner fence cannot
-  // close a longer outer one, per CommonMark.
-  let fence: { marker: string; length: number } | null = null;
-  for (const line of content.split(/\r?\n/)) {
-    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      if (
-        fenceMatch &&
-        fenceMatch[1][0] === fence.marker &&
-        fenceMatch[1].length >= fence.length &&
-        fenceMatch[2].trim() === ''
-      ) {
-        fence = null;
-      }
-      continue;
+  // Share the cleaner's fence handling, including list-item openers.
+  mapOutsideCodeBlocks(content, (outside) => {
+    for (const line of outside.split(/\r?\n/)) {
+      if (headings.length === 12) break;
+      if (!/^#{1,6}\s+/.test(line)) continue;
+      const heading = cleanHeadingText(line.replace(/^#{1,6}\s+/, ''));
+      if (heading) headings.push(heading);
     }
-    if (
-      fenceMatch &&
-      !(fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))
-    ) {
-      fence = { marker: fenceMatch[1][0], length: fenceMatch[1].length };
-      continue;
-    }
-    if (!/^#{1,6}\s+/.test(line)) continue;
-    const heading = cleanHeadingText(line.replace(/^#{1,6}\s+/, ''));
-    if (heading) headings.push(heading);
-    if (headings.length === 12) break;
-  }
+    return outside;
+  });
   return headings.length ? headings : undefined;
 }
 

@@ -315,4 +315,12 @@ describe('smartfetch/utils', () => {
     const markdown = '# Title\n\n```sh\n# comment\n## also code';
     expect(extractHeadingsFromMarkdown(markdown)).toEqual(['Title']);
   });
+
+  test('keeps real headings after a fenced list item', () => {
+    for (const marker of ['- ', '1. ']) {
+      const indent = ' '.repeat(marker.length);
+      const markdown = `# Title\n\n${marker}\`\`\`sh\n${indent}# code\n${indent}\`\`\`\n\n## After`;
+      expect(extractHeadingsFromMarkdown(markdown)).toEqual(['Title', 'After']);
+    }
+  });
 });
