@@ -34,7 +34,7 @@ function summarizePackage(stored: StoredMarketplacePackage) {
 }
 
 export interface MarketplaceToolOptions {
-  readonly service: MarketplaceService;
+  readonly service: () => Promise<MarketplaceService>;
   readonly orchestratorIdentities?: ReadonlySet<string>;
   readonly getOrchestratorIdentities?: () => ReadonlySet<string>;
   readonly cwd?: string;
@@ -108,7 +108,6 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
         'orchestrator',
         ...[...(options.orchestratorIdentities ?? [])].map(normalizeAgentName),
       ]);
-  const cwd = options.cwd ?? options.service.projectDir;
   const marketplace_inspect = tool({
     description:
       'Inspect marketplace packages and runtime status. request_reload reports whether a host reload is required; it never reloads the host.',
@@ -132,6 +131,8 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
       ) {
         throw new Error(`${args.action} does not accept a target`);
       }
+      context?.abort?.throwIfAborted();
+      const service = await options.service();
       let availableSkillNames: readonly string[] | undefined;
       if (args.action === 'status' || args.action === 'request_reload') {
         try {
@@ -144,31 +145,23 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
         switch (args.action) {
           case 'list':
             return JSON.stringify(
-              options.service.list().map(summarizePackage),
+              service.list().map(summarizePackage),
               null,
               2,
             );
           case 'show':
             return JSON.stringify(
-              options.service.show(args.target?.trim() ?? ''),
+              service.show(args.target?.trim() ?? ''),
               null,
               2,
             );
           case 'verify':
-            return JSON.stringify(
-              options.service.verify(args.target?.trim()),
-              null,
-              2,
-            );
+            return JSON.stringify(service.verify(args.target?.trim()), null, 2);
           case 'status':
-            return JSON.stringify(
-              options.service.status(availableSkillNames),
-              null,
-              2,
-            );
+            return JSON.stringify(service.status(availableSkillNames), null, 2);
           case 'request_reload':
             return JSON.stringify(
-              options.service.requestReload(availableSkillNames),
+              service.requestReload(availableSkillNames),
               null,
               2,
             );
@@ -210,46 +203,43 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
       ) {
         throw new Error('scope is only supported by enable and disable');
       }
+      const acknowledgeOtherProjects = args.acknowledge_other_projects === true;
+      if (args.action === 'uninstall' && !acknowledgeOtherProjects) {
+        throw new Error(
+          'uninstall requires acknowledge_other_projects: true because other projects are not inspected',
+        );
+      }
+      context?.abort?.throwIfAborted();
+      const service = await options.service();
+      const cwd = options.cwd ?? service.projectDir;
       const executeAction = async () => {
         let result: unknown;
         switch (args.action) {
           case 'install':
             result = summarizePackage(
-              await options.service.installRemote(target, context?.abort),
+              await service.installRemote(target, context?.abort),
             );
             break;
           case 'import':
-            result = summarizePackage(
-              options.service.importFile(resolve(cwd, target)),
-            );
+            result = summarizePackage(service.importFile(resolve(cwd, target)));
             break;
           case 'update':
             result = summarizePackage(
-              await options.service.updateRemote(target, context?.abort),
+              await service.updateRemote(target, context?.abort),
             );
             break;
           case 'update_file':
-            result = summarizePackage(
-              options.service.updateFile(resolve(cwd, target)),
-            );
+            result = summarizePackage(service.updateFile(resolve(cwd, target)));
             break;
           case 'uninstall':
-            if (args.acknowledge_other_projects !== true) {
-              throw new Error(
-                'uninstall requires acknowledge_other_projects: true because other projects are not inspected',
-              );
-            }
-            result = options.service.uninstallGlobal(
-              target,
-              args.acknowledge_other_projects,
-            );
+            result = service.uninstallGlobal(target, acknowledgeOtherProjects);
             break;
           case 'enable':
-            options.service.enable(target, args.scope ?? 'project');
+            service.enable(target, args.scope ?? 'project');
             result = { enabled: true };
             break;
           case 'disable':
-            options.service.disable(target, args.scope ?? 'project');
+            service.disable(target, args.scope ?? 'project');
             result = { enabled: false };
             break;
         }

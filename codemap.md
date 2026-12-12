@@ -121,8 +121,10 @@ This codemap covers the plugin repository itself and excludes the nested `openco
   outcomes and raw/validated preset catalog views. `jsonc.ts`, `json-file.ts`
   and `paths.ts` sit below CLI and runtime callers; installer logic stays in CLI.
 - Agent registry/projection passes reuse override/model/MCP tables locally.
-  Marketplace admission receives the lazily loaded `registry-runtime.ts`
-  Implementation after its feature gate; schema primitives have small owners.
+  `getMarketplaceService()` shares one asynchronous initialization of
+  `MarketplaceService` and `registry-runtime.ts`. Selected packages require it
+  at startup; with none selected, management tool schemas stay registered and
+  the service/store is constructed on first valid use.
 - `src/hooks/message-transform-view.ts` is request-local, rebuilt after
   structural transcript edits; injected bytes and hook ordering are unchanged.
 - `src/tui-state.ts` batches native-event recorder/projection work in an isolated

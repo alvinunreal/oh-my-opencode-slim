@@ -199,6 +199,18 @@ const CASES: readonly Case[] = [
     note: 'interview subsystem, browser off',
   },
   {
+    name: 'marketplace-empty',
+    config: {
+      ...baseConfig,
+      marketplace: { enabled: true },
+      disabled_tools: without(BASE_DISABLED_TOOLS, [
+        'marketplace_inspect',
+        'marketplace_manage',
+      ]),
+    },
+    note: 'Marketplace enabled with no selected packages',
+  },
+  {
     name: 'webfetch',
     config: {
       ...baseConfig,
@@ -590,6 +602,23 @@ function caseChecks(
           : logs.includes('[companion]')
             ? 'Companion startup log present, no spawn marker'
             : 'no Companion log line; enabled path was not exercised',
+      });
+      break;
+    case 'marketplace-empty':
+      expectTools(
+        checks,
+        'marketplace-empty',
+        ['marketplace_inspect', 'marketplace_manage'],
+        [],
+        registration,
+      );
+      checks.push({
+        name: 'marketplace-empty leaves service and registry runtime cold',
+        ok: (result.coverage?.loadedPackageFiles ?? []).every(
+          (file) =>
+            !file.includes('/service-') && !file.includes('/registry-runtime-'),
+        ),
+        detail: (result.coverage?.loadedPackageFiles ?? []).join(', '),
       });
       break;
     case 'webfetch':

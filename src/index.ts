@@ -1048,8 +1048,8 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let registryBridge: RegistryFactoryBridge;
   // Marketplace kill switch (P2): when disabled, no service, no store, no
   // management tools, and no marketplace activation surface. Selected
-  // package IDs are ignored. This is distinct from an empty per-preset
-  // activation list, which keeps the service running with nothing selected.
+  // package IDs are ignored. An empty per-preset activation list instead
+  // keeps management tools registered and resolves their service on use.
   const marketplaceEnabled = runtime.marketplaceEnabled;
   let marketplaceSkillReader = async (): Promise<readonly string[]> => {
     throw new Error('Native skill inventory unavailable');
@@ -1067,9 +1067,14 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   };
   let marketplaceImplementation: MarketplaceRegistryImplementation | undefined;
   let marketplaceService: MarketplaceService | undefined;
-  if (marketplaceEnabled) {
-    const { MarketplaceService } = await import('./marketplace/service');
-    const implementation = await import('./marketplace/registry-runtime');
+  let marketplaceInitialization: Promise<MarketplaceService> | undefined;
+  const initializeMarketplace = async (): Promise<MarketplaceService> => {
+    const [{ MarketplaceService }, implementation] = await Promise.all([
+      import('./marketplace/service'),
+      import('./marketplace/registry-runtime'),
+    ]);
+    if (instanceDisposed || registryRetired)
+      throw new Error('Plugin instance disposed');
     marketplaceImplementation = implementation;
     marketplaceService = new MarketplaceService({
       projectDir: ctx.directory,
@@ -1205,7 +1210,22 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         }
       },
     });
-  }
+    return marketplaceService;
+  };
+  const getMarketplaceService = (): Promise<MarketplaceService> => {
+    if (instanceDisposed || registryRetired)
+      throw new Error('Plugin instance disposed');
+    if (!marketplaceEnabled) throw new Error('Marketplace is disabled');
+    if (!marketplaceInitialization) {
+      // A failed first use stays retryable: clear the shared promise so a
+      // transient import/construction error cannot poison later calls.
+      marketplaceInitialization = initializeMarketplace().catch((error) => {
+        marketplaceInitialization = undefined;
+        throw error;
+      });
+    }
+    return marketplaceInitialization;
+  };
   registryBridge = {
     hasSelectedMarketplaceAgents: selectedMarketplacePackageIds.length > 0,
     setMarketplaceSkillReader(reader) {
@@ -1225,7 +1245,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           `Marketplace skills unavailable: ${missing.join(', ')}`,
         );
     },
-    marketplaceService,
+    getMarketplaceService: marketplaceEnabled
+      ? getMarketplaceService
+      : undefined,
     finalize(hostSnapshot, nativePermissionsByAgent) {
       if (registryRetired) throw new Error('Agent registry is retired');
       if (!latestHostSnapshot) {
@@ -1297,16 +1319,21 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       registryRetired = true;
     },
   };
-  // Tool-level off for both controls skips the tool module; the marketplace
-  // service and registry remain loaded because the feature itself is on.
+  // Selected packages participate in startup registration. An empty lineup
+  // keeps its management tools available without constructing their store.
+  if (marketplaceEnabled && selectedMarketplacePackageIds.length > 0) {
+    await getMarketplaceService();
+  }
+  // Tool-level off for both controls skips the tool module. Selected packages
+  // still register at startup; management-only instances initialize on demand.
   const marketplaceToolNamesEnabled =
     !runtime.disabledTools.includes('marketplace_inspect') ||
     !runtime.disabledTools.includes('marketplace_manage');
-  if (marketplaceEnabled && marketplaceService && marketplaceToolNamesEnabled) {
+  if (marketplaceEnabled && marketplaceToolNamesEnabled) {
     const { createMarketplaceTools, resolveFinalizedOrchestratorIdentities } =
       await import('./tools/marketplace');
     const marketplaceTools = createMarketplaceTools({
-      service: marketplaceService,
+      service: getMarketplaceService,
       readSkillIds: readMarketplaceSkillIds,
       cwd: ctx.directory,
       getOrchestratorIdentities: () => {
