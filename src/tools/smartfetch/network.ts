@@ -397,7 +397,11 @@ export function isGenericBinaryMime(contentType: string) {
 
 function parseFilenameFromContentDisposition(value: string | null) {
   if (!value) return undefined;
-  const utf8 = value.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  // RFC 8187 ext-value: charset'language'percent-encoded. The language
+  // tag is usually empty (UTF-8''name) but may be present (UTF-8'en'name).
+  const utf8 = value.match(
+    /(?<![A-Za-z0-9_-])filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i,
+  );
   if (utf8?.[1]) {
     try {
       return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, ''));
@@ -405,8 +409,14 @@ function parseFilenameFromContentDisposition(value: string | null) {
       // ignore invalid encoding
     }
   }
-  const basic = value.match(/filename\s*=\s*("?)([^";]+)\1/i);
-  if (basic?.[2]) return basic[2].trim();
+  // A quoted-string may contain ';' and quoted-pair escapes (\"), so it
+  // cannot be split on ';' like an unquoted token.
+  const quoted = value.match(
+    /(?<![A-Za-z0-9_-])filename\s*=\s*"((?:\\.|[^"\\])*)"/i,
+  );
+  if (quoted?.[1]) return quoted[1].replace(/\\(.)/g, '$1').trim();
+  const basic = value.match(/(?<![A-Za-z0-9_-])filename\s*=\s*([^";]+)/i);
+  if (basic?.[1]) return basic[1].trim();
   return undefined;
 }
 
