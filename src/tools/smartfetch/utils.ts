@@ -104,7 +104,18 @@ function mapOutsideCodeBlocks(
     | undefined;
   const listIndents: number[] = [];
   for (const match of input.matchAll(/[^\n]*(?:\n|$)/g)) {
-    const line = match[0].replace(/\r?\n$/, '');
+    // Expand only the indentation/list prefix for parsing; slices below keep
+    // the original tabs in code output. Markdown tab stops are four columns.
+    const line = match[0]
+      .replace(/\r?\n$/, '')
+      .replace(/^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?/, (prefix) => {
+        if (!prefix.includes('\t')) return prefix;
+        let expanded = '';
+        for (const char of prefix)
+          expanded +=
+            char === '\t' ? ' '.repeat(4 - (expanded.length % 4)) : char;
+        return expanded;
+      });
     const spaces = /^ */.exec(line)?.[0].length ?? 0;
     if (open) {
       const outdented = line.trim() !== '' && spaces < open.indent;
