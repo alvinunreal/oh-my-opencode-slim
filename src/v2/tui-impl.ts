@@ -306,12 +306,7 @@ async function runKillAllFlow(ctx: {
       { visibleSessionID: visible, session: ctx.data?.session },
       0,
     );
-    const result = await killAllRunningSubagents(
-      ctx.client,
-      snapshot,
-      visible,
-      directory,
-    );
+    const result = await killAllRunningSubagents(ctx.client, snapshot, visible);
     ctx.ui?.toast?.show?.({
       message: killAllSummaryMessage(result),
     });

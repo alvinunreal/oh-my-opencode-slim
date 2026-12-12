@@ -868,55 +868,6 @@ describe('v2 client shim delegation', () => {
     expect(res.data).toEqual({ id: 'ses_1', parentID: 'ses_0', title: 't' });
   });
 
-  test('session.update maps v1 rename body to v2 session.update', async () => {
-    const calls: unknown[] = [];
-    const input = buildPluginInput(
-      makeCtx({
-        update: async (i: unknown) => {
-          calls.push(i);
-        },
-      } as never),
-    );
-    await (
-      input.client as {
-        session: { update: (a: unknown) => Promise<unknown> };
-      }
-    ).session.update({
-      path: { id: 'ses_1' },
-      body: { title: 'New title' },
-    });
-    expect(calls).toEqual([{ sessionID: 'ses_1', title: 'New title' }]);
-  });
-
-  test('delete delegates to session.remove with the flat {sessionID}', async () => {
-    const calls: unknown[] = [];
-    const input = buildPluginInput(
-      makeCtx({
-        remove: async (i: { sessionID: string }) => {
-          calls.push(i);
-        },
-      } as never),
-    );
-    await (
-      input.client as {
-        session: { delete: (a: unknown) => Promise<unknown> };
-      }
-    ).session.delete({ path: { id: 'ses_tmp' }, query: { directory: '/d' } });
-    // The v1 call shape (path.id) must resolve to the flat v2 {sessionID}.
-    expect(calls).toEqual([{ sessionID: 'ses_tmp' }]);
-  });
-
-  test('delete without remove resolves with an honest log (no fake throw)', async () => {
-    const input = buildPluginInput(makeCtx({}));
-    await expect(
-      (
-        input.client as {
-          session: { delete: (a: unknown) => Promise<unknown> };
-        }
-      ).session.delete({ path: { id: 'ses_tmp' } }),
-    ).resolves.toBeUndefined();
-  });
-
   test('list delegates to session.list and maps to the v1 {data} envelope', async () => {
     const calls: unknown[] = [];
     const input = buildPluginInput(
@@ -1214,37 +1165,20 @@ describe('v2 client shim delegation', () => {
     ).rejects.toThrow(/unavailable/i);
   });
 
-  test('omits session.status — a fake empty map could falsely terminalize running jobs', () => {
-    // getRuntimeSessionStatusSnapshot treats "status is a function" as the
-    // capability signal; an empty-but-valid map lets stop-confirmation
-    // mark a still-running background job `stopped` after the grace.
-    // Omission keeps the lookup failing → snapshot.error → the safe
-    // markStatusUncertain branch.
-    const input = buildPluginInput(makeCtx({}));
-    const session = (input.client as { session: Record<string, unknown> })
-      .session;
-    expect('status' in session).toBe(false);
-    expect(session.status).toBeUndefined();
-  });
-
-  test('project, and directory come from location', () => {
+  test('directory and worktree come from location', () => {
     const input = buildPluginInput(makeCtx({}));
 
-    expect(input.project).toEqual({ id: 'proj_1', directory: '/proj' });
     expect(input.directory).toBe('/proj');
     expect(input.worktree).toBe('/proj');
     expect(input.serverUrl).toBeUndefined();
   });
 
-  test('location falls back to cwd with a global project', () => {
+  test('directory and worktree fall back to cwd', () => {
     const ctx = makeCtx({});
     delete (ctx as { location?: unknown }).location;
     const input = buildPluginInput(ctx);
     expect(input.directory).toBe(process.cwd());
-    expect(input.project).toEqual({
-      id: 'global',
-      directory: process.cwd(),
-    });
+    expect(input.worktree).toBe(process.cwd());
   });
 
   test('omits experimental_v2 entirely without extras', () => {
@@ -1850,7 +1784,7 @@ describe('v2 client shim v1 prompt attachment translation', () => {
 });
 
 describe('v2 client shim degradation notices (one-time per process)', () => {
-  test('list/remove unavailability logs exactly one warning each, never per call', async () => {
+  test('missing session.list logs once across repeated calls', async () => {
     // Log-file assertions run in a subprocess: other test files
     // mock.module the logger globally in shared-process runs, so the
     // real logger (and its file sink) is only observable with a pristine
@@ -1870,12 +1804,10 @@ describe('v2 client shim degradation notices (one-time per process)', () => {
       );
       const { readdirSync, readFileSync } = await import('node:fs');
       initLogger();
-      // Stock v2 plugin session domain: no list, no remove.
       const input = buildPluginInput({ session: {} });
       const session = input.client.session;
       for (let index = 0; index < 3; index += 1) {
         await session.list({ query: {} });
-        await session.delete({ path: { id: 'ses_tmp' } });
       }
       await flushLoggerForTesting();
       const contents = readFileSync(
@@ -1893,9 +1825,6 @@ describe('v2 client shim degradation notices (one-time per process)', () => {
         JSON.stringify({
           listWarnings: lines.filter((line) =>
             line.includes('session.list unavailable'),
-          ).length,
-          removeWarnings: lines.filter((line) =>
-            line.includes('session.remove unavailable'),
           ).length,
         }),
       );
@@ -1929,13 +1858,7 @@ describe('v2 client shim degradation notices (one-time per process)', () => {
       console.error(stderr);
       expect(exitCode).toBe(0);
     }
-    const counts = JSON.parse(stdout.trim()) as {
-      listWarnings: number;
-      removeWarnings: number;
-    };
-    // Three calls each, exactly one deterministic notice per capability.
-    expect(counts.listWarnings).toBe(1);
-    expect(counts.removeWarnings).toBe(1);
+    expect(JSON.parse(stdout.trim()).listWarnings).toBe(1);
   });
 });
 

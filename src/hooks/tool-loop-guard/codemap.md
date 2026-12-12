@@ -11,8 +11,7 @@ The guard operates per session and distinguishes between different types of tool
 
 - **Read-only file tools** (read, grep, glob): Hard-block after M confirmations to prevent infinite loops
 - **Task supervision** (task_status): Warn-only to avoid deadlocking result retrieval
-- **Task lifecycle tools** (task, task_cancel, task_message, task_revive): Exempt entirely (managed by task-session-manager)
-- **Wait tools** (wait_for_user, wait_for_background_tasks): Dedicated per-turn counter that blocks on third consecutive call
+- **Task lifecycle tools** (task, task_cancel): Exempt entirely
 
 The run counter only advances in `tool.execute.after` when arguments and output are byte-identical to the previous call. Any new information resets the counter, allowing legitimate re-reads after file changes.
 
@@ -25,18 +24,16 @@ The run counter only advances in `tool.execute.after` when arguments and output 
   - `SessionState`: `last`, `runs`, `lastOutput` fingerprints
   - `CallState`: Associates `after` calls with `before` calls
   - `TaskSupervisionState`: Separate tracking for task supervision tools
-- **Global State**: Closure-scoped per-factory Maps (`sessions`, `callKeys`, `taskSupervision`, `waitRuns`, `userMessageIdentities`), bounded at `MAX_TRACKED_SESSIONS = 512` with FIFO (oldest-inserted) eviction via `keepSessionsBounded()`
+- **Global State**: Closure-scoped per-factory Maps (`sessions`, `callKeys`, `taskSupervision`, `userMessageIdentities`), bounded at `MAX_TRACKED_SESSIONS = 512` with FIFO (oldest-inserted) eviction via `keepSessionsBounded()`
 
 ### Key Components
 - **fingerprint()**: Deterministic tool+args hash insensitive to key order
 - **stableStringify()**: Recursive deterministic JSON stringifier
 - **Exemption Lists**: Hard-coded tool categories with different protection levels
-- **Wait Tool Logic**: Separate per-turn counter for wait tools (end-turn semantics)
-- **Task Supervision Logic**: Separate tracking for task_status result reads
+- **Task Supervision Logic**: Separate tracking for task_status reads
 
 ### Algorithms
 - **Loop Detection**: Counter advances only when args AND output match previous call exactly
-- **Wait Tool Counting**: per-turn counter incremented on each wait-tool call in `tool.execute.after`; cleared by `observeNewUserMessage()` and `resetTurn()` (`waitRuns.delete`)
 - **Task Supervision**: Separate stream tracking lifecycle state
 - **Session Cleanup**: `resetSession()` clears all per-session state
 
@@ -73,10 +70,6 @@ If hard-blocking tool:
     ↓
 Update session fingerprints (last, lastOutput)
     ↓
-Check if wait tool (tool name only, ignore args/output)
-    ↓
-If wait tool: increment per-turn counter
-    ↓
 Handle task supervision tools separately
 ```
 
@@ -84,9 +77,9 @@ Handle task supervision tools separately
 ```
 New user message → observeNewUserMessage(sessionID, messageID)
     ↓
-Reset per-turn wait tool counter for affected sessions
+Reset polling for new messages and read streaks for external messages
     ↓
-External user activity → resetTurn(sessionID) 
+Parent turn completion → resetTurn(sessionID)
     ↓
 Session deletion → resetSession(sessionID)
     ↓
@@ -141,8 +134,7 @@ Key test scenarios:
 - **Argument variations**: Different args reset counter
 - **Output changes**: Different outputs reset counter
 - **Exemption verification**: Task lifecycle tools never tracked
-- **Wait tool handling**: Per-turn counter logic
-- **Task supervision**: Separate tracking for task_status result reads
+- **Task supervision**: Separate tracking for task_status reads
 - **Session isolation**: No cross-session contamination
 - **Edge cases**: Empty args, null outputs, special characters
 - **Concurrent calls**: Parallel call handling

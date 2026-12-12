@@ -1,12 +1,8 @@
 /**
  * v2 host adapter for the client-side pane lifecycle.
  *
- * The v2 TUI exposes a different surface than the v1 `TuiPluginApi`: session
- * events arrive through `ctx.data.on(...)` with v2 event names, reads flow
- * through the authenticated `ctx.client`, and the host access mode is only
- * visible on the process argv. This module projects those onto the
- * host-agnostic wiring seams; the lifecycle core and the multiplexer adapters
- * stay untouched (design D1).
+ * Session events arrive through `ctx.data.on(...)`, reads use the
+ * authenticated `ctx.client`, and the host access mode comes from argv.
  */
 
 import { isRecord } from '../../utils/guards';
@@ -119,8 +115,8 @@ function readString(value: unknown): string | undefined {
  *
  * `session.created` carries the child's `parentID`, `agent` and
  * `location.directory`. Execution events carry only the session id — the
- * wiring re-attaches the directory from its child→directory map, exactly like
- * the v1 stage-A path — and terminal execution states map to the idle edge.
+ * wiring restores the directory from its child→directory map. Terminal
+ * execution states map to the idle edge.
  * Unknown kinds return null so the wiring ignores them. Cross-location
  * filtering stays in the lifecycle core (same-directory condition), so this
  * projection never drops events on its own.
@@ -411,7 +407,7 @@ export function createV2SessionListReader(
 /**
  * FR-8 terminal probe: `session.get` resolving proves the session exists;
  * a not-found rejection proves it is gone. Every other outcome keeps the
- * pane (fail-closed), matching the v1 probe's contract.
+ * pane (fail-closed).
  */
 export function createV2TerminalProbe(
   client: V2ClientLike | undefined,

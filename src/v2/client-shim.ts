@@ -1,14 +1,6 @@
 /**
- * v1 PluginInput shim (real delegation).
- *
- * The v1 plugin factory expects a `PluginInput` with an HTTP `client`,
- * project metadata, and a shell. v2's plugin context exposes none of these,
- * so this shim builds a v1-shaped input whose `client` translates the v1
- * SDK call shapes (Hono-style `{path, body}` or flat `{sessionID}`) into
- * v2 flat session calls (`get`/`remove`/`list`/`interrupt`/`switchModel`/
- * `prompt`/`context`). Delegation is real where the v2 host provides the
- * method and explicitly fails or degrades with a log where it does not —
- * the shim never fakes success shapes.
+ * Translate the shared factory's SDK calls into native v2 session calls.
+ * Only expose the inputs used by the factory and its hooks.
  *
  * The v2 model-switch semantics (prompts carry no model; `switchModel`
  * must precede the prompt) are encapsulated in the `promptAsync`
@@ -183,24 +175,12 @@ function toV1Message(m: Record<string, unknown>) {
   };
 }
 
-/**
- * One-time degradation notices for host contexts missing optional session
- * surfaces. Both emit one deterministic warning per setup generation
- * (module-level latch, rearmed by resetClientShimGenerationWarnings —
- * `opencode reload` reuses the process, so a new generation must not
- * inherit the previous one's silence; fixed text, no timestamps or
- * per-call ids) so a missing host capability stays observable in the
- * plugin log without per-poll noise.
- */
+// Reload reuses the process. Warn once per setup generation when the
+// host lacks session.list, without logging on every poll.
 let warnedListUnavailable = false;
-let warnedRemoveUnavailable = false;
 
-/** Rearm the one-time degradation notices for a new setup generation.
- *  Called by resetV2GenerationWarnings at setup entry (and directly by
- *  tests): module state survives instance disposal inside one process. */
 export function resetClientShimGenerationWarnings(): void {
   warnedListUnavailable = false;
-  warnedRemoveUnavailable = false;
 }
 
 /** v1 body model (`{providerID, modelID}`) → v2 model ref
@@ -495,14 +475,6 @@ export function buildPluginInput(
             },
           }
         : {}),
-      // `status` is intentionally OMITTED: v2 has no equivalent of the v1
-      // live session-status map, and a stub returning `{data: {}}` would be
-      // an empty-but-valid map. getRuntimeSessionStatusSnapshot treats
-      // "status is a function" as the capability signal, so the stub let
-      // stop-confirmation mark still-running background jobs `stopped`
-      // after the grace (false terminalization). With the method absent,
-      // the lookup throws → snapshot.error → the reconciler's safe
-      // markStatusUncertain branch.
       list: createSessionListShim(s),
       prompt: s.prompt
         ? async (
@@ -691,37 +663,6 @@ export function buildPluginInput(
           ...(typeof args?.resume === 'boolean' ? { resume: args.resume } : {}),
         });
       },
-      update: s.update
-        ? async (args: Record<string, unknown>) => {
-            const body = (args?.body ?? {}) as { title?: string };
-            return s.update?.({
-              sessionID: sessionIDOf(args),
-              ...(typeof body.title === 'string' ? { title: body.title } : {}),
-            });
-          }
-        : async (args: Record<string, unknown>) => {
-            log('[v2][shim] session.update unavailable', {
-              id: sessionIDOf(args),
-            });
-          },
-      // v2 removed the delete endpoint in name only: `session.remove` is
-      // the same DELETE /api/session/:id. Capability-probed like `get`
-      // above. Hosts without `remove` (the stock v2 plugin session domain
-      // — see the one-time notice block near the top of this file) degrade
-      // to a no-op with a single per-generation warning (no fake success,
-      // no per-call noise).
-      delete: s.remove
-        ? async (args: Record<string, unknown>) => {
-            await s.remove?.({ sessionID: sessionIDOf(args) });
-          }
-        : async () => {
-            if (!warnedRemoveUnavailable) {
-              warnedRemoveUnavailable = true;
-              log(
-                '[v2][shim] session.remove unavailable on this host build; session delete is a no-op',
-              );
-            }
-          },
     },
     ...(permission &&
     (typeof permission.list === 'function' ||
@@ -792,14 +733,8 @@ export function buildPluginInput(
     // service, `'opencode'` for the terminal TUI). The Companion uses it to
     // attach the desktop service host, which runs no TUI process (#1993).
     hostAppName: ctx.app?.name,
-    project: {
-      id: ctx.location?.project?.id ?? 'global',
-      directory,
-    },
     directory,
     worktree: directory,
-    experimental_workspace: { register() {} },
-    $: typeof Bun !== 'undefined' ? Bun.$ : undefined,
     ...(extras?.modelDomain || switchModel || nativeReportSession || s.wait
       ? {
           experimental_v2: {

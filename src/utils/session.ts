@@ -2,7 +2,6 @@
  * Shared session utilities for council and background managers.
  */
 
-import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { TimerHandle, TimerSeam } from './timer-seam';
 
 export const SESSION_ABORT_TIMEOUT_MS = 1_000;
@@ -43,20 +42,6 @@ export async function withTimeout<T>(
     // The Promise executor above runs synchronously, but TS cannot see that.
     if (timer !== undefined) clearTimer(timer);
   }
-}
-
-export async function abortSessionWithTimeout(
-  client: OpencodeClient,
-  sessionId: string,
-  timeoutMs = SESSION_ABORT_TIMEOUT_MS,
-): Promise<void> {
-  const result = await withTimeout(
-    client.session.abort({ path: { id: sessionId } }),
-    timeoutMs,
-    `Session abort timed out after ${timeoutMs}ms`,
-  );
-  const failure = sessionAbortFailure(result);
-  if (failure) throw new Error(failure);
 }
 
 /**

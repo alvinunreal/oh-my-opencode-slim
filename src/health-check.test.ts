@@ -47,33 +47,11 @@ describe('plugin health thresholds', () => {
     expect(minimumExpectedAgentCount([...ALL_AGENT_NAMES])).toBe(0);
   });
 
-  test('drops the floor by three on v2 (no wait_for_user, task_revive, task_message)', () => {
-    expect(minimumExpectedToolCount([], true)).toBe(6);
-    expect(minimumExpectedToolCount(['wait_for_user'], true)).toBe(6);
-    expect(minimumExpectedToolCount(['task_reply'], true)).toBe(5);
-    expect(minimumExpectedToolCount([], false)).toBe(5);
-  });
-
-  test('v2 never lowers the floor for the tools it does not register', () => {
-    expect(minimumExpectedToolCount(['task_revive'], true)).toBe(6);
-    expect(minimumExpectedToolCount(['task_message'], true)).toBe(6);
-    expect(
-      minimumExpectedToolCount(
-        ['task_revive', 'task_message', 'wait_for_user'],
-        true,
-      ),
-    ).toBe(6);
-  });
-
-  test('keeps at least one tool of margin for the v2 registrations', () => {
-    const registered = 10;
-    const defaultFloor = minimumExpectedToolCount([], true);
-    expect(registered - defaultFloor).toBeGreaterThanOrEqual(1);
-    const withoutInterview = registered - 1;
-    expect(withoutInterview - defaultFloor).toBeGreaterThanOrEqual(1);
-    expect(
-      registered - minimumExpectedToolCount(['task_revive'], true),
-    ).toBeGreaterThanOrEqual(1);
+  test('disabled tools only lower the floor once per active baseline tool', () => {
+    const disabled = ['task_reply', 'task_reply', 'webfetch', 'unknown'];
+    expect(minimumExpectedToolCount(disabled, true, 'native')).toBe(4);
+    expect(minimumExpectedToolCount(disabled, false, 'native')).toBe(4);
+    expect(minimumExpectedToolCount(disabled, false, 'off')).toBe(2);
   });
 
   test('never throws when disabledTools is not an array', () => {
@@ -104,7 +82,7 @@ describe('plugin health thresholds', () => {
     }
   });
 
-  test('drops the floor by three on v2 when the managed lifecycle is off', () => {
+  test('excludes task controls when background jobs are off', () => {
     expect(minimumExpectedToolCount([], true, 'off')).toBe(3);
     expect(minimumExpectedToolCount(['task_reply'], true, 'off')).toBe(3);
     expect(minimumExpectedToolCount(['task_revive'], true, 'off')).toBe(3);

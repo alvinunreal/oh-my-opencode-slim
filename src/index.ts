@@ -34,7 +34,6 @@ import {
 } from './config/snapshot';
 import { getBuildInfo } from './generated/build-info';
 import {
-  HEALTH_CHECK,
   minimumExpectedAgentCount,
   minimumExpectedToolCount,
 } from './health-check';
@@ -75,10 +74,7 @@ import {
   type EventDirectoryScope,
 } from './utils/event-directory-scope';
 import { resolveEventSessionID } from './utils/event-session-id';
-import {
-  isInternalInitiatorPart,
-  isNativeBackgroundTaskNotification,
-} from './utils/internal-initiator';
+import { isInternalInitiatorPart } from './utils/internal-initiator';
 import { initLogger, log } from './utils/logger';
 import type {
   ModelImageCapabilityCache,
@@ -1344,8 +1340,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   const agentCount = Object.keys(agents).length;
   const toolCount = Object.keys(tools).length;
   const mcpCount = Object.keys(mcps).length;
-  const mcpThreshold =
-    runtime.disabledMcps.length > 0 ? 0 : HEALTH_CHECK.minMcps;
+  const mcpThreshold = runtime.disabledMcps.length > 0 ? 0 : 1;
   const minAgents = minimumExpectedAgentCount(
     [...runtime.disabledAgents],
     Boolean(runtime.council),
@@ -2314,9 +2309,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               ? output.parts
               : [];
             const partsInternal = [...inputParts, ...outputParts].some(
-              (part) =>
-                isInternalInitiatorPart(part) ||
-                isNativeBackgroundTaskNotification(part),
+              isInternalInitiatorPart,
             );
             // Record internal admissions for the v2 shim's shared registry (#1079).
             if (partsInternal && typeof messageID === 'string') {

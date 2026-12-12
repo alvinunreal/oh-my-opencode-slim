@@ -45,6 +45,7 @@ import {
   type TuiSnapshot,
 } from './tui-state';
 import { isPluginDisabledByEnv } from './utils/env';
+import { isRecord } from './utils/guards';
 import { log } from './utils/logger';
 import { findOwnedPackageJson } from './utils/package-root';
 import {
@@ -227,31 +228,6 @@ function unwrapAgentList(response: unknown): unknown[] {
   return [];
 }
 
-function remoteAgentName(entry: unknown): string | undefined {
-  if (!entry || typeof entry !== 'object') return undefined;
-  const rec = entry as { name?: unknown; id?: unknown };
-  if (typeof rec.id === 'string') return rec.id;
-  if (typeof rec.name === 'string') return rec.name;
-  return undefined;
-}
-
-function remoteModelId(model: unknown): string | undefined {
-  if (!model || typeof model !== 'object') return undefined;
-  const rec = model as {
-    providerID?: unknown;
-    modelID?: unknown;
-    id?: unknown;
-  };
-  if (typeof rec.providerID !== 'string') return undefined;
-  const id =
-    typeof rec.modelID === 'string'
-      ? rec.modelID
-      : typeof rec.id === 'string'
-        ? rec.id
-        : undefined;
-  return id ? `${rec.providerID}/${id}` : undefined;
-}
-
 /**
  * Names the remote host list may contribute. Mirrors the local snapshot,
  * which also carries dynamic `councillor-<seat>` agents: they stay hidden
@@ -264,26 +240,23 @@ function isRemoteSidebarAgent(name: string): boolean {
   );
 }
 
-function modelsFromAgentList(response: unknown): Record<string, string> {
+function registryFromAgentList(response: unknown): RemoteAgentRegistry {
   const models = new Map<string, string>();
-  for (const entry of unwrapAgentList(response)) {
-    const name = remoteAgentName(entry);
-    const model = remoteModelId(
-      (entry as { model?: unknown } | undefined)?.model,
-    );
-    if (!name || !model) continue;
-    models.set(name, model);
-  }
-  return Object.fromEntries(models);
-}
-
-function agentNamesFromAgentList(response: unknown): string[] {
   const names = new Set<string>();
   for (const entry of unwrapAgentList(response)) {
-    const name = remoteAgentName(entry);
-    if (name) names.add(name);
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id) continue;
+    names.add(entry.id);
+    const model = entry.model;
+    if (
+      isRecord(model) &&
+      typeof model.providerID === 'string' &&
+      typeof model.id === 'string' &&
+      model.id
+    ) {
+      models.set(entry.id, `${model.providerID}/${model.id}`);
+    }
   }
-  return [...names];
+  return { models: Object.fromEntries(models), names: [...names] };
 }
 
 /** One live-registry read for the sidebar. */
@@ -343,10 +316,7 @@ export async function fetchRemoteAgentRegistry(
       { signal: controller.signal },
     );
     const response = await Promise.race([request, timeout]);
-    return {
-      models: modelsFromAgentList(response),
-      names: agentNamesFromAgentList(response),
-    };
+    return registryFromAgentList(response);
   } catch {
     return { models: {}, names: [] };
   } finally {

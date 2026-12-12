@@ -53,9 +53,7 @@ shared factory's session operations without inventing successful results:
 | `session.abort` | `session.interrupt({sessionID, resume: false})`; acceptance does not prove cleanup |
 | `session.messages` | `session.context`, retaining finish/error data and lifecycle markers; full-context reads forward the abort signal |
 | `session.prompt` | Steer by default; `noReply` means queue with `resume: false` |
-| `session.update` | Update title |
 | `session.list` | Consume cursor pages through the terminal page within 1,000 sessions / four seconds; never return an incomplete inventory |
-| `session.delete` | Native remove |
 
 An explicit agent in a shared-factory prompt asserts the stored session agent;
 it does not select another one. Plugin-initiated submissions must preserve

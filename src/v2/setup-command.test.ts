@@ -2214,7 +2214,7 @@ describe('tool execute bridge normalization', () => {
     ]);
   });
 
-  test('context continuations do not reset alternating poll detection', async () => {
+  test('context continuations do not reset task_status poll detection', async () => {
     const loopGuard = createToolLoopGuardHook();
     const handler = createSessionContextHandler({
       interviewHandleContext: async () => {},
@@ -2234,38 +2234,22 @@ describe('tool execute bridge normalization', () => {
       ],
       { sessionID: 'ses_parent' },
     );
-    const poll = async (
-      tool: string,
-      callID: string,
-      output: string,
-    ): Promise<unknown> => {
-      await loopGuard['tool.execute.before'](
-        { tool, sessionID: 'ses_parent', callID },
-        { args: { task_id: 'ses_child' } },
-      );
-      const result = { output };
-      await loopGuard['tool.execute.after'](
-        { tool, sessionID: 'ses_parent', callID },
-        result,
-      );
+    const poll = async (callID: string) => {
+      const input = { tool: 'task_status', sessionID: 'ses_parent', callID };
+      await loopGuard['tool.execute.before'](input, {
+        args: { sessionID: 'ses_child' },
+      });
+      const result = { output: 'Session ses_child\nstate: running' };
+      await loopGuard['tool.execute.after'](input, result);
       return result.output;
     };
 
     await handler(context);
-    await poll('task_status', 'poll-1', 'task_id: ses_child\nstate: busy');
+    await poll('poll-1');
     await handler(context);
-    await poll(
-      'task_status',
-      'poll-2',
-      'task_id: ses_child\nstate: running\nresult: true',
-    );
+    await poll('poll-2');
     await handler(context);
-    const third = await poll(
-      'task_status',
-      'poll-3',
-      'task_id: ses_child\nstate: busy',
-    );
-
+    const third = await poll('poll-3');
     expect(third).toContain(LOOP_GUARD_WARNING);
 
     await handler(
@@ -2280,11 +2264,7 @@ describe('tool execute bridge normalization', () => {
         { sessionID: 'ses_parent' },
       ),
     );
-    const nextTurn = await poll(
-      'task_status',
-      'poll-4',
-      'task_id: ses_child\nstate: running\nresult: true',
-    );
+    const nextTurn = await poll('poll-4');
     expect(nextTurn).not.toContain(LOOP_GUARD_WARNING);
   });
 

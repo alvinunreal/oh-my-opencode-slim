@@ -31,14 +31,10 @@ const client = {
     message: noop,
     get: noop,
     status: noop,
-    todo: noop,
     children: noop,
-    delete: noop,
-    create: noop,
     prompt: noop,
     promptAsync: noop,
   },
-  tool: { ids: noop },
 } as unknown as OpencodeClient;
 
 // ---------------------------------------------------------------------------
@@ -58,17 +54,11 @@ client.session.messages({
 // message (chat-headers)
 client.session.message({ path: { id: 'ses_x', messageID: 'msg_1' } });
 
-// get (cancel-task getSessionParentID, orchestrator-wake)
+// get (foreground fallback and native child sessions)
 client.session.get({ path: { id: 'ses_x' }, query: { directory: '/d' } });
 
-// status (cancel-task getSessionStatus, orchestrator-wake)
+// status (eval session quiescence)
 client.session.status({ query: { directory: '/d' } });
-
-// delete (cancel-task)
-client.session.delete({
-  path: { id: 'ses_x' },
-  query: { directory: '/d' },
-});
 
 // prompt (interview, v2 session-submit)
 client.session.prompt({
@@ -91,7 +81,7 @@ client.session.promptAsync({
   },
 });
 
-// promptAsync with directory query (orchestrator-wake)
+// promptAsync with directory query (foreground fallback)
 client.session.promptAsync({
   path: { id: 'ses_x' },
   query: { directory: '/d' },
@@ -102,11 +92,7 @@ client.session.promptAsync({
   },
 });
 
-// todo / children (orchestrator-wake)
-client.session.todo({
-  path: { id: 'ses_x' },
-  query: { directory: '/d' },
-});
+// children (eval session quiescence)
 client.session.children({
   path: { id: 'ses_x' },
   query: { directory: '/d' },
@@ -132,9 +118,6 @@ client.session.message({ sessionID: 'ses_x', messageID: 'm' });
 
 // @ts-expect-error v2-flat sessionID is not a valid messages shape
 client.session.messages({ sessionID: 'ses_x' });
-
-// @ts-expect-error v2-flat sessionID is not a valid delete shape
-client.session.delete({ sessionID: 'ses_x', directory: '/d' });
 
 client.session.prompt({
   // @ts-expect-error v2-flat sessionID
