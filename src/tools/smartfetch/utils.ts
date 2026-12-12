@@ -86,17 +86,100 @@ export function trimBlankRuns(input: string): string {
 }
 
 function cleanExtractedText(input: string) {
-  return trimBlankRuns(input);
+  // Same as trimBlankRuns, but a leading <pre> keeps its first-line indent.
+  return trimCodeBlock(input);
 }
 
 function mapOutsideCodeBlocks(
   input: string,
   transform: (value: string) => string,
 ) {
-  const parts = input.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
-  return parts
-    .map((part, index) => (index % 2 === 1 ? part : transform(part)))
-    .join('');
+  // Fence indentation is relative to its list container, not the document.
+  // Scan lines once so inline runs cannot close a block and nested lists do
+  // not need a second Markdown parser.
+  let output = '';
+  let last = 0;
+  let open:
+    | { start: number; marker: string; length: number; indent: number }
+    | undefined;
+  const listIndents: number[] = [];
+  for (const match of input.matchAll(/[^\n]*(?:\n|$)/g)) {
+    // Expand only the indentation/list prefix for parsing; slices below keep
+    // the original tabs in code output. Markdown tab stops are four columns.
+    const line = match[0]
+      .replace(/\r?\n$/, '')
+      .replace(/^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?/, (prefix) => {
+        if (!prefix.includes('\t')) return prefix;
+        let expanded = '';
+        for (const char of prefix)
+          expanded +=
+            char === '\t' ? ' '.repeat(4 - (expanded.length % 4)) : char;
+        return expanded;
+      });
+    const spaces = /^ */.exec(line)?.[0].length ?? 0;
+    if (open) {
+      const outdented = line.trim() !== '' && spaces < open.indent;
+      const closing = /^ *(`{3,}|~{3,})[ \t]*$/.exec(line);
+      const closes =
+        closing &&
+        spaces <= open.indent + 3 &&
+        closing[1][0] === open.marker &&
+        closing[1].length >= open.length;
+      if (!outdented && !closes) continue;
+      const end = match.index + (outdented ? 0 : match[0].length);
+      output +=
+        transform(input.slice(last, open.start)) + input.slice(open.start, end);
+      last = end;
+      open = undefined;
+      if (!outdented) continue;
+    }
+    if (line.trim()) {
+      while (listIndents.length && spaces < listIndents[listIndents.length - 1])
+        listIndents.pop();
+    }
+    let indent = listIndents[listIndents.length - 1] ?? 0;
+    const list = /^( *)((?:[-+*]|\d{1,9}[.)])[ \t]+)(.*)$/.exec(line);
+    let content = line.slice(indent);
+    if (list && spaces - indent <= 3) {
+      indent = spaces + list[2].length;
+      listIndents.push(indent);
+      content = list[3];
+    }
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
+    if (!fence || (fence[1][0] === '`' && fence[2].includes('`'))) continue;
+    open = {
+      start: match.index,
+      marker: fence[1][0],
+      length: fence[1].length,
+      indent,
+    };
+  }
+  if (open) {
+    // An unclosed fence runs through the remaining input.
+    return (
+      output +
+      transform(input.slice(last, open.start)) +
+      input.slice(open.start)
+    );
+  }
+  return output + transform(input.slice(last));
+}
+
+/** Code text without its blank first and last lines; indentation is kept. */
+function trimCodeBlock(input: string): string {
+  return input
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd();
+}
+
+/** A backtick fence longer than any backtick run inside `text`. */
+function codeFence(text: string): string {
+  let longest = 0;
+  for (const match of text.matchAll(/`+/g)) {
+    longest = Math.max(longest, match[0].length);
+  }
+  return '`'.repeat(Math.max(3, longest + 1));
 }
 
 function extractStructuredText(root: Element | null) {
@@ -139,7 +222,7 @@ function extractStructuredText(root: Element | null) {
       return;
     }
     if (tag === 'PRE') {
-      const text = trimBlankRuns(element.textContent || '');
+      const text = trimCodeBlock(element.textContent || '');
       if (!text) return;
       pushBreak(2);
       chunks.push(text);
@@ -251,11 +334,12 @@ turndown.addRule('fenced-pre-code', {
   },
   replacement(_content: string, node: unknown) {
     const code = (node as Element).querySelector('code');
-    const text = trimBlankRuns(
+    const text = trimCodeBlock(
       code?.textContent || (node as Element).textContent || '',
     );
     if (!text) return '';
-    return `\n\n\`\`\`\n${text}\n\`\`\`\n\n`;
+    const fence = codeFence(text);
+    return `\n\n${fence}\n${text}\n${fence}\n\n`;
   },
 });
 
