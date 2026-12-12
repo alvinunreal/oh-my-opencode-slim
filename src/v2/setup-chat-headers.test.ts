@@ -509,6 +509,17 @@ describe('internal admission recording', () => {
     expect(isInternalSyntheticMessageID(u1)).toBe(false);
   });
 
+  test('synthetic ids keep ascending when the clock moves backwards', () => {
+    const now = 1_780_000_001_000;
+    const first = createInternalSyntheticMessageID(now);
+    // NTP correction / VM resume: Date.now() returns an earlier millisecond.
+    const afterRollback = createInternalSyntheticMessageID(now - 1);
+    const next = createInternalSyntheticMessageID(now + 1);
+
+    expect(afterRollback > first).toBe(true);
+    expect(next > afterRollback).toBe(true);
+  });
+
   test('legacy msg_omos_ ids are still recognised as Slim-owned', () => {
     expect(isInternalSyntheticMessageID('msg_omos_wake')).toBe(true);
   });

@@ -96,12 +96,16 @@ export function isInternalAdmission(
 export function createInternalSyntheticMessageID(
   timestamp = Date.now(),
 ): string {
-  if (timestamp !== lastIdTimestamp) {
-    lastIdTimestamp = timestamp;
+  // Never go below the last issued millisecond: if the wall clock moves back
+  // (NTP step, VM resume) keep counting in the last millisecond so new ids do
+  // not sort before earlier ones.
+  const effective = Math.max(timestamp, lastIdTimestamp);
+  if (effective !== lastIdTimestamp) {
+    lastIdTimestamp = effective;
     idCounter = 0;
   }
   idCounter++;
-  const time = (BigInt(timestamp) * 0x1000n + BigInt(idCounter))
+  const time = (BigInt(effective) * 0x1000n + BigInt(idCounter))
     .toString(16)
     .padStart(12, '0')
     .slice(-12);
@@ -123,4 +127,6 @@ export function isInternalSyntheticMessageID(id: string): boolean {
 
 export function __resetInternalAdmissionsForTesting(): void {
   admissions.clear();
+  lastIdTimestamp = 0;
+  idCounter = 0;
 }
