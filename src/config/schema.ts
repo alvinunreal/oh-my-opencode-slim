@@ -735,6 +735,19 @@ export const FailoverConfigSchema = z
         'Delay in milliseconds for the native retry decision when Slim ' +
           'switches or reconciles fallback. 0 disables that delay.',
       ),
+    reprobe: z
+      .object({
+        afterHours: z
+          .number()
+          .finite()
+          .positive()
+          .describe(
+            'Hours to hold a confirmed v2 fallback before an internal ' +
+              'continuation may try the original model again.',
+          ),
+      })
+      .strict()
+      .optional(),
     timeoutMs: z.never({ error: 'fallback.timeoutMs was removed' }).optional(),
     retry_on_empty: z
       .never({ error: 'fallback.retry_on_empty was removed' })

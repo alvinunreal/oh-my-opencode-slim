@@ -481,6 +481,17 @@ hidden seats. Existing Slim `permission.task` maps still project to native rules
 | `fallback.enabled` | `true` | Enable automatic model-chain intervention |
 | `fallback.maxRetries` | `3` | Host retries tolerated before advancing the chain; `0` advances immediately |
 | `fallback.retryDelayMs` | `500` | Delay placed on the host retry decision after a model switch; `0` disables that delay |
+| `fallback.reprobe.afterHours` | omitted | On v2, hold a confirmed fallback for this many hours, then try the original model on the next internal continuation |
+
+`fallback.reprobe.afterHours` is opt-in and accepts any positive finite number.
+Its clock is per session (so agents and sessions do not share probe attempts).
+The original model is retried at the next internal continuation, including a
+tool-call boundary, after the hold expires. An external user turn on the held
+fallback restarts the hold; an explicit model or variant selection clears it.
+Transient provider failures return to the fallback and start another hold.
+Permanent billing and policy/content-filter failures block further probes. No
+background probe runs while the session is idle. This option is supported only
+on OpenCode v2.
 
 This is not native provider retry configuration or a wall-clock deadline. Slim
 switches the model in place, leaving the host to retry the same turn. Request

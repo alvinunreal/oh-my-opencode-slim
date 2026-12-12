@@ -1505,7 +1505,9 @@ describe('plugin reload generation cleanup', () => {
         { tool: 'read', sessionID: 'guards-on', callID: 'c-2' } as never,
         rescueOutput as never,
       );
-      expect(rescueOutput.args.filePath).toBe(`${projectDir}/src/app.ts`);
+      expect(rescueOutput.args.filePath).toBe(
+        path.resolve(projectDir, 'src/app.ts'),
+      );
 
       // search-path-guard rejects grep on a missing path.
       await expect(
@@ -2757,6 +2759,33 @@ describe('plugin config model inheritance', () => {
           parentSessionID: 'parent',
         }),
       ).toBe('backup/child#max');
+
+      // v2's model-discovery update can contain no parts. With timed probes
+      // unconfigured, it still clears the old provider mark so children do
+      // not stay routed away from a newly selected parent provider.
+      const selected = { providerID: 'provider', modelID: 'primary' };
+      await hooks['chat.message']?.(
+        {
+          sessionID: 'parent',
+          messageID: 'manual-model-context',
+          agent: 'orchestrator',
+          model: selected,
+        } as never,
+        {
+          message: {
+            id: 'manual-model-context',
+            sessionID: 'parent',
+            role: 'assistant',
+            model: selected,
+          },
+        } as never,
+      );
+      expect(
+        (hooks as any)['v2.resolveDelegatedModel']({
+          agentType: 'operator',
+          parentSessionID: 'parent',
+        }),
+      ).toBeUndefined();
     } finally {
       await hooks.dispose?.();
     }
@@ -3376,7 +3405,7 @@ describe('plugin foreground fallback host gating', () => {
           Reflect.get(target, key) ?? new Proxy({}, { get: () => noop }),
       },
     );
-    return { client, messages, abort, promptAsync };
+    return { client, messages, abort, promptAsync, session };
   };
 
   const createHooks = (hostFlavor?: string) =>
@@ -3460,6 +3489,109 @@ describe('plugin foreground fallback host gating', () => {
       expect(switchModel).toHaveBeenCalledTimes(1);
     } finally {
       await hooks.dispose?.();
+    }
+  });
+
+  test('configured reprobe survives context-only redelivery and reaches internal v2 admission', async () => {
+    await Bun.write(
+      `${projectDir}/oh-my-opencode-slim.json`,
+      JSON.stringify({
+        companion: { enabled: false },
+        fallback: {
+          enabled: true,
+          maxRetries: 0,
+          reprobe: { afterHours: 5 },
+        },
+        agents: {
+          orchestrator: { model: ['openai/gpt-b', 'openai/gpt-c'] },
+        },
+      }),
+    );
+    let now = Date.now();
+    const nowSpy = spyOn(Date, 'now').mockImplementation(() => now);
+    let currentModel = { providerID: 'openai', id: 'gpt-b' };
+    const { client, session } = createFallbackClient();
+    (session as { get: unknown }).get = mock(async () => ({
+      data: { agent: 'orchestrator', model: { ...currentModel } },
+    }));
+    const switchModel = mock(
+      async (
+        _sessionID: string,
+        model: { providerID: string; id: string; variant?: string },
+      ) => {
+        currentModel = { providerID: model.providerID, id: model.id };
+        return {};
+      },
+    );
+    const hooks = await plugin({
+      client,
+      directory: projectDir,
+      worktree: projectDir,
+      serverUrl: new URL('http://127.0.0.1:4096'),
+      hostFlavor: 'v2',
+      experimental_v2: { switchModel },
+    } as never);
+
+    try {
+      await hooks.config?.({ agent: {} });
+      const sessionID = 'configured-reprobe';
+      await hooks['v2.session.retry']?.(
+        {
+          sessionID,
+          agent: 'orchestrator',
+          model: { providerID: 'openai', id: 'gpt-b' },
+          error: { type: 'provider.rate-limit', message: 'rate limit' },
+          decision: { retry: true, delay: 10_000 },
+        } as never,
+        switchModel as never,
+      );
+      expect(currentModel.id).toBe('gpt-c');
+      expect(switchModel).toHaveBeenCalledTimes(1);
+
+      const { recordInternalAdmission } = await import(
+        './v2/internal-admissions'
+      );
+      const internalAdmission = async (
+        messageID: string,
+        modelID: string,
+        marked = true,
+      ) => {
+        if (marked) recordInternalAdmission(sessionID, messageID);
+        await hooks['chat.message']?.(
+          {
+            sessionID,
+            messageID,
+            agent: 'orchestrator',
+            model: { providerID: 'openai', modelID },
+          } as never,
+          {
+            message: {
+              id: messageID,
+              sessionID,
+              role: 'user',
+              model: { providerID: 'openai', modelID },
+            },
+          } as never,
+        );
+      };
+
+      now += 4 * 60 * 60 * 1000;
+      // The v2 bridge can replay a context-only model snapshot without the
+      // original user parts. It is not an external prompt or a manual pick.
+      await internalAdmission('unmarked-context-redelivery', 'gpt-b', false);
+      expect(currentModel.id).toBe('gpt-c');
+      expect(switchModel).toHaveBeenCalledTimes(1);
+
+      now += 60 * 60 * 1000;
+      await internalAdmission('at-reprobe', 'gpt-c');
+      expect(currentModel.id).toBe('gpt-b');
+      expect(switchModel).toHaveBeenLastCalledWith(sessionID, {
+        providerID: 'openai',
+        id: 'gpt-b',
+      });
+    } finally {
+      await hooks.dispose?.();
+      nowSpy.mockRestore();
     }
   });
 
