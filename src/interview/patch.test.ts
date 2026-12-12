@@ -103,6 +103,21 @@ describe('applyUnifiedDiff', () => {
     });
   });
 
+  test('applies an LF patch to a CRLF source', () => {
+    const patch = [
+      '@@ -1,4 +1,4 @@',
+      ' # T',
+      ' ',
+      '-alpha',
+      '+beta',
+      ' keep',
+    ].join('\n');
+    expect(applyUnifiedDiff('# T\r\n\r\nalpha\r\nkeep\r\n', patch)).toEqual({
+      ok: true,
+      text: '# T\n\nbeta\nkeep\n',
+    });
+  });
+
   test('rejects a trailing header-only hunk without changing the source', () => {
     const patch = ['@@ -1,1 +1,1 @@', '-a', '+changed', '@@ -3,1 +3,1 @@'].join(
       '\n',
