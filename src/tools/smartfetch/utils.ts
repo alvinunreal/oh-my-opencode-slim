@@ -93,10 +93,47 @@ function mapOutsideCodeBlocks(
   input: string,
   transform: (value: string) => string,
 ) {
-  const parts = input.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
-  return parts
-    .map((part, index) => (index % 2 === 1 ? part : transform(part)))
-    .join('');
+  // A backtick fence closes only on a run at least as long as the opener, so
+  // a block fenced with four backticks can hold ``` lines. Scanning runs
+  // (instead of a backreference regex) keeps this linear on hostile input.
+  let output = '';
+  let last = 0;
+  let open: { start: number; marker: string } | undefined;
+  for (const match of input.matchAll(/`{3,}|~{3}/g)) {
+    const run = match[0];
+    if (!open) {
+      open = { start: match.index, marker: run.startsWith('~') ? '~~~' : run };
+      continue;
+    }
+    const closes =
+      open.marker === '~~~'
+        ? run === '~~~'
+        : run[0] === '`' && run.length >= open.marker.length;
+    if (!closes) continue;
+    const end = match.index + run.length;
+    output +=
+      transform(input.slice(last, open.start)) + input.slice(open.start, end);
+    last = end;
+    open = undefined;
+  }
+  return output + transform(input.slice(last));
+}
+
+/** Code text without its blank first and last lines; indentation is kept. */
+function trimCodeBlock(input: string): string {
+  return input
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd();
+}
+
+/** A backtick fence longer than any backtick run inside `text`. */
+function codeFence(text: string): string {
+  const longest = Math.max(
+    0,
+    ...(text.match(/`+/g) ?? []).map((run) => run.length),
+  );
+  return '`'.repeat(Math.max(3, longest + 1));
 }
 
 function extractStructuredText(root: Element | null) {
@@ -139,7 +176,7 @@ function extractStructuredText(root: Element | null) {
       return;
     }
     if (tag === 'PRE') {
-      const text = trimBlankRuns(element.textContent || '');
+      const text = trimCodeBlock(element.textContent || '');
       if (!text) return;
       pushBreak(2);
       chunks.push(text);
@@ -251,11 +288,12 @@ turndown.addRule('fenced-pre-code', {
   },
   replacement(_content: string, node: unknown) {
     const code = (node as Element).querySelector('code');
-    const text = trimBlankRuns(
+    const text = trimCodeBlock(
       code?.textContent || (node as Element).textContent || '',
     );
     if (!text) return '';
-    return `\n\n\`\`\`\n${text}\n\`\`\`\n\n`;
+    const fence = codeFence(text);
+    return `\n\n${fence}\n${text}\n${fence}\n\n`;
   },
 });
 

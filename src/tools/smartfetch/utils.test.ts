@@ -38,6 +38,28 @@ describe('smartfetch/utils', () => {
     expect(fallback.text).toStartWith('Hello world !\n\nNext block\n\n');
   });
 
+  test('keeps code blocks intact: indentation and inner backtick fences', async () => {
+    const html =
+      '<html><body><p>Intro</p><pre><code>\n  - name: a\n    run: b\n</code></pre>' +
+      '<p>Fences</p><pre><code>Use:\n```js\nx\n```</code></pre><p>Outro</p></body></html>';
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+
+    expect(result.markdown).toContain('```\n  - name: a\n    run: b\n```');
+    expect(result.markdown).toContain('````\nUse:\n```js\nx\n```\n````');
+    expect(result.markdown).toEndWith('Outro');
+    expect(result.text).toContain('  - name: a\n    run: b');
+
+    const cleaned = cleanFetchedMarkdown(result.markdown);
+    expect(cleaned).toContain('````\nUse:\n```js\nx\n```\n````');
+  });
+
+  test('cleanFetchedMarkdown leaves heading-like lines inside a long fence alone', () => {
+    const input = "````\n```\n# 'Quoted'\n```\n````\n# 'Outside'";
+    expect(cleanFetchedMarkdown(input)).toBe(
+      "````\n```\n# 'Quoted'\n```\n````\n# Outside",
+    );
+  });
+
   test('extracts article content without boilerplate or joined inline words', async () => {
     const html = `<html><body><nav>NAVTOKENR3</nav><article><h1>Main heading</h1><p><b>line break</b> <script>1</script>C# F#</p><p>${'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(12)}</p></article><footer>FOOTERTOKENR3</footer></body></html>`;
     const result = await extractFromHtml(
