@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { createAgents } from '../agents';
 import {
   getDefaultGrantedSkillNames,
+  getSkillPermissionsForAgent,
   resolveEffectiveSkills,
 } from '../cli/skills';
 import { loadPluginConfig } from './loader';
@@ -579,5 +580,40 @@ describe('skills_add / skills_remove directives', () => {
       oracle?.config.permission as Record<string, unknown>
     )?.skill as Record<string, unknown> | undefined;
     expect(skillPermissions?.foo).toBe('deny');
+  });
+});
+
+describe('normalized skill permissions', () => {
+  test('a padded wildcard still respects a removal', () => {
+    const list = resolveEffectiveSkills('fixer', [' * '], undefined, [
+      'deepwork',
+    ]);
+    expect(getSkillPermissionsForAgent('fixer', list)).toEqual({
+      '*': 'allow',
+      deepwork: 'deny',
+    });
+  });
+
+  test('padded additions cannot regrant a removed skill', () => {
+    const list = resolveEffectiveSkills(
+      'fixer',
+      [' deepwork '],
+      [' deepwork '],
+      ['deepwork '],
+    );
+    expect(getSkillPermissionsForAgent('fixer', list)).toEqual({ '*': 'deny' });
+  });
+
+  test('removing a padded inherited exclusion lifts it', () => {
+    const list = resolveEffectiveSkills(
+      'fixer',
+      undefined,
+      [' * '],
+      [' !deepwork '],
+      ['! deepwork '],
+    );
+    expect(getSkillPermissionsForAgent('fixer', list)).toEqual({
+      '*': 'allow',
+    });
   });
 });

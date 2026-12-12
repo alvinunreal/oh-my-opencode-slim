@@ -10,21 +10,29 @@ export interface ListFilter {
   deny: readonly string[];
 }
 
-/**
- * Splits a filter list into its allow and deny halves (deny drops the `!`).
- * Entries are trimmed and blanks dropped: these lists are hand-edited
- * config, and an untrimmed `" !name"` would otherwise land in the allow
- * half, silently failing the exclusion open under a `"*"` grant.
- */
+// Normalize before composing lists so removals and exclusions compare the
+// same tokens that the final permission check will see.
+export function normalizeListFilterEntries(items: readonly string[]): string[] {
+  const entries: string[] = [];
+  for (const item of items) {
+    const entry = item.trim();
+    if (entry.startsWith('!')) {
+      const name = entry.slice(1).trim();
+      if (name) entries.push(`!${name}`);
+    } else if (entry) {
+      entries.push(entry);
+    }
+  }
+  return entries;
+}
+
+/** Splits a filter list into its allow and deny halves (deny drops the `!`). */
 export function splitListFilter(items: readonly string[]): ListFilter {
   const allow: string[] = [];
   const deny: string[] = [];
-  for (const item of items) {
-    const entry = item.trim();
-    if (!entry) continue;
+  for (const entry of normalizeListFilterEntries(items)) {
     if (entry.startsWith('!')) {
-      const name = entry.slice(1).trim();
-      if (name) deny.push(name);
+      deny.push(entry.slice(1));
     } else {
       allow.push(entry);
     }
