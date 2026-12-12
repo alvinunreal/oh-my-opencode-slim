@@ -86,7 +86,8 @@ export function trimBlankRuns(input: string): string {
 }
 
 function cleanExtractedText(input: string) {
-  return trimBlankRuns(input);
+  // Same as trimBlankRuns, but a leading <pre> keeps its first-line indent.
+  return trimCodeBlock(input);
 }
 
 function mapOutsideCodeBlocks(
@@ -116,6 +117,17 @@ function mapOutsideCodeBlocks(
     last = end;
     open = undefined;
   }
+  if (open) {
+    // CommonMark: an unclosed fence that opens a line runs to the end.
+    const lineStart = input.lastIndexOf('\n', open.start - 1) + 1;
+    if (/^[^\S\n]{0,3}$/.test(input.slice(lineStart, open.start))) {
+      return (
+        output +
+        transform(input.slice(last, open.start)) +
+        input.slice(open.start)
+      );
+    }
+  }
   return output + transform(input.slice(last));
 }
 
@@ -129,10 +141,10 @@ function trimCodeBlock(input: string): string {
 
 /** A backtick fence longer than any backtick run inside `text`. */
 function codeFence(text: string): string {
-  const longest = Math.max(
-    0,
-    ...(text.match(/`+/g) ?? []).map((run) => run.length),
-  );
+  let longest = 0;
+  for (const match of text.matchAll(/`+/g)) {
+    longest = Math.max(longest, match[0].length);
+  }
   return '`'.repeat(Math.max(3, longest + 1));
 }
 

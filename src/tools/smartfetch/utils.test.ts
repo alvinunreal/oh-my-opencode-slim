@@ -60,6 +60,26 @@ describe('smartfetch/utils', () => {
     );
   });
 
+  test('keeps the indent of a leading code block in text output', async () => {
+    const html =
+      '<html><body><pre><code>  - name: a\n    run: b</code></pre></body></html>';
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+    expect(result.text).toBe('  - name: a\n    run: b');
+    expect(result.markdown).toBe('```\n  - name: a\n    run: b\n```');
+  });
+
+  test('handles code with very many backtick runs', async () => {
+    const code = '`\n'.repeat(1_000_000);
+    const html = `<html><body><pre><code>${code}</code></pre></body></html>`;
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+    expect(result.markdown.startsWith('```\n`\n')).toBe(true);
+  });
+
+  test('cleanFetchedMarkdown leaves an unclosed trailing fence alone', () => {
+    const input = "# 'Title'\n````\n```\n# 'Quoted'";
+    expect(cleanFetchedMarkdown(input)).toBe("# Title\n````\n```\n# 'Quoted'");
+  });
+
   test('extracts article content without boilerplate or joined inline words', async () => {
     const html = `<html><body><nav>NAVTOKENR3</nav><article><h1>Main heading</h1><p><b>line break</b> <script>1</script>C# F#</p><p>${'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(12)}</p></article><footer>FOOTERTOKENR3</footer></body></html>`;
     const result = await extractFromHtml(
