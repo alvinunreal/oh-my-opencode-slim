@@ -152,6 +152,11 @@ function repairJsonNewlines(json: string): string {
         result += '\\n';
       } else if (char === '\r') {
         result += '\\r';
+      } else if (char === '\t') {
+        result += '\\t';
+      } else if (char < ' ') {
+        // JSON forbids every raw control character inside a string.
+        result += `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
       } else {
         result += char;
       }

@@ -234,6 +234,20 @@ describe('parseAssistantState', () => {
       'This is a summary\nwith a newline and escaped "quotes" and \\ backslash.',
     );
   });
+
+  test('repairs raw tabs and other control characters inside strings', () => {
+    const text = [
+      '<interview_state>',
+      '{"summary": "Indent:\tthen\u0001end", "questions": [',
+      '  {"question": "Use\ttabs?", "options": ["yes"]}',
+      ']}',
+      '</interview_state>',
+    ].join('\n');
+    const result = parseStateFromAssistantText(text);
+
+    expect(result.state?.summary).toBe('Indent:\tthen\u0001end');
+    expect(result.state?.questions[0].question).toBe('Use\ttabs?');
+  });
 });
 
 describe('flattenMessage', () => {
