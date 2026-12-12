@@ -15,6 +15,9 @@ keeps no child-job ledger or secondary completion path.
 
 ## Setup and policy
 
+- The server imports `../tui-state` only when the sidebar gate is enabled
+  (or `runtime.sidebarEnabled` on the shared factory), so a sidebar-disabled
+  host never loads the state recorder/projection code.
 - Reduced TUI/registration-only contexts skip server activation. Full setup
   registers the MCP transform before the agent transform. The callbacks capture
   host namespaces and then freeze the finalized managed registry, without forcing

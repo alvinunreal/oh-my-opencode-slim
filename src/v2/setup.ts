@@ -61,11 +61,6 @@ import {
 import { loadMergedOpenCodeConfig } from '../marketplace/preflight';
 import { skillIdsFromResponse } from '../marketplace/skills';
 import type { McpConfig } from '../mcp/types';
-import {
-  collectAgentDisplayNames,
-  recordTuiAgentDisplayNames,
-  withTuiSnapshotBatch,
-} from '../tui-state';
 import { isPluginDisabledByEnv } from '../utils/env';
 import { createEventDirectoryScope } from '../utils/event-directory-scope';
 import { isRecord } from '../utils/guards';
@@ -2495,6 +2490,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // interview config still supplies the bridge's own options.
       const interviewEnabled = featureGates.interview;
       const sidebarEnabled = featureGates.sidebar;
+      const sidebarState = sidebarEnabled
+        ? await import('../tui-state')
+        : undefined;
       const liveRefreshEnabled = featureGates.liveConfigRefresh;
       log('[v2] feature switches', {
         backgroundJobsMode: featureGates.backgroundJobsMode,
@@ -2504,7 +2502,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         updateChecker: featureGates.updateChecker,
       });
       const batchEvent = <T>(operation: () => Promise<T>): Promise<T> =>
-        sidebarEnabled ? withTuiSnapshotBatch(operation) : operation();
+        sidebarState
+          ? sidebarState.withTuiSnapshotBatch(operation)
+          : operation();
       let interviewBridge: V2InterviewBridge | undefined;
       if (interviewEnabled) {
         const { createV2InterviewBridge } = await import('./interview-bridge');
@@ -2707,8 +2707,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         // Finalization publishes the startup sidebar identity snapshot.
         // Refresh reads the same frozen registry identity table.
         if (sidebarEnabled) {
-          recordTuiAgentDisplayNames(
-            collectAgentDisplayNames(registry.identities),
+          sidebarState?.recordTuiAgentDisplayNames(
+            sidebarState.collectAgentDisplayNames(registry.identities),
             directory,
           );
         }

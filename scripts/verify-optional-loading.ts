@@ -121,6 +121,16 @@ const CASES: readonly Case[] = [
     note: 'every optional subsystem off',
   },
   {
+    name: 'sidebar-off',
+    config: { ...baseConfig, tui: true, sidebar: false },
+    note: 'TUI on, sidebar gate closed; server sidebar state stays unloaded',
+  },
+  {
+    name: 'sidebar-on',
+    config: { ...baseConfig, tui: true, sidebar: true },
+    note: 'TUI and sidebar on; server loads the sidebar state module',
+  },
+  {
     name: 'native',
     config: { ...baseConfig, backgroundJobs: { mode: 'native' } },
     note: 'host task delegation only',
@@ -542,6 +552,22 @@ function caseChecks(
         detail: `jsdomLoaded=${result.timing.jsdomLoaded}`,
       });
       break;
+    case 'sidebar-off':
+    case 'sidebar-on': {
+      // tui is true for both; only the sidebar gate differs.
+      const sidebarStateLoaded = (
+        result.coverage?.loadedPackageFiles ?? []
+      ).some((file) => file.includes('tui-state-'));
+      const expected = result.case === 'sidebar-on';
+      checks.push({
+        name: `${result.case} ${
+          expected ? 'loads' : 'leaves unloaded'
+        } the sidebar state chunk`,
+        ok: result.coverage !== null && sidebarStateLoaded === expected,
+        detail: `tui-state loaded=${sidebarStateLoaded}`,
+      });
+      break;
+    }
     case 'native':
       expectTools(
         checks,
