@@ -1620,12 +1620,20 @@ describe('onWarning callback', () => {
       );
 
     write(userConfigDir, {
-      sidebar: { agentNameColor: '#f5a742', modelColor: 'muted' },
+      sidebar: {
+        agentNameColor: '#f5a742',
+        modelColor: 'muted',
+        titleStyle: 'plain',
+      },
     });
-    write(projectConfigDir, { sidebar: { modelColor: 'agent' } });
+    write(projectConfigDir, {
+      sidebar: { modelColor: 'agent', boldAgentNames: true },
+    });
     expect(loadPluginConfig(projectDir).sidebar).toEqual({
       agentNameColor: '#f5a742',
       modelColor: 'agent',
+      titleStyle: 'plain',
+      boldAgentNames: true,
     });
 
     write(projectConfigDir, { sidebar: false });

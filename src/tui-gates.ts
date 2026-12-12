@@ -16,6 +16,7 @@ import {
   MultiplexerConfigSchema,
   type MultiplexerType,
   type SidebarColor,
+  type SidebarTitleStyle,
 } from './config/schema';
 import {
   type PluginConfigSnapshot,
@@ -36,6 +37,10 @@ export interface SidebarConfigState {
   agentNameColor?: SidebarColor;
   /** Optional sidebar-local color override for model labels (`sidebar.modelColor`). */
   modelColor?: SidebarColor;
+  /** Optional presentation for the sidebar title (`sidebar.titleStyle`). */
+  titleStyle?: SidebarTitleStyle;
+  /** Optional bold emphasis for sidebar agent names (`sidebar.boldAgentNames`). */
+  boldAgentNames?: boolean;
   multiplexerType: MultiplexerType;
   /** Active preset name (`config.preset`), undefined when unset. */
   presetName?: string;
@@ -147,6 +152,12 @@ function deriveTuiGates(snapshot: PluginConfigSnapshot): TuiGatesSnapshot {
     ...(sidebarConfig?.modelColor !== undefined
       ? { modelColor: sidebarConfig.modelColor }
       : {}),
+    ...(sidebarConfig?.titleStyle !== undefined
+      ? { titleStyle: sidebarConfig.titleStyle }
+      : {}),
+    ...(sidebarConfig?.boldAgentNames !== undefined
+      ? { boldAgentNames: sidebarConfig.boldAgentNames }
+      : {}),
     multiplexerType: resolveMultiplexerType(config.multiplexer),
     ...(typeof config.preset === 'string' && config.preset.length > 0
       ? { presetName: config.preset }
@@ -249,6 +260,10 @@ export function configStateOfGates(
       ? { agentNameColor: gates.agentNameColor }
       : {}),
     ...(gates.modelColor !== undefined ? { modelColor: gates.modelColor } : {}),
+    ...(gates.titleStyle !== undefined ? { titleStyle: gates.titleStyle } : {}),
+    ...(gates.boldAgentNames !== undefined
+      ? { boldAgentNames: gates.boldAgentNames }
+      : {}),
     multiplexerType: gates.multiplexerType,
     presetName: gates.presetName,
   };
