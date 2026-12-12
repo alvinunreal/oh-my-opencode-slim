@@ -388,6 +388,25 @@ describe('smartfetch/network', () => {
     expect(filename).toBe('report; final.pdf');
   });
 
+  test('does not read parameter text inside a quoted filename', () => {
+    const header =
+      'attachment; filename="report; filename*=UTF-8\'en\'final.pdf"';
+    expect(
+      extractHeaderMetadata(
+        new Headers({ 'content-disposition': header }),
+        'https://example.com/download',
+      ).filename,
+    ).toBe("report; filename_=UTF-8'en'final.pdf");
+    expect(
+      extractHeaderMetadata(
+        new Headers({
+          'content-disposition': `${header}; filename*=UTF-8''actual.pdf`,
+        }),
+        'https://example.com/download',
+      ).filename,
+    ).toBe('actual.pdf');
+  });
+
   test('unescapes quoted pairs in a Content-Disposition filename', () => {
     const filename = extractHeaderMetadata(
       new Headers({
