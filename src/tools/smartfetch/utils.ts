@@ -94,40 +94,54 @@ function mapOutsideCodeBlocks(
   input: string,
   transform: (value: string) => string,
 ) {
-  // Only fence lines close a block, with the same marker and at least the
-  // opening length. Inline runs and shorter fences remain code. The optional
-  // list marker accounts for a fence beginning on the first list-item line.
+  // Fence indentation is relative to its list container, not the document.
+  // Scan lines once so inline runs cannot close a block and nested lists do
+  // not need a second Markdown parser.
   let output = '';
   let last = 0;
   let open:
     | { start: number; marker: string; length: number; indent: number }
     | undefined;
-  const fences =
-    /^( *)((?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm;
-  for (const match of input.matchAll(fences)) {
-    const [, spaces, list, run, info] = match;
-    if (!open) {
-      if (spaces.length > 3 || (run[0] === '`' && info.includes('`'))) continue;
-      open = {
-        start: match.index,
-        marker: run[0],
-        length: run.length,
-        indent: list ? spaces.length + list.length : 0,
-      };
-      continue;
+  const listIndents: number[] = [];
+  for (const match of input.matchAll(/[^\n]*(?:\n|$)/g)) {
+    const line = match[0].replace(/\r?\n$/, '');
+    const spaces = /^ */.exec(line)?.[0].length ?? 0;
+    if (open) {
+      const outdented = line.trim() !== '' && spaces < open.indent;
+      const closing = /^ *(`{3,}|~{3,})[ \t]*$/.exec(line);
+      const closes =
+        closing &&
+        spaces <= open.indent + 3 &&
+        closing[1][0] === open.marker &&
+        closing[1].length >= open.length;
+      if (!outdented && !closes) continue;
+      const end = match.index + (outdented ? 0 : match[0].length);
+      output +=
+        transform(input.slice(last, open.start)) + input.slice(open.start, end);
+      last = end;
+      open = undefined;
+      if (!outdented) continue;
     }
-    const closes =
-      !list &&
-      spaces.length <= open.indent + 3 &&
-      run[0] === open.marker &&
-      run.length >= open.length &&
-      info.trim() === '';
-    if (!closes) continue;
-    const end = match.index + match[0].length;
-    output +=
-      transform(input.slice(last, open.start)) + input.slice(open.start, end);
-    last = end;
-    open = undefined;
+    if (line.trim()) {
+      while (listIndents.length && spaces < listIndents[listIndents.length - 1])
+        listIndents.pop();
+    }
+    let indent = listIndents[listIndents.length - 1] ?? 0;
+    const list = /^( *)((?:[-+*]|\d{1,9}[.)])[ \t]+)(.*)$/.exec(line);
+    let content = line.slice(indent);
+    if (list && spaces - indent <= 3) {
+      indent = spaces + list[2].length;
+      listIndents.push(indent);
+      content = list[3];
+    }
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
+    if (!fence || (fence[1][0] === '`' && fence[2].includes('`'))) continue;
+    open = {
+      start: match.index,
+      marker: fence[1][0],
+      length: fence[1].length,
+      indent,
+    };
   }
   if (open) {
     // An unclosed fence runs through the remaining input.

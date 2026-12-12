@@ -70,6 +70,18 @@ describe('smartfetch/utils', () => {
     }
   });
 
+  test('preserves nested-list code and cleans headings after the list', () => {
+    const input =
+      "- outer\n  - inner\n    ```md\n    # 'Quoted'\n    ```\n\n# 'Outside'";
+    expect(cleanFetchedMarkdown(input)).toBe(
+      input.replace("# 'Outside'", '# Outside'),
+    );
+    const unclosed = "- ```md\n  # 'Quoted'\n\n# 'Outside'";
+    expect(cleanFetchedMarkdown(unclosed)).toBe(
+      unclosed.replace("# 'Outside'", '# Outside'),
+    );
+  });
+
   test('keeps the indent of a leading code block in text output', async () => {
     const html =
       '<html><body><pre><code>  - name: a\n    run: b</code></pre></body></html>';
