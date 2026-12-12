@@ -51,7 +51,7 @@ accuracy gain behind it.
 ### The synthesizer is the safe place for cross-visibility
 
 The council agent already receives every seat response. That is fine,
-because it is a separate tool-less role with no stake in any seat's
+because it is a separate read-only role with no stake in any seat's
 answer, and its report format requires it to surface disagreement rather
 than smooth it away — consensus level (`unanimous | majority | split`),
 agreed points, disagreements and their resolution, remaining uncertainty.

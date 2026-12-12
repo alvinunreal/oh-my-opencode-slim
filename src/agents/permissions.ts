@@ -66,6 +66,7 @@ export function createReadOnlyAgentPermission(): AgentPermission {
     ast_grep_replace: 'deny',
     task: 'deny',
     question: 'deny',
+    execute: 'deny',
     read: 'allow',
     glob: 'allow',
     grep: 'allow',
@@ -74,20 +75,4 @@ export function createReadOnlyAgentPermission(): AgentPermission {
     codesearch: 'allow',
     ast_grep_search: 'allow',
   } as AgentPermission;
-}
-
-/**
- * Strict deny-all permissions for the council synthesis agent.
- *
- * The council agent is text-in/text-out only — it must NOT use any
- * file-inspection tools. Councillors already perform codebase exploration;
- * the council only reconciles their text output.
- */
-export function createSynthesisOnlyPermission(): AgentPermission {
-  return Object.fromEntries(
-    Object.entries(createReadOnlyAgentPermission()).map(([tool, effect]) => [
-      tool,
-      effect === 'allow' ? 'deny' : effect,
-    ]),
-  ) as AgentPermission;
 }

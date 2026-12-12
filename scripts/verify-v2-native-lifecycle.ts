@@ -1996,6 +1996,9 @@ async function councilAndObserver(
 
         // All three seats are held in provider requests. Submit synthesis now
         // and release seats one at a time across native completion barriers.
+        // The joined judge's first provider request is held before its read
+        // tool call, so its read-only tool surface and joined bodies are
+        // observable before any workspace evidence reaches the model.
         await model.wait('council-alpha-ready');
         await model.wait('council-beta-ready');
         await model.wait('council-gamma-ready');
@@ -2014,11 +2017,34 @@ async function councilAndObserver(
         );
         assert(alphaSeat && betaSeat && gammaSeat);
 
+        // The joined judge must read real workspace evidence with its
+        // read-only toolset; councillors never see this sentinel.
+        const workspaceEvidence = 'COUNCIL_WORKSPACE_READ_SENTINEL_7F3D';
+        const evidencePath = path.join(host.workspace, 'council-evidence.txt');
+        await writeFile(
+          evidencePath,
+          `Council synthesis workspace evidence: ${workspaceEvidence}\n`,
+        );
+        for (const marker of [alpha, beta, gamma]) {
+          const [seatRequest] = model.requests.filter(
+            ({ plan }) => plan === marker.slice(9, -1),
+          );
+          assert(seatRequest, 'Missing councillor provider request');
+          assert(
+            !JSON.stringify(seatRequest.body.messages).includes(
+              workspaceEvidence,
+            ),
+            'Councillor prompt contained the judge workspace evidence',
+          );
+        }
+
         const threeSynthesis = model.plan('child', [
           {
-            text: 'COUNCIL_THREE_SYNTHESIS_EVIDENCE',
+            tool: 'read',
+            input: { path: evidencePath },
             hold: 'council-three-synthesis-ready',
           },
+          { text: 'COUNCIL_THREE_SYNTHESIS_EVIDENCE' },
         ]);
         // The request log keys plans by ID, not by the `[HARNESS:<id>]`
         // marker the model sees.
@@ -2088,20 +2114,27 @@ async function councilAndObserver(
             ? true
             : undefined,
         );
+        for (const seat of seats)
+          assert(
+            !renderedText(await host.messages(String(seat.id))).includes(
+              workspaceEvidence,
+            ),
+            `Councillor ${seat.agent} output contained the judge workspace evidence`,
+          );
 
         await model.wait('council-three-synthesis-ready');
-        const threeSynthesisRequests = model.requests
+        const initialSynthesisRequests = model.requests
           .slice(threeOffset)
           .filter(
             ({ body, plan }) =>
               body.model === 'child' && plan === threeSynthesisID,
           );
         assert.equal(
-          threeSynthesisRequests.length,
+          initialSynthesisRequests.length,
           1,
-          'Three-seat Council synthesized more than once',
+          'Three-seat Council started more than one initial synthesis request',
         );
-        const request = threeSynthesisRequests[0].body;
+        const request = initialSynthesisRequests[0].body;
         const text = JSON.stringify(request.messages);
         for (const value of [
           '## Seat: councillor-alpha',
@@ -2116,7 +2149,23 @@ async function councilAndObserver(
             `Missing three-seat synthesis context: ${value}`,
           );
         assert.doesNotMatch(text, /Seats: ses_/);
-        assert.equal(request.tools?.length ?? 0, 0);
+        assert(
+          !text.includes(workspaceEvidence),
+          'Synthesis prompt contained workspace evidence before the read',
+        );
+        const judgeTools = (request.tools ?? []).flatMap(
+          (tool) => tool.function?.name ?? [],
+        );
+        for (const name of ['read', 'glob', 'grep'])
+          assert(
+            judgeTools.includes(name),
+            `Judge synthesis request is missing read-only tool: ${name}`,
+          );
+        for (const name of ['shell', 'edit', 'write', 'subagent', 'question'])
+          assert(
+            !judgeTools.includes(name),
+            `Judge synthesis request exposed denied tool: ${name}`,
+          );
 
         const judges = host
           .children(parent.id)
@@ -2127,14 +2176,50 @@ async function councilAndObserver(
         await host.contains(parent.id, 'COUNCIL_THREE_SYNTHESIS_EVIDENCE');
         await host.contains(parent.id, 'COUNCIL_THREE_SYNTHESIS_LAUNCHED');
         await host.idle(parent.id);
+        await host.idle(String(judge.id));
+        const synthesisSteps = model.requests
+          .slice(threeOffset)
+          .filter(
+            ({ body, plan }) =>
+              body.model === 'child' && plan === threeSynthesisID,
+          );
+        assert(
+          synthesisSteps.length >= 2,
+          'Judge synthesis did not continue after the read tool call',
+        );
+        const initialSynthesisCalls = synthesisSteps.filter(
+          ({ index }) => index === 0,
+        ).length;
         assert.equal(
-          model.requests
-            .slice(threeOffset)
-            .filter(
-              ({ body, plan }) =>
-                body.model === 'child' && plan === threeSynthesisID,
-            ).length,
+          initialSynthesisCalls,
           1,
+          'Three-seat Council started more than one initial synthesis step',
+        );
+        const readFollowUp = synthesisSteps.find(({ index }) => index === 1);
+        assert(
+          readFollowUp,
+          'Judge synthesis did not issue a follow-up request',
+        );
+        assert(
+          readFollowUp.body.messages.some(
+            (message) =>
+              message.role === 'tool' &&
+              JSON.stringify(message.content).includes(workspaceEvidence),
+          ),
+          'Judge follow-up request omitted the read tool result',
+        );
+        const judgeReads = toolParts(
+          await host.messages(String(judge.id)),
+          'read',
+        );
+        assert(
+          judgeReads.some(
+            (part) =>
+              part.state?.status === 'completed' &&
+              part.state.input?.path === evidencePath &&
+              JSON.stringify(part.state.content).includes(workspaceEvidence),
+          ),
+          'Judge read tool did not complete with the workspace evidence',
         );
         assert.equal(host.notices(parent.id, String(judge.id)).length, 1);
         assert.equal(
@@ -2148,7 +2233,9 @@ async function councilAndObserver(
           threeSeatSynthesisHasAllBodies: true,
           historicalNonPrimaryMessageUnchanged: true,
           terminalSeatCountsWithoutSynthesis: [0, 1, 2],
-          synthesisCalls: threeSynthesisRequests.length,
+          initialSynthesisRequests: initialSynthesisRequests.length,
+          synthesisCalls: synthesisSteps.length,
+          judgeReadToolCompleted: true,
         };
       },
     );
@@ -3351,7 +3438,7 @@ async function main() {
       'No external provider or user session; deterministic loopback OpenAI-compatible mock only.',
       'The harness assumes dist is already built; it packs with npm --ignore-scripts and installs the tarball into a throwaway Bun app.',
       'Module cold-loading, cancel transport timeout, stop-versus-prompt races, native continuation while permission/form-waiting, and preset/cache projections require focused source/unit validation. Off mode additionally covers Observer attachment relay with a real PNG request.',
-      'Off-mode Council coverage uses provider gates and native completion admissions: no judge child/request at zero, one, or two terminal seats; one synthesis with all three bodies; refusal when every seat is failed or empty; mixed successful/failed seats; and parent interruption while joining a held seat that then succeeds. No crash/restart or external-provider Council guarantee is claimed.',
+      'Off-mode Council coverage uses provider gates and native completion admissions: no judge child/request at zero, one, or two terminal seats; one initial judge request with all three bodies, then a real read tool call whose result feeds the follow-up request; refusal when every seat is failed or empty; mixed successful/failed seats; and parent interruption while joining a held seat that then succeeds. No crash/restart or external-provider Council guarantee is claimed.',
       'Off mode with preset routing enabled also covers native Explore versus Slim explorer selection, settings and preset binding, including same-ID continuation and an agent switch. Foreign model errors are not induced in this case.',
       'Rendered catalogs cover orchestrator/explorer with this local test preset, across requested default/native/off modes. Other caller roles/presets, disabled-tool matrices, and before/after prompt byte comparisons require parent focused validation.',
       'Omitted background, explicit same-ID follow-ups, and direct child prompts are exercised in every requested mode; the host always returns a running background child.',
