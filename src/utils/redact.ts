@@ -55,8 +55,10 @@ const REDACTION_RULES: RedactionRule[] = [
     replace: maskWhole,
   },
   // Authorization schemes: keep the scheme word, mask the credential.
+  // Scheme names are case-insensitive (RFC 9110 §11.1); lowercase
+  // spellings are common in HTTP/2-normalized header logs.
   {
-    pattern: /\b(?:Bearer|Basic|token|Token)\s+[A-Za-z0-9._+/=-]{8,}/g,
+    pattern: /\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._+/=-]{8,}/gi,
     replace: (match) => {
       const split = match.match(/^(\S+)(\s+)([\s\S]+)$/);
       if (!split) return maskWhole(match);

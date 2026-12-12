@@ -81,6 +81,18 @@ describe('redactSecretsForLog', () => {
     expect(out2).not.toContain(tokenScheme);
   });
 
+  test('masks authorization schemes regardless of case', () => {
+    // Auth schemes are case-insensitive (RFC 9110 §11.1) and HTTP/2
+    // stacks normalize header values' scheme casing in logs, so
+    // lowercase/uppercase spellings must not leak the credential.
+    const credential = 'abcdefghijklmnop';
+    for (const scheme of ['bearer', 'BEARER', 'basic', 'BASIC', 'TOKEN']) {
+      const out = redactSecretsForLog(`authorization: ${scheme} ${credential}`);
+      expect(out).toContain(scheme);
+      expect(out).not.toContain(credential);
+    }
+  });
+
   test('masks ONLY the password in URL credentials (user+host visible)', () => {
     const dsn = 'postgres://deploy:S3cr3tPass_w0rd@db.internal.io:5432/app';
     const out = redactSecretsForLog(`dsn: ${dsn}`);
