@@ -19,7 +19,9 @@ still detects external multiplexer edits, but unchanged files are not parsed
 again. `OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS` overrides the interval (minimum
 10 ms); leave this test knob unset in normal use. `tui: false` also stops the
 server-side sidebar recorder: no state-file writes or parent-hydration
-`session.get` reads.
+`session.get` reads. With either `tui: false` or `sidebar: false`, server setup
+also leaves the sidebar-state implementation unloaded; enabled sidebars retain
+the same file locking, batching and activity semantics.
 `disabled_tools: ["webfetch"]` skips the enhanced implementation. Even when
 enabled, its JSDOM parser stays unloaded until HTML extraction is requested.
 Companion request detection keeps its 250ms interval; its config refresh is a
@@ -69,6 +71,10 @@ hook, tool or utility barrels:
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
   removes its unusable wrapper agents. Each wrapper can omit its generated
   routing prompt without removing the tool.
+- Selected Marketplace packages initialize at startup. With an empty selection,
+  management tools stay registered and resolve one shared service on the first
+  validated, authorized, non-aborted call; failed initialization can be retried.
+  This shifts startup work to first use, not an end-to-end speedup.
 - The image relay loads only for `image_routing: "auto"`. Phase reminders
   require the Slim Orchestrator. Deepwork goal and Council injections load
   only when enabled.
@@ -82,7 +88,8 @@ hook, tool or utility barrels:
   the native `subagent` executor with a cancellable join over the exact seats;
   the host still owns child creation, permissions, completion and recovery.
   Interview and Marketplace retain their gates, with one Interview owner per
-  host.
+  host. The v2 Interview bridge forwards status/execution/text only for sessions
+  it owns or is currently admitting; session deletion always reaches cleanup.
 - Disabled Companion startup uses a small cleanup module. It still disposes
   managers from earlier generations when no state file exists; persisted state
   uses the original manager's locking and pruning path.

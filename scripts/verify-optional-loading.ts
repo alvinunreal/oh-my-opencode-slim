@@ -121,6 +121,16 @@ const CASES: readonly Case[] = [
     note: 'every optional subsystem off',
   },
   {
+    name: 'sidebar-off',
+    config: { ...baseConfig, tui: true, sidebar: false },
+    note: 'TUI on, sidebar gate closed; server sidebar state stays unloaded',
+  },
+  {
+    name: 'sidebar-on',
+    config: { ...baseConfig, tui: true, sidebar: true },
+    note: 'TUI and sidebar on; server loads the sidebar state module',
+  },
+  {
     name: 'native',
     config: { ...baseConfig, backgroundJobs: { mode: 'native' } },
     note: 'host task delegation only',
@@ -197,6 +207,18 @@ const CASES: readonly Case[] = [
       disabled_tools: without(BASE_DISABLED_TOOLS, ['interview_submit_state']),
     },
     note: 'interview subsystem, browser off',
+  },
+  {
+    name: 'marketplace-empty',
+    config: {
+      ...baseConfig,
+      marketplace: { enabled: true },
+      disabled_tools: without(BASE_DISABLED_TOOLS, [
+        'marketplace_inspect',
+        'marketplace_manage',
+      ]),
+    },
+    note: 'Marketplace enabled with no selected packages',
   },
   {
     name: 'webfetch',
@@ -542,6 +564,22 @@ function caseChecks(
         detail: `jsdomLoaded=${result.timing.jsdomLoaded}`,
       });
       break;
+    case 'sidebar-off':
+    case 'sidebar-on': {
+      // tui is true for both; only the sidebar gate differs.
+      const sidebarStateLoaded = (
+        result.coverage?.loadedPackageFiles ?? []
+      ).some((file) => file.includes('tui-state-'));
+      const expected = result.case === 'sidebar-on';
+      checks.push({
+        name: `${result.case} ${
+          expected ? 'loads' : 'leaves unloaded'
+        } the sidebar state chunk`,
+        ok: result.coverage !== null && sidebarStateLoaded === expected,
+        detail: `tui-state loaded=${sidebarStateLoaded}`,
+      });
+      break;
+    }
     case 'native':
       expectTools(
         checks,
@@ -590,6 +628,23 @@ function caseChecks(
           : logs.includes('[companion]')
             ? 'Companion startup log present, no spawn marker'
             : 'no Companion log line; enabled path was not exercised',
+      });
+      break;
+    case 'marketplace-empty':
+      expectTools(
+        checks,
+        'marketplace-empty',
+        ['marketplace_inspect', 'marketplace_manage'],
+        [],
+        registration,
+      );
+      checks.push({
+        name: 'marketplace-empty leaves service and registry runtime cold',
+        ok: (result.coverage?.loadedPackageFiles ?? []).every(
+          (file) =>
+            !file.includes('/service-') && !file.includes('/registry-runtime-'),
+        ),
+        detail: (result.coverage?.loadedPackageFiles ?? []).join(', '),
       });
       break;
     case 'webfetch':

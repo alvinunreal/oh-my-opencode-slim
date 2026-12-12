@@ -281,8 +281,8 @@ function rulesAreHostCanonical(rules: V2PermissionRule[]): boolean {
 /** Real resolved permission maps from the production agent pipeline
  * (createAgents + applyDefaultPermissions — exactly what the bridge's
  * permissionForAgent receives via the config() hook). Council mode is
- * enabled so the councillor (the one built-in that DECLARES a read-only
- * tool set) and the synthesis-only council agent are part of the matrix. */
+ * enabled so the read-only councillor and council agents are part of the
+ * matrix. */
 function builtInAgentPermissionMaps(): Map<string, AgentPermissionMap> {
   const dir = 'v2-perm-rules-matrix';
   RuntimeConfig.reset(dir);
@@ -371,12 +371,40 @@ describe('built-in agent permission-rule derivation matrix', () => {
     }
   });
 
-  test('council (synthesis-only) derives no allow rules', () => {
+  test('council (read-only) derives read-class allow rules with mutator denies', () => {
     const rules = deriveExactPermissionRules(
       maps.get('council') as AgentPermissionMap,
     );
     expect(rules.length).toBeGreaterThan(0);
-    expect(rules.every((rule) => rule.effect !== 'allow')).toBe(true);
+    for (const action of [
+      'read',
+      'glob',
+      'grep',
+      'lsp',
+      'list',
+      'codesearch',
+      'ast_grep_search',
+    ]) {
+      expect(rules).toContainEqual({
+        action,
+        resource: '*',
+        effect: 'allow',
+      });
+    }
+    for (const action of [
+      'shell',
+      'edit',
+      'write',
+      'apply_patch',
+      'subagent',
+      'execute',
+    ]) {
+      expect(rules).toContainEqual({
+        action,
+        resource: '*',
+        effect: 'deny',
+      });
+    }
   });
 
   test('fixer and designer derive question deny rules (default flip)', () => {
@@ -449,6 +477,41 @@ describe('built-in agent permission-rule derivation matrix', () => {
       action: 'grep',
       resource: '*',
       effect: 'allow',
+    });
+  });
+
+  test('council row: applied rules keep read allows and mutator/delegation denies', async () => {
+    const calls: RulesCall[] = [];
+    const bridge = createPermissionRulesBridge(
+      makeSession(async (input) => {
+        calls.push(input as RulesCall);
+        return {};
+      }),
+      {
+        permissionForAgent: (agent) => maps.get(agent),
+        pluginAgents: new Set(maps.keys()),
+      },
+    );
+
+    await bridge.observeSessionCreated(
+      makeChildCreatedEvent({ agent: 'council' }),
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].permissions).toContainEqual({
+      action: 'read',
+      resource: '*',
+      effect: 'allow',
+    });
+    expect(calls[0].permissions).toContainEqual({
+      action: 'edit',
+      resource: '*',
+      effect: 'deny',
+    });
+    expect(calls[0].permissions).toContainEqual({
+      action: 'subagent',
+      resource: '*',
+      effect: 'deny',
     });
   });
 });

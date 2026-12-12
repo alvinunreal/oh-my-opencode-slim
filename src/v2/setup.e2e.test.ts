@@ -687,6 +687,31 @@ describe('createV2Setup e2e', () => {
     expect(calls.disposed.length).toBeGreaterThan(0);
   }, 20_000);
 
+  test('interview tool uses the injected bridge service and fences after disposal', async () => {
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const cleanup = await createV2Setup()(ctx);
+    const tool = calls.toolAdds.find(
+      (candidate) => candidate.name === 'interview_submit_state',
+    );
+    if (!tool) throw new Error('interview_submit_state was not registered');
+    const input = { state: { summary: 'Spec', questions: [] } };
+    const toolContext = { sessionID: 'ses_no_interview', messageID: 'msg_1' };
+    try {
+      // The setup injected the eager bridge service, so the resolver reaches
+      // the interview domain and rejects for lack of an active interview.
+      await expect(tool.execute(input, toolContext)).resolves.toEqual({
+        content: '⎔ Interview state rejected: no active interview',
+      });
+    } finally {
+      await cleanup();
+    }
+    // The bridge (and its closed per-session server) is disposed; a stale
+    // tool definition must not restart it.
+    await expect(tool.execute(input, toolContext)).rejects.toThrow(
+      'interview service unavailable',
+    );
+  }, 20_000);
+
   test('session preset RPC and native execute bind one captured team before progress and first prompt', async () => {
     for (const [agentName, model, builtin] of [
       [

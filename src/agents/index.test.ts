@@ -1326,7 +1326,7 @@ describe('tool permissions', () => {
     ).toBe('deny');
   });
 
-  test('council agent has synthesis-only (deny-all) permissions', () => {
+  test('council agent has read-only permissions', () => {
     const agents = createAgents(
       runtimeFor({
         council: councilConfig(),
@@ -1335,23 +1335,37 @@ describe('tool permissions', () => {
     const council = agents.find((a) => a.name === 'council');
     const permission = council?.config.permission as Record<string, string>;
     expect(permission['*']).toBe('deny');
-    expect(permission.read).toBe('deny');
-    expect(permission.glob).toBe('deny');
-    expect(permission.grep).toBe('deny');
-    expect(permission.ast_grep_search).toBe('deny');
-    expect(permission.codesearch).toBe('deny');
-    expect(permission.lsp).toBe('deny');
-    expect(permission.list).toBe('deny');
+    expect(permission.read).toBe('allow');
+    expect(permission.glob).toBe('allow');
+    expect(permission.grep).toBe('allow');
+    expect(permission.ast_grep_search).toBe('allow');
+    expect(permission.codesearch).toBe('allow');
+    expect(permission.lsp).toBe('allow');
+    expect(permission.list).toBe('allow');
     expect(permission.bash).toBe('deny');
     expect(permission.edit).toBe('deny');
     expect(permission.write).toBe('deny');
     expect(permission.apply_patch).toBe('deny');
     expect(permission.ast_grep_replace).toBe('deny');
+    expect(permission.execute).toBe('deny');
     expect(permission.task).toBe('deny');
     expect(permission.question).toBe('deny');
     expect(permission.task_status).toBe('deny');
-    // Drift guard: the source map has no allow entries at all.
-    expect(Object.values(permission)).not.toContain('allow');
+    // Drift guard: nothing beyond the declared read-class set may be allowed.
+    expect(
+      Object.entries(permission)
+        .filter(([, effect]) => effect === 'allow')
+        .map(([tool]) => tool)
+        .sort(),
+    ).toEqual([
+      'ast_grep_search',
+      'codesearch',
+      'glob',
+      'grep',
+      'list',
+      'lsp',
+      'read',
+    ]);
   });
 
   test('observer remains read-only after default permissions are applied', () => {
@@ -1616,9 +1630,13 @@ describe('generated default permission availability', () => {
     // The default allow grant is dead config; the factory deny stays.
     expect(Object.hasOwn(councillor, 'ast_grep_search')).toBe(false);
     expect(councillor.ast_grep_replace).toBe('deny');
-    // The synthesis agent's deny stance is not an allow and survives.
+    // The council agent's factory READ-ONLY map follows the same rules: the
+    // read-class allow grant is dead config; the wildcard read deny and the
+    // explicit mutator denies stay.
     const council = permissionsOf(agents, 'council');
-    expect(council.ast_grep_search).toBe('deny');
+    expect(council['*']).toBe('deny');
+    expect(council.read).toBe('allow');
+    expect(Object.hasOwn(council, 'ast_grep_search')).toBe(false);
     expect(council.ast_grep_replace).toBe('deny');
     // No non-primary gains a dead allow either.
     for (const name of ['fixer', 'reviewer']) {

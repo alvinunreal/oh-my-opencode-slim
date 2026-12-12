@@ -7,7 +7,7 @@ Core plugin implementation for **oh-my-opencode-slim**, providing:
 - OpenCode v2 plugin export `{ id, setup }` (`plugin.ts`), built for the root and `./server` entries
 - Terminal User Interface (TUI) sidebar plugin for agent status display (`tui.ts`)
 - Client-side multiplexer pane lifecycle, wired only from the TUI entry (`src/multiplexer/client/`)
-- TUI state persistence and synchronization across sessions (`tui-state.ts`)
+- TUI state persistence and synchronization across sessions (`tui-state.ts`), imported lazily only when the sidebar gate is enabled
 - Three-level TUI `/preset` manager (`v2/preset-manager.ts`)
 - Emergency kill-all for running subagents (`tui-kill.ts`)
 - Installer-managed plugin-entry marker (`plugin-entry.ts`)
@@ -53,7 +53,7 @@ OpenCode Core → Plugin Initialization (index.ts)
 | `tui.ts` | TUI sidebar plugin for agent model display; wires the client-side multiplexer pane lifecycle | tui-state.ts, config constants, multiplexer/client |
 | `tui-host-sessions.ts` | In-memory projection of host session history and activity for the sidebar | tui-state.ts, v2/team-display.ts |
 | `tui-gates.ts` | Render-stack-free config gate read (`readTuiGates`/`readConfigState`); re-exported by `tui.ts`. Needed by the thin v2 entry so `tui: false` never loads OpenTUI/Solid | config/snapshot, config/schema, multiplexer/client/tui-wiring |
-| `tui-state.ts` | Persistent state management for TUI | Node.js fs/promises, os module |
+| `tui-state.ts` | Persistent TUI state; imported lazily only when the sidebar gate is enabled | Node.js fs/promises, os module |
 | `v2/preset-manager.ts` | Three-level `/preset` manager (preset list → agents → agent edit) using `ui.dialog` | tools/preset-switch.ts, config loader/constants |
 | `plugin-entry.ts` | Installer-managed plugin entry marker and `PluginEntry` type | none |
 | `health-check.ts` | Init health-check thresholds and disabled-tool-aware minimum tool count | none (kept internal, not re-exported) |
@@ -191,7 +191,7 @@ Key event flows:
 ### Cross-Directory Flow
 
 1. **Plugin Initialization**: `src/index.ts` imports and composes the server-side subsystems; the TUI entry composes its own sidebar and pane-lifecycle wiring
-2. **State Synchronization**: TUI state in `src/tui-state.ts` is updated during plugin init and message events
+2. **State Synchronization**: TUI state in `src/tui-state.ts` is updated during plugin init and message events when the sidebar gate is enabled
 3. **UI Integration**: TUI plugin in `src/tui.ts` reads state and renders sidebar
 4. **Event Propagation**: Events flow from OpenCode → plugin handlers → subsystems → state updates
 

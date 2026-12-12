@@ -9,6 +9,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { MarketplaceBusyError } from '../marketplace/errors';
 import { acquireMarketplaceLease } from '../marketplace/lease';
 import { getMarketplacePaths } from '../marketplace/paths';
 import { MarketplaceService } from '../marketplace/service';
@@ -68,6 +69,10 @@ function fixture() {
   return { calls, committed, service: service as never };
 }
 
+function serviceFactory(service: unknown): () => Promise<never> {
+  return async () => service as never;
+}
+
 describe('marketplace tools', () => {
   test('list and mutation results omit prompts while show retains them', async () => {
     const root = mkdtempSync(join(tmpdir(), 'marketplace-tool-summary-'));
@@ -99,7 +104,9 @@ describe('marketplace tools', () => {
     try {
       const file = join(root, 'bundle.json');
       writeFileSync(file, JSON.stringify(makeBundle('1.0.0')));
-      const tools = createMarketplaceTools({ service });
+      const tools = createMarketplaceTools({
+        service: serviceFactory(service),
+      });
       const context = { agent: 'orchestrator' } as never;
       const imported = await tools.marketplace_manage.execute(
         { action: 'import', target: file },
@@ -151,7 +158,9 @@ describe('marketplace tools', () => {
     let released = false;
     jest.useFakeTimers();
     try {
-      const inspect = createMarketplaceTools({ service }).marketplace_inspect;
+      const inspect = createMarketplaceTools({
+        service: serviceFactory(service),
+      }).marketplace_inspect;
       let settled = false;
       const result = inspect.execute({ action: 'status' }, {
         agent: 'orchestrator',
@@ -164,7 +173,10 @@ describe('marketplace tools', () => {
           settled = true;
         },
       );
-      await Promise.resolve();
+      for (let i = 0; i < 30 && jest.getTimerCount() === 0; i++) {
+        await Promise.resolve();
+      }
+      expect(jest.getTimerCount()).toBeGreaterThan(0);
       expect(settled).toBe(false);
       owner.release();
       released = true;
@@ -188,12 +200,17 @@ describe('marketplace tools', () => {
       );
       let configReleased = false;
       try {
-        const manage = createMarketplaceTools({ service }).marketplace_manage;
+        const manage = createMarketplaceTools({
+          service: serviceFactory(service),
+        }).marketplace_manage;
         const change = manage.execute(
           { action: 'disable', target: 'team/blocked' },
           { agent: 'orchestrator' } as never,
         );
-        await Promise.resolve();
+        for (let i = 0; i < 30 && jest.getTimerCount() === 0; i++) {
+          await Promise.resolve();
+        }
+        expect(jest.getTimerCount()).toBeGreaterThan(0);
         configOwner.assertCurrent();
         configOwner.release();
         configReleased = true;
@@ -211,7 +228,10 @@ describe('marketplace tools', () => {
           agent: 'orchestrator',
           abort: abort.signal,
         } as never);
-        await Promise.resolve();
+        for (let i = 0; i < 30 && jest.getTimerCount() === 0; i++) {
+          await Promise.resolve();
+        }
+        expect(jest.getTimerCount()).toBeGreaterThan(0);
         abort.abort(new Error('cancelled'));
         await expect(cancelled).rejects.toThrow('cancelled');
         secondOwner.assertCurrent();
@@ -290,7 +310,9 @@ describe('marketplace tools', () => {
       jest.advanceTimersByTime(20);
     };
     try {
-      const manage = createMarketplaceTools({ service }).marketplace_manage;
+      const manage = createMarketplaceTools({
+        service: serviceFactory(service),
+      }).marketplace_manage;
       const result = manage.execute(
         { action: 'update', target: 'team/lease' },
         { agent: 'orchestrator' } as never,
@@ -325,7 +347,7 @@ describe('marketplace tools', () => {
   test('exposes fixed action enum schemas and orchestrator alias guard', async () => {
     const { service } = fixture();
     const tools = createMarketplaceTools({
-      service,
+      service: serviceFactory(service),
       orchestratorIdentities: new Set(['workflow-lead']),
       cwd: '/project',
     });
@@ -364,7 +386,7 @@ describe('marketplace tools', () => {
   test('uses live finalized identity and rejects calls before registry readiness', async () => {
     let finalized = false;
     const tools = createMarketplaceTools({
-      service: fixture().service,
+      service: serviceFactory(fixture().service),
       getOrchestratorIdentities: () => {
         if (!finalized) throw new Error('not ready');
         return new Set(['orchestrator', 'host-lead']);
@@ -398,7 +420,7 @@ describe('marketplace tools', () => {
     expect(identities).toEqual(new Set(['orchestrator']));
 
     const tools = createMarketplaceTools({
-      service: fixture().service,
+      service: serviceFactory(fixture().service),
       getOrchestratorIdentities: () => identities,
     });
     const inspect = tools.marketplace_inspect as unknown as {
@@ -425,7 +447,7 @@ describe('marketplace tools', () => {
     expect(identities).toEqual(new Set(['Lead']));
 
     const tools = createMarketplaceTools({
-      service: fixture().service,
+      service: serviceFactory(fixture().service),
       getOrchestratorIdentities: () => identities,
     });
     const inspect = tools.marketplace_inspect as unknown as {
@@ -449,7 +471,10 @@ describe('marketplace tools', () => {
 
   test('management adapters resolve files against cwd and never claim reload', async () => {
     const { calls, service } = fixture();
-    const tools = createMarketplaceTools({ service, cwd: '/project' });
+    const tools = createMarketplaceTools({
+      service: serviceFactory(service),
+      cwd: '/project',
+    });
     const manage = tools.marketplace_manage as unknown as {
       execute(args: never, ctx: never): Promise<string>;
     };
@@ -479,7 +504,9 @@ describe('marketplace tools', () => {
   });
 
   test('rejects blank targets at execution even if a caller bypasses schema parsing', async () => {
-    const tools = createMarketplaceTools({ service: fixture().service });
+    const tools = createMarketplaceTools({
+      service: serviceFactory(fixture().service),
+    });
     const manage = tools.marketplace_manage as unknown as {
       execute(args: never, ctx: never): Promise<string>;
     };
@@ -493,7 +520,7 @@ describe('marketplace tools', () => {
 
   test('requires acknowledgement before global uninstall', async () => {
     const { calls, service } = fixture();
-    const tools = createMarketplaceTools({ service });
+    const tools = createMarketplaceTools({ service: serviceFactory(service) });
     const manage = tools.marketplace_manage as unknown as {
       execute(args: never, ctx: never): Promise<string>;
     };
@@ -528,7 +555,9 @@ describe('marketplace tools', () => {
   });
 
   test('declares acknowledgement as a plain optional boolean', () => {
-    const tools = createMarketplaceTools({ service: fixture().service });
+    const tools = createMarketplaceTools({
+      service: serviceFactory(fixture().service),
+    });
     const ack = tools.marketplace_manage.args.acknowledge_other_projects;
     // Locks the #1471 fix: z.literal(true) rejects false here and emits
     // const:true, which Gemini rejects with HTTP 400.
@@ -546,7 +575,7 @@ describe('marketplace tools', () => {
 
   test('routes activation scope and rejects scope for unrelated actions', async () => {
     const { calls, service } = fixture();
-    const tools = createMarketplaceTools({ service });
+    const tools = createMarketplaceTools({ service: serviceFactory(service) });
     const manage = tools.marketplace_manage as unknown as {
       execute(args: never, ctx: never): Promise<string>;
     };
@@ -566,10 +595,16 @@ describe('marketplace tools', () => {
   });
 
   test.each(['install', 'update'] as const)(
-    'passes the abort signal to remote %s and does not commit when aborted',
+    'rejects an aborted remote %s before constructing the service',
     async (action) => {
       const { calls, committed, service } = fixture();
-      const tools = createMarketplaceTools({ service });
+      let factoryCalls = 0;
+      const tools = createMarketplaceTools({
+        service: async () => {
+          factoryCalls += 1;
+          return service;
+        },
+      });
       const manage = tools.marketplace_manage as unknown as {
         execute(args: never, ctx: never): Promise<string>;
       };
@@ -581,9 +616,124 @@ describe('marketplace tools', () => {
           { action, target: 'author/package' } as never,
           { agent: 'orchestrator', abort: controller.signal } as never,
         ),
-      ).rejects.toThrow(`${action} aborted before commit`);
-      expect(calls).toEqual([[action, 'author/package', controller.signal]]);
+      ).rejects.toThrow('aborted');
+      expect(factoryCalls).toBe(0);
+      expect(calls).toEqual([]);
       expect(committed).toEqual([]);
     },
   );
+
+  test('constructs the service only after validation, authorization, and abort checks', async () => {
+    let factoryCalls = 0;
+    const tools = createMarketplaceTools({
+      service: async () => {
+        factoryCalls++;
+        return fixture().service;
+      },
+    });
+    const inspect = tools.marketplace_inspect as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+    const manage = tools.marketplace_manage as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+
+    await expect(
+      inspect.execute({ action: 'list' } as never, { agent: 'fixer' } as never),
+    ).rejects.toThrow('only to the orchestrator');
+    await expect(
+      inspect.execute(
+        { action: 'show' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('show requires a nonblank target');
+    await expect(
+      inspect.execute(
+        { action: 'list', target: 'x' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('does not accept a target');
+    await expect(
+      manage.execute(
+        { action: 'enable', target: '   ' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('nonblank');
+    await expect(
+      manage.execute(
+        { action: 'install', target: 'author/package', scope: 'user' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('scope is only supported by enable and disable');
+    await expect(
+      manage.execute(
+        { action: 'uninstall', target: 'author/package' } as never,
+        { agent: 'orchestrator' } as never,
+      ),
+    ).rejects.toThrow('acknowledge_other_projects: true');
+
+    const aborted = new AbortController();
+    aborted.abort(new Error('aborted before construction'));
+    await expect(
+      inspect.execute(
+        { action: 'list' } as never,
+        { agent: 'orchestrator', abort: aborted.signal } as never,
+      ),
+    ).rejects.toThrow('aborted before construction');
+    await expect(
+      manage.execute(
+        { action: 'enable', target: 'author/package' } as never,
+        { agent: 'orchestrator', abort: aborted.signal } as never,
+      ),
+    ).rejects.toThrow('aborted before construction');
+
+    expect(factoryCalls).toBe(0);
+  });
+
+  test('reuses one service across lease retries within an execution', async () => {
+    let factoryCalls = 0;
+    let listCalls = 0;
+    const stored = {
+      manifest: { id: 'x', version: '1.0.0', displayName: 'Example' },
+      source: { kind: 'in-memory', label: 'test' },
+      digest: 'digest',
+    };
+    const service = {
+      list: () => {
+        listCalls++;
+        if (listCalls === 1) throw new MarketplaceBusyError('busy');
+        return [stored];
+      },
+    } as never;
+    const inspect = createMarketplaceTools({
+      service: async () => {
+        factoryCalls++;
+        return service;
+      },
+    }).marketplace_inspect as unknown as {
+      execute(args: never, ctx: never): Promise<string>;
+    };
+
+    jest.useFakeTimers();
+    try {
+      const result = inspect.execute(
+        { action: 'list' } as never,
+        {
+          agent: 'orchestrator',
+        } as never,
+      );
+      for (let i = 0; i < 30 && jest.getTimerCount() === 0; i++) {
+        await Promise.resolve();
+      }
+      expect(jest.getTimerCount()).toBeGreaterThan(0);
+      jest.advanceTimersByTime(20);
+      expect(JSON.parse(await result)).toMatchObject([
+        { id: 'x', version: '1.0.0', name: 'Example' },
+      ]);
+      expect(factoryCalls).toBe(1);
+      expect(listCalls).toBe(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

@@ -81,6 +81,18 @@ describe('redactSecretsForLog', () => {
     expect(out2).not.toContain(tokenScheme);
   });
 
+  test('masks authorization schemes regardless of case', () => {
+    // Auth schemes are case-insensitive (RFC 9110 §11.1) and HTTP/2
+    // stacks normalize header values' scheme casing in logs, so
+    // lowercase/uppercase spellings must not leak the credential.
+    const credential = 'abcdefghijklmnop';
+    for (const scheme of ['bearer', 'BEARER', 'basic', 'BASIC', 'TOKEN']) {
+      const out = redactSecretsForLog(`authorization: ${scheme} ${credential}`);
+      expect(out).toContain(scheme);
+      expect(out).not.toContain(credential);
+    }
+  });
+
   test('masks ONLY the password in URL credentials (user+host visible)', () => {
     const dsn = 'postgres://deploy:S3cr3tPass_w0rd@db.internal.io:5432/app';
     const out = redactSecretsForLog(`dsn: ${dsn}`);
@@ -91,6 +103,39 @@ describe('redactSecretsForLog', () => {
     // scheme://user@ without a password is untouched.
     const plain = 'postgres://deploy@db.internal.io:5432/app';
     expect(redactSecretsForLog(`dsn: ${plain}`)).toBe(`dsn: ${plain}`);
+  });
+
+  test('host:port URLs with @ in path/query/fragment are not credentials', () => {
+    // No userinfo here: the colon introduces a port, and the @ sits in
+    // the path (Vite-style /@vite/client), query, or fragment. The URL
+    // rule must not read "5173/" as a password and mask the port away.
+    const cases = [
+      'fetch failed http://localhost:5173/@vite/client (ECONNREFUSED)',
+      'see https://example.com:8080/@user/profile',
+      'redirect https://example.com:8080/login?next=@me',
+      'anchor https://example.com:8080/docs#@section',
+      'ipv6 http://[::1]:5173/@vite/client',
+      'http://127.0.0.1:8080?user=@me',
+      'https://example.com:8080#@section',
+    ];
+    for (const text of cases) {
+      expect(redactSecretsForLog(text)).toBe(text);
+    }
+    // Percent-encoded delimiters inside a real password stay masked:
+    // RFC 3986 userinfo carries / ? # only in encoded form.
+    const encoded = 'https://user:p%40ss%2Fword@example.com/path';
+    const out = redactSecretsForLog(`creds ${encoded}`);
+    expect(out).not.toContain('p%40ss%2Fword');
+    expect(out).toContain('@example.com/path');
+  });
+
+  test('still masks malformed credentials with raw delimiters', () => {
+    for (const password of ['pa/ss', 'pa?ss', 'pa#ss', '1234/ss', '5173']) {
+      const url = `https://user:${password}@example.com`;
+      expect(redactSecretsForLog(url)).toBe('https://user:…@example.com');
+    }
+    const nested = 'http://localhost:5173/?to=https://user:pass@example.com';
+    expect(redactSecretsForLog(nested)).toBe(nested.replace('pass', '…'));
   });
 
   test('masks generic long opaque runs (32+ chars)', () => {

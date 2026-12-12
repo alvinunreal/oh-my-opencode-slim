@@ -105,7 +105,7 @@ describe('Council native seat join', () => {
     },
   );
 
-  test('waits for every distinct seat before reading and preserves order', async () => {
+  test('waits for every distinct seat once and renders first-reference order', async () => {
     const order: string[] = [];
     const host = fakeHost({
       get: ({ path: { id } }) => {
@@ -129,7 +129,7 @@ describe('Council native seat join', () => {
       context(),
     )) as { prompt: string };
     expect(result.prompt).toBe(
-      `Question?\n\n## Seat: ${LABEL}\n${ANSWER}\n\n## Seat: councillor-beta\nBeta answer.\n\n## Seat: ${LABEL}\n${ANSWER}`,
+      `Question?\n\n## Seat: ${LABEL}\n${ANSWER}\n\n## Seat: councillor-beta\nBeta answer.`,
     );
     expect(order.slice(0, 2)).toEqual([`get:${CHILD}`, `get:${BETA}`]);
     expect(order.filter((entry) => entry.startsWith('wait:'))).toEqual([

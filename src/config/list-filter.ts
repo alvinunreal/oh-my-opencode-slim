@@ -10,14 +10,34 @@ export interface ListFilter {
   deny: readonly string[];
 }
 
+// Normalize before composing lists so removals and exclusions compare the
+// same tokens that the final permission check will see.
+export function normalizeListFilterEntries(items: readonly string[]): string[] {
+  const entries: string[] = [];
+  for (const item of items) {
+    const entry = item.trim();
+    if (entry.startsWith('!')) {
+      const name = entry.slice(1).trim();
+      if (name) entries.push(`!${name}`);
+    } else if (entry) {
+      entries.push(entry);
+    }
+  }
+  return entries;
+}
+
 /** Splits a filter list into its allow and deny halves (deny drops the `!`). */
 export function splitListFilter(items: readonly string[]): ListFilter {
-  return {
-    allow: items.filter((item) => !item.startsWith('!')),
-    deny: items
-      .filter((item) => item.startsWith('!'))
-      .map((item) => item.slice(1)),
-  };
+  const allow: string[] = [];
+  const deny: string[] = [];
+  for (const entry of normalizeListFilterEntries(items)) {
+    if (entry.startsWith('!')) {
+      deny.push(entry.slice(1));
+    } else {
+      allow.push(entry);
+    }
+  }
+  return { allow, deny };
 }
 
 /**
