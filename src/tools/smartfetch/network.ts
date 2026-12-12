@@ -397,17 +397,42 @@ export function isGenericBinaryMime(contentType: string) {
 
 function parseFilenameFromContentDisposition(value: string | null) {
   if (!value) return undefined;
-  const utf8 = value.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
-  if (utf8?.[1]) {
-    try {
-      return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, ''));
-    } catch {
-      // ignore invalid encoding
+  // Split only at parameter boundaries, never at semicolons in quoted strings.
+  const parameters: string[] = [];
+  let start = 0;
+  let quoted = false;
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index];
+    if (quoted && char === '\\') index++;
+    else if (char === '"') quoted = !quoted;
+    else if (char === ';' && !quoted) {
+      parameters.push(value.slice(start, index));
+      start = index + 1;
     }
   }
-  const basic = value.match(/filename\s*=\s*("?)([^";]+)\1/i);
-  if (basic?.[2]) return basic[2].trim();
-  return undefined;
+  if (quoted) return undefined;
+  parameters.push(value.slice(start));
+  let filename: string | undefined;
+  for (const parameter of parameters.slice(1)) {
+    const match = /^\s*(filename\*?)\s*=\s*(.*?)\s*$/i.exec(parameter);
+    if (!match) continue;
+    const raw = match[2];
+    const text =
+      raw.startsWith('"') && raw.endsWith('"')
+        ? raw.slice(1, -1).replace(/\\(.)/g, '$1').trim()
+        : raw;
+    if (match[1].toLowerCase() === 'filename*') {
+      // RFC 8187: charset'language'percent-encoded value.
+      const extended = /^UTF-8'[^']*'(.+)$/i.exec(text);
+      if (!extended) continue;
+      try {
+        return decodeURIComponent(extended[1]);
+      } catch {
+        // An invalid extended value falls back to the basic filename.
+      }
+    } else if (text) filename ??= text;
+  }
+  return filename;
 }
 
 function inferFilenameFromUrl(url: string) {
