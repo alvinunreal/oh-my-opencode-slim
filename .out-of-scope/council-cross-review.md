@@ -18,10 +18,10 @@ Measured finding-level overlap between reviewers:
 | Same model, different context | ~60% |
 | Different models | 37–46% |
 
-Seats on different models are seeing materially different things. A
-three-seat council is *already* the mix of differently-biased reviewers
-that does the work. What has not been demonstrated is that feeding one
-seat another seat's answer improves on that.
+Seats on different models reported partly different findings. This supports
+complementarity, not a universal seat count; three seats remain a configurable
+starting point. What has not been demonstrated is that feeding one seat
+another seat's answer improves on that.
 
 ### Cross-review is not the intervention that was tested
 
