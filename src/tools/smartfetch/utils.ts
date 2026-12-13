@@ -48,10 +48,23 @@ export function withJsdomCssParsingErrorsSuppressed<T>(
   return fn(vc);
 }
 
+// Han, Hiragana, and Katakana text is not whitespace-delimited, so each
+// character counts as one word; otherwise a long Chinese or Japanese
+// article counts as a single word and trips the short-content quality
+// signals in detectQualitySignals.
+const CJK_CHARACTERS =
+  /[[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]&&\p{Letter}]/gv;
+
 export function wordCount(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
-  return trimmed.split(/\s+/).length;
+  const cjkCount = trimmed.match(CJK_CHARACTERS)?.length ?? 0;
+  if (cjkCount === 0) return trimmed.split(/\s+/).length;
+  const rest = trimmed.replace(CJK_CHARACTERS, ' ').trim();
+  const restCount = rest
+    ? rest.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length
+    : 0;
+  return cjkCount + restCount;
 }
 
 function byteLength(text: string) {
