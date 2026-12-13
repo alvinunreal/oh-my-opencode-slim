@@ -147,8 +147,13 @@ export function interpolateEnvironmentVariables(value: string): string {
   );
 }
 
-/** Escape interpolated values inside JSON strings, preserving raw JSON tokens. */
-function interpolateJsonEnvironmentVariables(source: string): string {
+/**
+ * Escape interpolated values inside JSON strings, preserving raw JSON tokens.
+ * Shared with the doctor check so it parses config text exactly like the
+ * loader: an env value containing quotes, backslashes, or newlines must not
+ * be misdiagnosed as invalid JSON.
+ */
+export function interpolateJsonEnvironmentVariables(source: string): string {
   return source.replace(/"(?:\\.|[^"\\])*"|\{env:[^}]+\}/g, (token) =>
     token.startsWith('"')
       ? token.replace(/\{env:[^}]+\}/g, (placeholder) =>

@@ -9,7 +9,7 @@ import { parseJsonConfigText } from '../config/jsonc';
 import { repairLegacyExplorerMcps } from '../config/legacy-preset-defaults';
 import {
   findPluginConfigPaths,
-  interpolateEnvironmentVariables,
+  interpolateJsonEnvironmentVariables,
   mergePluginConfigs,
   normalizeDisabledArrayKeys,
   reportUnknownCouncilKeys,
@@ -138,7 +138,7 @@ function checkConfigFile(
     // invalid JSON (matches the loader's behavior).
     const content = fs.readFileSync(configPath, 'utf-8').replace(/^\uFEFF/, '');
     const rawConfig = parseJsonConfigText(
-      interpolateEnvironmentVariables(stripComments(content)),
+      interpolateJsonEnvironmentVariables(stripComments(content)),
     );
     validateExplicitHostConfig(rawConfig);
     // Normalize disabled_* keys exactly like the loader does before schema
