@@ -2105,11 +2105,9 @@ describe('createV2Setup e2e', () => {
     };
     await Bun.write(configPath, JSON.stringify(pluginConfig));
     RuntimeConfig.reset(projectDir);
-    RuntimeConfig.init(
-      projectDir,
-      pluginConfig as never,
-      'v2',
-    ).setRuntimePreset('runtime-choice');
+    RuntimeConfig.init(projectDir, pluginConfig as never).setRuntimePreset(
+      'runtime-choice',
+    );
 
     const mcpInventory: Array<[string, Record<string, unknown>]> = [
       ['host-tool', { type: 'local', command: ['host-tool'] }],

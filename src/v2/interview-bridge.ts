@@ -7,10 +7,7 @@ import type { createInterviewService } from '../interview/service';
 import type { InterviewMessage } from '../interview/types';
 import { log } from '../utils/logger';
 import { createSessionListShim, resolveV2Directory } from './client-shim';
-import {
-  createInternalSyntheticMessageID,
-  recordInternalAdmission,
-} from './internal-admissions';
+import { admitInternalSynthetic } from './internal-admissions';
 import { resolveV2EventPayload } from './runtime-profiles';
 import {
   createSessionSubmit,
@@ -138,11 +135,8 @@ export function createV2InterviewBridge(
       if (typeof methods.synthetic !== 'function') {
         throw new Error('session.synthetic is unavailable');
       }
-      const id = createInternalSyntheticMessageID();
-      recordInternalAdmission(sessionID, id);
-      await methods.synthetic({
+      await admitInternalSynthetic(methods, {
         sessionID,
-        id,
         text,
         description: 'Interview update',
         resume: true,
@@ -165,7 +159,7 @@ export function createV2InterviewBridge(
     },
   };
 
-  const pluginContext = { directory: resolveV2Directory(ctx) } as never;
+  const pluginContext = { directory: resolveV2Directory(ctx) };
   const manager = createInterviewManager(
     pluginContext,
     { interview: config } as PluginConfig,
@@ -173,7 +167,6 @@ export function createV2InterviewBridge(
       runtime,
       sessionClient: { list: createSessionListShim(methods) } as never,
       server: options.server,
-      hostFlavor: 'v2',
     },
   );
   const { service } = manager;

@@ -306,12 +306,7 @@ async function runKillAllFlow(ctx: {
       { visibleSessionID: visible, session: ctx.data?.session },
       0,
     );
-    const result = await killAllRunningSubagents(
-      ctx.client,
-      snapshot,
-      visible,
-      directory,
-    );
+    const result = await killAllRunningSubagents(ctx.client, snapshot, visible);
     ctx.ui?.toast?.show?.({
       message: killAllSummaryMessage(result),
     });
@@ -364,7 +359,7 @@ export async function runSetup(
   if (isPluginDisabledByEnv()) return;
 
   const directory = ctx.location?.directory ?? process.cwd();
-  const gatesRead = readTuiGates(directory, 'v2');
+  const gatesRead = readTuiGates(directory);
   if (!gatesRead.gates.tuiEnabled) {
     log('[v2][tui] tui disabled by config (tui: false); registering nothing');
     return undefined;

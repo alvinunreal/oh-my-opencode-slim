@@ -71,7 +71,7 @@ export interface HostConfigSnapshot {
 const registry = new Map<string, RuntimeConfig>();
 const reloadState = new Map<
   string,
-  { hostFlavor?: string; preset: string | null; switchedModels: Set<string> }
+  { preset: string | null; switchedModels: Set<string> }
 >();
 
 const DEFAULT_MULTIPLEXER: MultiplexerConfig =
@@ -139,10 +139,7 @@ export class RuntimeConfig {
   /** Cache-safety marker: never expose volatile text for prompt assembly. */
   readonly isCacheSafe = true as const;
 
-  private constructor(
-    private readonly directory: string,
-    private hostFlavor?: string,
-  ) {}
+  private constructor(private readonly directory: string) {}
 
   /**
    * Seed (or re-seed) the plugin file layer for a directory. Re-seeding
@@ -152,18 +149,9 @@ export class RuntimeConfig {
   static init(
     directory: string,
     pluginConfig: ResolvedPluginConfig,
-    hostFlavor?: string,
   ): RuntimeConfig {
     const existing = RuntimeConfig.get(directory);
-    if ((existing.hostFlavor === 'v2') !== (hostFlavor === 'v2')) {
-      // A directory may be reused by the other adapter in this process; its
-      // host snapshot and saved overrides belong to the previous host.
-      const instance = new RuntimeConfig(directory, hostFlavor);
-      instance.seedPlugin(pluginConfig, hostFlavor);
-      registry.set(directory, instance);
-      return instance;
-    }
-    existing.seedPlugin(pluginConfig, hostFlavor);
+    existing.seedPlugin(pluginConfig);
     return existing;
   }
 
@@ -171,10 +159,9 @@ export class RuntimeConfig {
   static createDetached(
     directory: string,
     pluginConfig: ResolvedPluginConfig,
-    hostFlavor?: string,
   ): RuntimeConfig {
-    const instance = new RuntimeConfig(directory, hostFlavor);
-    instance.seedPlugin(pluginConfig, hostFlavor);
+    const instance = new RuntimeConfig(directory);
+    instance.seedPlugin(pluginConfig);
     return instance;
   }
 
@@ -185,7 +172,6 @@ export class RuntimeConfig {
       instance = new RuntimeConfig(directory);
       const saved = reloadState.get(directory);
       if (saved) {
-        instance.hostFlavor = saved.hostFlavor;
         instance.runtimePresetName = saved.preset;
         instance.switchedModels = saved.switchedModels;
         reloadState.delete(directory);
@@ -215,7 +201,6 @@ export class RuntimeConfig {
       if (this.owners !== 0 || registry.get(this.directory) !== this) return;
       if (this.runtimePresetName || this.switchedModels.size > 0) {
         reloadState.set(this.directory, {
-          hostFlavor: this.hostFlavor,
           preset: this.runtimePresetName,
           switchedModels: new Set(this.switchedModels),
         });
@@ -240,13 +225,10 @@ export class RuntimeConfig {
   private disabledCommandsCache: ReadonlySet<string> | undefined;
   private acpAgentsCache: AcpAgentsConfig | undefined;
 
-  private seedPlugin(
-    pluginConfig: ResolvedPluginConfig,
-    hostFlavor?: string,
-  ): void {
+  private seedPlugin(pluginConfig: ResolvedPluginConfig): void {
     const featureGates = resolveFeatureGates(pluginConfig);
     this.pluginConfig = deepFreeze(clonePlain(pluginConfig));
-    this.hostFlavor = hostFlavor;
+
     this.featureGatesCache = featureGates;
     this.localSkillNamesCache = undefined;
     this.agentsCache = undefined;
@@ -476,7 +458,7 @@ export class RuntimeConfig {
   /**
    * Resolved background-task lifecycle mode.
    *
-   * Only V1 `managed` constructs the board-shaped lifecycle. V2 defaults to
+   * Defaults to
    * `native`, with host delegation controls and independent reply/report
    * tools; `off` registers no OMOS task tools.
    */
@@ -749,7 +731,6 @@ export class RuntimeConfig {
     if (this.localSkillNamesCache === undefined) {
       this.localSkillNamesCache = discoverProjectLocalSkillNames(
         this.directory,
-        this.hostFlavor,
       );
     }
     return this.localSkillNamesCache;

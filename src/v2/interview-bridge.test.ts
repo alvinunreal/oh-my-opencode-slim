@@ -391,7 +391,13 @@ describe('v2 interview bridge', () => {
       (method: string) =>
       async (input: Record<string, unknown>): Promise<unknown> => {
         calls.push({ method, input });
-        return {};
+        return {
+          id: 'msg_interview',
+          type: 'synthetic',
+          sessionID: input.sessionID,
+          delivery: 'steer',
+          payload: input,
+        };
       };
     const bridge = createV2InterviewBridge({
       session: {
@@ -408,15 +414,13 @@ describe('v2 interview bridge', () => {
       method: 'synthetic',
       input: {
         sessionID: 'ses_c',
-        id: expect.any(String),
+        metadata: { 'oh-my-opencode-slim.internalInitiator': true },
         text: 'go on',
         description: 'Interview update',
         resume: true,
       },
     });
-    expect(isInternalAdmission('ses_c', calls[0].input.id as string)).toBe(
-      true,
-    );
+    expect(isInternalAdmission('ses_c', 'msg_interview')).toBe(true);
     bridge.dispose();
   });
 

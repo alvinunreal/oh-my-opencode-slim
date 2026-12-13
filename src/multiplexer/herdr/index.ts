@@ -518,7 +518,7 @@ export class HerdrMultiplexer implements Multiplexer {
         stderr: 'ignore',
       }).exited;
 
-      // 3. Run opencode attach in the new pane. `pane run` types the text into
+      // 3. Run the viewer in the new pane. `pane run` types the text into
       //    the pane's own shell.
       //    shortcut: a non-PowerShell `default_shell` is not covered, upgrade
       //    when herdr exposes the pane's shell.

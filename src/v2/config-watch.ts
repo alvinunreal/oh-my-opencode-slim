@@ -72,7 +72,7 @@ export interface WatchPluginConfigOptions {
 
 /** All config candidates for a directory (existence-independent). */
 export function getPluginConfigCandidates(directory: string): string[] {
-  const { user, project } = getConfigCandidates(directory, 'v2');
+  const { user, project } = getConfigCandidates(directory);
   return [...user, ...project];
 }
 
@@ -318,7 +318,7 @@ type ProfileRefreshOutcome =
   | { ok: false; reason: string };
 
 export interface ProfileRefreshRunnerOptions {
-  /** Re-resolve the profiles (the v1 factory hook). */
+  /** Re-resolve the profiles (the plugin factory hook). */
   refresh: () => Promise<ProfileRefreshOutcome>;
   /** Swap the resolved profiles; only called on success and before abort. */
   apply: (profiles: V2AgentRuntimeProfiles) => void;

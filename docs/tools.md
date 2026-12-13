@@ -151,11 +151,8 @@ modified) never counts toward a block — and responds:
 The count is confirmed in `tool.execute.after`, so overlapping parallel
 calls cannot inflate it before their results are known.
 
-`task`, `task_cancel`, `task_message`, and `task_revive` are exempt from the
-guard. `task_status` is warn-only (never hard-blocked), so a repeated status
-read cannot deadlock result retrieval. `wait_for_user` and
-`wait_for_background_tasks` share a per-turn counter: the second completed
-wait warns and subsequent waits are blocked.
+`task` and `task_cancel` are exempt from the guard. Repeated `task_status`
+reads can trigger a warning, but the guard never blocks result retrieval.
 
 Disable with `disabled_hooks: ["tool-loop-guard"]` (see
 [Hooks](configuration.md#hooks)).

@@ -1,7 +1,7 @@
 /**
  * Unit tests for the TUI host wiring (task 3.6): admission three variants,
  * embedded-mode fail-closed, event projection with directory extraction,
- * host probe/reflection and dispose cleanup.
+ * host probes and dispose cleanup.
  *
  * The wiring imports no TUI rendering code, so these tests run headless.
  */
@@ -26,23 +26,14 @@ import type { Clock, ClockTimerHandle } from './ports';
 import type { SweepAdapter, SweepPane } from './sweep';
 import { defaultIsProcessAlive } from './sweep';
 import {
-  type ClientEventBus,
   createReusingAdapterFactory,
   createTuiPaneWiring,
   decideAdmission,
   detectClientAdapter,
   EMBEDDED_HOST_BASE_URL,
-  type FetchLike,
-  isEmbeddedHostUrl,
   type LoadedPaneConfig,
   loadPaneConfig,
-  probeServerReachable,
-  projectSessionEvent,
-  reflectServerAuthorization,
-  reflectServerBaseUrl,
   resolveAnchoredTarget,
-  resolveServerAuthHeaders,
-  serverAuthHeaders,
   type TuiPaneWiring,
 } from './tui-wiring';
 import type { AdapterType, SessionLifecycleEvent } from './types';
@@ -120,28 +111,19 @@ class FakeClock implements Clock {
   }
 }
 
-class FakeEventBus implements ClientEventBus {
-  private readonly handlers = new Map<string, Set<(event: unknown) => void>>();
-
-  on(type: string, handler: (event: unknown) => void): () => void {
-    const set = this.handlers.get(type) ?? new Set();
-    set.add(handler);
-    this.handlers.set(type, set);
+class FakeEventBus {
+  private handler?: (event: SessionLifecycleEvent) => void;
+  subscribe(handler: (event: SessionLifecycleEvent) => void) {
+    this.handler = handler;
     return () => {
-      set.delete(handler);
+      this.handler = undefined;
     };
   }
-
-  emit(type: string, event: unknown): void {
-    for (const handler of [...(this.handlers.get(type) ?? [])]) {
-      handler(event);
-    }
+  emit(event: SessionLifecycleEvent) {
+    this.handler?.(event);
   }
-
-  listenerCount(): number {
-    let count = 0;
-    for (const set of this.handlers.values()) count += set.size;
-    return count;
+  listenerCount() {
+    return this.handler ? 1 : 0;
   }
 }
 
@@ -207,9 +189,8 @@ type FakeSessionGetResult = 'found' | 'notfound' | 'error';
 
 interface FakeClientState {
   baseUrl?: string;
-  statuses: Record<string, { type: string }>;
+  statuses: Record<string, { type: 'busy' | 'idle' | 'retry' }>;
   statusCalls: string[];
-  statusHeaders: Array<Record<string, string> | undefined>;
   sessions: Array<{
     id: string;
     parentID?: string;
@@ -217,7 +198,6 @@ interface FakeClientState {
     title?: string;
   }>;
   listCalls: string[];
-  listHeaders: Array<Record<string, string> | undefined>;
   /** `session.get` outcomes for the FR-8 terminal probe. */
   getResults: Record<string, FakeSessionGetResult>;
   getCalls: string[];
@@ -230,81 +210,11 @@ function createClientState(
     baseUrl: SERVER_URL,
     statuses: { [CHILD]: { type: 'busy' } },
     statusCalls: [],
-    statusHeaders: [],
     sessions: [],
     listCalls: [],
-    listHeaders: [],
     getResults: {},
     getCalls: [],
     ...overrides,
-  };
-}
-
-/** Decodes the pre-encoded directory routing header back to a path. */
-function decodeDirectoryHeader(
-  headers: Record<string, string> | undefined,
-): string {
-  const value = headers?.['x-opencode-directory'];
-  if (typeof value !== 'string') return '';
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-/**
- * Fake fetch surface for `/session/status` and `/session/{id}/children` reads. The wiring
- * routes directory reads by the pre-encoded `x-opencode-directory` header, so
- * the fake records both the raw header and the decoded directory.
- */
-function fakeFetch(state: FakeClientState): FetchLike {
-  return async (url, init) => {
-    const path = new URL(url).pathname;
-    if (path === '/session/status') {
-      state.statusCalls.push(decodeDirectoryHeader(init?.headers));
-      state.statusHeaders.push(init?.headers);
-      return { ok: true, json: async () => state.statuses };
-    }
-    if (path.startsWith('/session/') && path.endsWith('/children')) {
-      state.listCalls.push(decodeDirectoryHeader(init?.headers));
-      state.listHeaders.push(init?.headers);
-      const parentID = decodeURIComponent(
-        path.slice('/session/'.length, -'/children'.length),
-      );
-      return {
-        ok: true,
-        json: async () =>
-          state.sessions
-            .filter((session) => session.parentID === parentID)
-            .map((session) => ({ title: 'Child session', ...session })),
-      };
-    }
-    return { ok: false };
-  };
-}
-
-function fakeHostClient(state: FakeClientState): unknown {
-  return {
-    client: { getConfig: () => ({ baseUrl: state.baseUrl }) },
-    session: {
-      get: async (input: { sessionID?: string }) => {
-        const sessionID = input?.sessionID ?? '';
-        state.getCalls.push(sessionID);
-        const outcome = state.getResults[sessionID] ?? 'notfound';
-        if (outcome === 'found') return { data: { id: sessionID } };
-        if (outcome === 'error') {
-          return {
-            error: { name: 'ServerError' },
-            response: { status: 500 },
-          };
-        }
-        return {
-          error: { name: 'NotFoundError' },
-          response: { status: 404 },
-        };
-      },
-    },
   };
 }
 
@@ -328,48 +238,25 @@ function createdEvent(
   directory = DIRECTORY,
   agent?: string,
 ) {
-  // Real v1 shape: `session.created` carries the id in `properties.info.id`
-  // (there is no `properties.sessionID`).
   return {
-    id: `evt-created-${sessionId}`,
-    type: 'session.created',
-    properties: {
-      info: {
-        id: sessionId,
-        directory,
-        parentID: parentSessionId,
-        title: 'Child session',
-        ...(agent === undefined ? {} : { agent }),
-      },
-    },
-  };
+    kind: 'created',
+    sessionId,
+    parentSessionId,
+    directory,
+    subagentType: agent,
+  } as const;
 }
-
 function deletedEvent(sessionId = CHILD, directory = DIRECTORY) {
-  // Real v1 shape: `session.deleted` carries the id in `properties.info.id`.
-  return {
-    id: `evt-deleted-${sessionId}`,
-    type: 'session.deleted',
-    properties: {
-      info: { id: sessionId, directory },
-    },
-  };
+  return { kind: 'deleted', sessionId, directory } as const;
 }
-
-function statusEvent(sessionId = CHILD, status = 'busy') {
-  return {
-    id: `evt-status-${sessionId}`,
-    type: 'session.status',
-    properties: { sessionID: sessionId, status: { type: status } },
-  };
+function statusEvent(
+  sessionId = CHILD,
+  status: 'busy' | 'retry' | 'idle' = 'busy',
+) {
+  return { kind: 'status', sessionId, status } as const;
 }
-
 function idleEvent(sessionId = CHILD) {
-  return {
-    id: `evt-idle-${sessionId}`,
-    type: 'session.idle',
-    properties: { sessionID: sessionId },
-  };
+  return { kind: 'idle', sessionId } as const;
 }
 
 /** Lets queued async event handling settle. */
@@ -394,9 +281,7 @@ async function createHarness(
     config?: LoadedPaneConfig;
     loadConfig?: (directory: string) => LoadedPaneConfig;
     env?: Record<string, string | undefined>;
-    client?: unknown;
     state?: FakeClientState;
-    fetchFn?: FetchLike;
     onceGate?: OnceGate;
     ownerPid?: number;
     reconcileIntervalMs?: number;
@@ -406,17 +291,17 @@ async function createHarness(
     isSessionTerminal?: (childSessionId: string) => Promise<boolean>;
     getDisplayedSessionId?: () => string | null | undefined;
     getDirectory?: () => string;
-    /** v2 seam: an already-projected event feed replaces the v1 bus. */
+    /** v2 seam: inject a projected event feed. */
     sessionEvents?: (
       handler: (event: SessionLifecycleEvent) => void,
     ) => () => void;
-    /** v2 seam: pre-resolved base URL (skips SDK reflection). */
+    /** v2 seam: pre-resolved base URL. */
     baseUrl?: string;
     /** v2 seam: host reachability probe. */
     probeHost?: (directory: string) => Promise<boolean>;
     /** v2 seam: viewer command flavor + password forwarded to adapters. */
     viewers?: {
-      flavor: 'v1' | 'v2-shared' | 'v2-remote';
+      flavor: 'v2-shared' | 'v2-remote';
       password?: string;
     };
   } = {},
@@ -450,15 +335,33 @@ async function createHarness(
     directory: DIRECTORY,
     getDisplayedSessionId: options.getDisplayedSessionId ?? (() => PARENT),
     getDirectory: options.getDirectory,
-    ...(options.sessionEvents === undefined
-      ? { eventBus: bus }
-      : { sessionEvents: options.sessionEvents }),
-    client: options.client ?? fakeHostClient(state),
+    sessionEvents:
+      options.sessionEvents ?? ((handler) => bus.subscribe(handler)),
     env: options.env ?? { TMUX_PANE: '%1' },
-    ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
-    ...(options.probeHost === undefined
-      ? {}
-      : { probeHost: options.probeHost }),
+    baseUrl: options.baseUrl ?? state.baseUrl,
+    probeHost: options.probeHost ?? (async () => true),
+    statusReader: {
+      async readStatus(directory) {
+        state.statusCalls.push(directory);
+        return {
+          statuses: new Map(
+            Object.entries(state.statuses).map(
+              ([id, status]) => [id, status.type] as const,
+            ),
+          ),
+        };
+      },
+    },
+    sessionListReader: {
+      async listSessions(directory, parentID) {
+        state.listCalls.push(directory);
+        return {
+          sessions: state.sessions
+            .filter((s) => s.parentID === parentID)
+            .map((s) => ({ sessionId: s.id, subagentType: s.agent })),
+        };
+      },
+    },
     ...(options.viewers === undefined
       ? {}
       : {
@@ -472,7 +375,6 @@ async function createHarness(
     adapterFactory,
     logger,
     onceGate: options.onceGate ?? createOnceGate(),
-    fetchFn: options.fetchFn ?? fakeFetch(state),
     clock,
     initLogging: () => {},
     stableIdleMs: 40,
@@ -481,7 +383,12 @@ async function createHarness(
     reconcileIntervalMs: options.reconcileIntervalMs,
     sweepAdapter: options.sweepAdapter,
     isProcessAlive: options.isProcessAlive,
-    isSessionTerminal: options.isSessionTerminal,
+    isSessionTerminal:
+      options.isSessionTerminal ??
+      (async (id) => {
+        state.getCalls.push(id);
+        return (state.getResults[id] ?? 'notfound') === 'notfound';
+      }),
   });
 
   return { wiring, logger, bus, clock, state, adapters, createdTypes };
@@ -499,7 +406,7 @@ test('pane viewers do not start pane lifecycle wiring', async () => {
 
 /**
  * v2 host seams: the v2 adapter feeds already-projected events and supplies
- * the authenticated probe/URL. Wiring behavior must match the v1 bus path.
+ * the authenticated probe/URL.
  *
  * Idle-edge composition was calibrated against a live 2.0.18 tmux host
  * (2026-09-29): `execution.*` terminal states + `session.idle` drive the
@@ -549,19 +456,6 @@ function v2Execution(sessionId = CHILD): unknown {
 }
 
 describe('v2 host seams (FR-2/FR-3)', () => {
-  test('defaults viewer to tui on v1 hosts', async () => {
-    const h = await createHarness({
-      config: {
-        multiplexer: MultiplexerConfigSchema.parse({ type: 'auto' }),
-        invalid: false,
-      },
-    });
-    h.bus.emit('session.created', createdEvent());
-    await flush();
-    expect(h.adapters.get('tmux')?.spawns[0]?.viewerSurface).toBe('tui');
-    await h.wiring.dispose();
-  });
-
   test('defaults viewer to mini on v2 hosts', async () => {
     const feed = createV2EventFeed();
     const h = await createHarness({
@@ -820,105 +714,6 @@ describe('admission decision (FR-9)', () => {
   });
 });
 
-describe('session event projection (FR-3)', () => {
-  test('created/deleted take directory and parent from properties.info', () => {
-    expect(projectSessionEvent('session.created', createdEvent())).toEqual({
-      kind: 'created',
-      sessionId: CHILD,
-      parentSessionId: PARENT,
-      directory: DIRECTORY,
-    });
-    expect(projectSessionEvent('session.deleted', deletedEvent())).toEqual({
-      kind: 'deleted',
-      sessionId: CHILD,
-      parentSessionId: undefined,
-      directory: DIRECTORY,
-    });
-  });
-
-  test('resolves the session id from either spelling', () => {
-    // Real shapes: created/deleted carry `properties.info.id`; idle/status
-    // carry `properties.sessionID`. Both spellings must project.
-    expect(
-      projectSessionEvent('session.created', {
-        properties: { info: { id: CHILD, parentID: PARENT } },
-      }),
-    ).toEqual({
-      kind: 'created',
-      sessionId: CHILD,
-      parentSessionId: PARENT,
-      directory: undefined,
-    });
-    expect(
-      projectSessionEvent('session.created', {
-        properties: { sessionID: CHILD },
-      }),
-    ).toEqual({
-      kind: 'created',
-      sessionId: CHILD,
-      parentSessionId: undefined,
-      directory: undefined,
-    });
-    expect(
-      projectSessionEvent('session.created', { properties: { info: {} } }),
-    ).toBeNull();
-  });
-
-  test('created events preserve properties.info.agent as subagentType (3.3)', () => {
-    expect(
-      projectSessionEvent(
-        'session.created',
-        createdEvent(CHILD, PARENT, DIRECTORY, 'oracle'),
-      ),
-    ).toEqual({
-      kind: 'created',
-      sessionId: CHILD,
-      parentSessionId: PARENT,
-      directory: DIRECTORY,
-      subagentType: 'oracle',
-    });
-    // A missing or blank agent stays absent; it is never invented.
-    expect(
-      projectSessionEvent('session.created', createdEvent())?.subagentType,
-    ).toBeUndefined();
-    expect(
-      projectSessionEvent(
-        'session.created',
-        createdEvent(CHILD, PARENT, DIRECTORY, ''),
-      )?.subagentType,
-    ).toBeUndefined();
-  });
-
-  test('status reads properties.status.type; idle carries no directory', () => {
-    expect(
-      projectSessionEvent('session.status', statusEvent(CHILD, 'retry')),
-    ).toEqual({
-      kind: 'status',
-      sessionId: CHILD,
-      directory: undefined,
-      status: 'retry',
-    });
-    expect(projectSessionEvent('session.idle', idleEvent())).toEqual({
-      kind: 'idle',
-      sessionId: CHILD,
-      directory: undefined,
-    });
-  });
-
-  test('unknown types and malformed payloads are ignored', () => {
-    expect(projectSessionEvent('message.updated', {})).toBeNull();
-    expect(projectSessionEvent('session.created', null)).toBeNull();
-    expect(
-      projectSessionEvent('session.created', { properties: {} }),
-    ).toBeNull();
-    expect(
-      projectSessionEvent('session.status', {
-        properties: { sessionID: CHILD, status: { type: 'unknown' } },
-      }),
-    ).toEqual({ kind: 'status', sessionId: CHILD, directory: undefined });
-  });
-});
-
 describe('project config reading (FR-12)', () => {
   let originalEnv: typeof process.env;
   let configHome: string;
@@ -997,7 +792,7 @@ describe('TUI pane wiring admission variants', () => {
     });
     expect(h.wiring.lifecycle).toBeNull();
 
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     expect(h.createdTypes).toEqual([]);
@@ -1012,8 +807,8 @@ describe('TUI pane wiring admission variants', () => {
       enabled: false,
       reason: 'admission-mismatch',
     });
-    h.bus.emit('session.created', createdEvent());
-    h.bus.emit('session.created', createdEvent('child-2'));
+    h.bus.emit(createdEvent());
+    h.bus.emit(createdEvent('child-2'));
     await flush();
 
     expect(h.createdTypes).toEqual([]);
@@ -1030,7 +825,7 @@ describe('TUI pane wiring admission variants', () => {
       enabled: true,
       adapter: 'orca',
     });
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     expect(h.createdTypes).toEqual(['orca']);
@@ -1051,7 +846,7 @@ describe('TUI pane wiring admission variants', () => {
         REX_BLOCK: 'block-1',
       }),
     ).toBe('block-1');
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
     expect(h.createdTypes).toEqual(['rex']);
     expect(h.adapters.get('rex')?.spawns).toHaveLength(1);
@@ -1077,7 +872,7 @@ describe('TUI pane wiring admission variants', () => {
       enabled: false,
       reason: 'admission-mismatch',
     });
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     expect(h.createdTypes).toEqual([]);
@@ -1093,7 +888,7 @@ describe('TUI pane wiring admission variants', () => {
       adapter: 'tmux',
     });
 
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     const adapter = h.adapters.get('tmux');
@@ -1124,7 +919,7 @@ describe('TUI pane wiring admission variants', () => {
       enabled: false,
       configInvalid: true,
     });
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     expect(h.createdTypes).toEqual([]);
@@ -1159,12 +954,10 @@ describe('embedded host fail-closed (D3)', () => {
   test('sentinel baseUrl: no pane, no probe, exactly one host-unreachable diagnostic', async () => {
     const urls: string[] = [];
     const h = await createHarness({
-      client: fakeHostClient(
-        createClientState({ baseUrl: EMBEDDED_HOST_BASE_URL }),
-      ),
-      fetchFn: async (url) => {
-        urls.push(url);
-        return { ok: true };
+      baseUrl: EMBEDDED_HOST_BASE_URL,
+      probeHost: async (directory) => {
+        urls.push(directory);
+        return true;
       },
     });
 
@@ -1175,8 +968,8 @@ describe('embedded host fail-closed (D3)', () => {
     expect(h.wiring.lifecycle).toBeNull();
     expect(h.wiring.isHostReachable()).toBe(false);
 
-    h.bus.emit('session.created', createdEvent());
-    h.bus.emit('session.created', createdEvent('child-2'));
+    h.bus.emit(createdEvent());
+    h.bus.emit(createdEvent('child-2'));
     await flush();
 
     expect(urls).toEqual([]);
@@ -1185,8 +978,10 @@ describe('embedded host fail-closed (D3)', () => {
     expect(h.logger.reasons()).toEqual(['host-unreachable']);
   });
 
-  test('missing reflection fields fail closed', async () => {
-    const h = await createHarness({ client: {} });
+  test('missing host URL fails closed', async () => {
+    const h = await createHarness({
+      state: createClientState({ baseUrl: undefined }),
+    });
 
     expect(h.wiring.lifecycle).toBeNull();
     expect(h.wiring.isHostReachable()).toBe(false);
@@ -1196,24 +991,22 @@ describe('embedded host fail-closed (D3)', () => {
   test('probe failure disables panes but recovers on a later event', async () => {
     let reachable = false;
     const state = createClientState();
-    const serve = fakeFetch(state);
     const h = await createHarness({
       state,
-      fetchFn: async (url, init) =>
-        reachable ? serve(url, init) : { ok: false },
+      probeHost: async () => reachable,
     });
 
     expect(h.wiring.lifecycle).not.toBeNull();
     expect(h.wiring.isHostReachable()).toBe(false);
     expect(h.logger.reasons()).toEqual(['host-unreachable']);
 
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
     expect(h.createdTypes).toEqual([]);
 
     reachable = true;
     h.clock.advance(5_000);
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     expect(h.wiring.isHostReachable()).toBe(true);
@@ -1234,7 +1027,7 @@ describe('event handling and dispose', () => {
     });
     directory = '/session-project-b';
     parent = 'parent-b';
-    h.bus.emit('session.created', createdEvent('child-b', parent, directory));
+    h.bus.emit(createdEvent('child-b', parent, directory));
     h.state.statuses['child-b'] = { type: 'busy' };
     await flush();
     expect(h.adapters.get('tmux')?.spawns.at(-1)?.directory).toBe(directory);
@@ -1250,10 +1043,7 @@ describe('event handling and dispose', () => {
       state,
       getDirectory: () => displayedDirectory,
     });
-    h.bus.emit(
-      'session.created',
-      createdEvent(CHILD, PARENT, displayedDirectory),
-    );
+    h.bus.emit(createdEvent(CHILD, PARENT, displayedDirectory));
     await flush();
     expect(h.adapters.get('tmux')?.spawns.at(-1)?.directory).toBe(
       displayedDirectory,
@@ -1265,11 +1055,11 @@ describe('event handling and dispose', () => {
   test('a pane from A still closes after switching the displayed session to B', async () => {
     let displayedDirectory = DIRECTORY;
     const h = await createHarness({ getDirectory: () => displayedDirectory });
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
     displayedDirectory = '/session-project-b';
     h.state.statuses[CHILD] = { type: 'idle' };
-    h.bus.emit('session.idle', idleEvent());
+    h.bus.emit(idleEvent());
     await flush();
     h.clock.advance(40);
     await flush();
@@ -1280,14 +1070,14 @@ describe('event handling and dispose', () => {
 
   test('directory-less idle reaches a held pane and closes it on stable idle', async () => {
     const h = await createHarness();
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     const adapter = h.adapters.get('tmux');
     expect(h.wiring.lifecycle?.getPane(CHILD)).toBeDefined();
 
     h.state.statuses[CHILD] = { type: 'idle' };
-    h.bus.emit('session.idle', idleEvent());
+    h.bus.emit(idleEvent());
     await flush();
     h.clock.advance(40);
     await flush();
@@ -1298,7 +1088,7 @@ describe('event handling and dispose', () => {
 
   test('events from another directory never create panes', async () => {
     const h = await createHarness();
-    h.bus.emit('session.created', createdEvent(CHILD, PARENT, '/elsewhere'));
+    h.bus.emit(createdEvent(CHILD, PARENT, '/elsewhere'));
     await flush();
 
     expect(h.adapters.get('tmux')?.spawns).toEqual([]);
@@ -1307,14 +1097,14 @@ describe('event handling and dispose', () => {
 
   test('dispose unsubscribes, stops timers and closes owned panes', async () => {
     const h = await createHarness();
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     const adapter = h.adapters.get('tmux');
-    expect(h.bus.listenerCount()).toBe(4);
+    expect(h.bus.listenerCount()).toBe(1);
 
     h.state.statuses[CHILD] = { type: 'idle' };
-    h.bus.emit('session.idle', idleEvent());
+    h.bus.emit(idleEvent());
     await flush();
 
     await h.wiring.dispose();
@@ -1326,294 +1116,16 @@ describe('event handling and dispose', () => {
     await h.wiring.dispose();
     expect(adapter?.closes).toEqual([PANE_ID]);
 
-    h.bus.emit('session.created', createdEvent('child-late'));
+    h.bus.emit(createdEvent('child-late'));
     await flush();
     expect(adapter?.spawns).toHaveLength(1);
-  });
-});
-
-describe('serverUrl reflection and probe (D3)', () => {
-  test('reflects baseUrl defensively and never guesses a default', () => {
-    expect(reflectServerBaseUrl(undefined)).toBeUndefined();
-    expect(reflectServerBaseUrl({})).toBeUndefined();
-    expect(reflectServerBaseUrl({ client: {} })).toBeUndefined();
-    expect(
-      reflectServerBaseUrl({ client: { getConfig: () => ({}) } }),
-    ).toBeUndefined();
-    expect(
-      reflectServerBaseUrl({
-        client: { getConfig: () => ({ baseUrl: SERVER_URL }) },
-      }),
-    ).toBe(SERVER_URL);
-    expect(
-      reflectServerBaseUrl({
-        client: {
-          getConfig: () => {
-            throw new Error('reflection failed');
-          },
-        },
-      }),
-    ).toBeUndefined();
-  });
-
-  test('recognizes the embedded sentinel with trailing slashes', () => {
-    expect(isEmbeddedHostUrl(EMBEDDED_HOST_BASE_URL)).toBe(true);
-    expect(isEmbeddedHostUrl(`${EMBEDDED_HOST_BASE_URL}/`)).toBe(true);
-    expect(isEmbeddedHostUrl(SERVER_URL)).toBe(false);
-  });
-
-  test('probes /session/status with the encoded project directory header', async () => {
-    const requests: Array<{ url: string; headers?: Record<string, string> }> =
-      [];
-    const reachable = await probeServerReachable(SERVER_URL, {
-      directory: DIRECTORY,
-      fetchFn: async (url, init) => {
-        requests.push({ url, headers: init?.headers });
-        return { ok: true };
-      },
-    });
-
-    expect(reachable).toBe(true);
-    // The directory travels as the SDK's header contract: servers that
-    // understand it route the request to the project, older ones ignore an
-    // unknown header instead of rejecting a query parameter they do not know.
-    expect(requests).toEqual([
-      {
-        url: `${SERVER_URL}/session/status`,
-        headers: { 'x-opencode-directory': '%2Fproject' },
-      },
-    ]);
-  });
-
-  test('encodes percent-bearing directories exactly once for the probe', async () => {
-    const requests: Array<{ url: string; headers?: Record<string, string> }> =
-      [];
-    await probeServerReachable(SERVER_URL, {
-      directory: '/tmp/a%20b',
-      fetchFn: async (url, init) => {
-        requests.push({ url, headers: init?.headers });
-        return { ok: true };
-      },
-    });
-
-    expect(requests).toEqual([
-      {
-        url: `${SERVER_URL}/session/status`,
-        headers: { 'x-opencode-directory': '%2Ftmp%2Fa%2520b' },
-      },
-    ]);
-  });
-
-  test('status and list reads carry the pre-encoded directory header', async () => {
-    const state = createClientState();
-    const h = await createHarness({ state });
-    state.statusHeaders.length = 0;
-    state.listHeaders.length = 0;
-
-    h.bus.emit('session.created', createdEvent());
-    await flush();
-    h.clock.advance(30_000);
-    await flush();
-
-    expect(state.statusHeaders.at(-1)?.['x-opencode-directory']).toBe(
-      '%2Fproject',
-    );
-    expect(state.listHeaders.at(-1)?.['x-opencode-directory']).toBe(
-      '%2Fproject',
-    );
-  });
-
-  describe('v1 basic auth (password-protected host)', () => {
-    const BASIC = `Basic ${btoa('opencode:pw')}`;
-
-    test('serverAuthHeaders mirrors opencode attach defaults', () => {
-      expect(serverAuthHeaders({})).toEqual({});
-      expect(serverAuthHeaders({ OPENCODE_SERVER_PASSWORD: 'pw' })).toEqual({
-        authorization: BASIC,
-      });
-      expect(
-        serverAuthHeaders({
-          OPENCODE_SERVER_PASSWORD: 'pw',
-          OPENCODE_SERVER_USERNAME: 'matt',
-        }),
-      ).toEqual({ authorization: `Basic ${btoa('matt:pw')}` });
-    });
-
-    test('reflects the Authorization header from every SDK header shape', () => {
-      const clientWith = (headers: unknown) => ({
-        client: { getConfig: () => ({ baseUrl: SERVER_URL, headers }) },
-      });
-      expect(
-        reflectServerAuthorization(
-          clientWith(new Headers({ Authorization: 'Basic h' })),
-        ),
-      ).toBe('Basic h');
-      expect(
-        reflectServerAuthorization(clientWith([['authorization', 'Basic a']])),
-      ).toBe('Basic a');
-      expect(
-        reflectServerAuthorization(clientWith({ Authorization: 'Basic r' })),
-      ).toBe('Basic r');
-      expect(reflectServerAuthorization(clientWith(undefined))).toBeUndefined();
-      expect(reflectServerAuthorization({})).toBeUndefined();
-    });
-
-    test('the client header wins over the environment (attach -p)', () => {
-      const client = {
-        client: {
-          getConfig: () => ({
-            baseUrl: SERVER_URL,
-            headers: new Headers({ Authorization: 'Basic from-flag' }),
-          }),
-        },
-      };
-      expect(
-        resolveServerAuthHeaders(client, { OPENCODE_SERVER_PASSWORD: 'pw' }),
-      ).toEqual({ authorization: 'Basic from-flag' });
-      expect(
-        resolveServerAuthHeaders({}, { OPENCODE_SERVER_PASSWORD: 'pw' }),
-      ).toEqual({ authorization: BASIC });
-      expect(resolveServerAuthHeaders({}, {})).toEqual({});
-    });
-
-    test('the reachability probe sends the auth header it is given', async () => {
-      const requests: Array<Record<string, string> | undefined> = [];
-      await probeServerReachable(SERVER_URL, {
-        directory: DIRECTORY,
-        authHeaders: { authorization: BASIC },
-        fetchFn: async (_url, init) => {
-          requests.push(init?.headers);
-          return { ok: true };
-        },
-      });
-      expect(requests).toEqual([
-        { 'x-opencode-directory': '%2Fproject', authorization: BASIC },
-      ]);
-    });
-
-    test('wiring reads authenticate from the injected env, not process.env', async () => {
-      const original = process.env.OPENCODE_SERVER_PASSWORD;
-      process.env.OPENCODE_SERVER_PASSWORD = 'from-process-env';
-      try {
-        const state = createClientState();
-        const h = await createHarness({
-          state,
-          env: { TMUX_PANE: '%1', OPENCODE_SERVER_PASSWORD: 'pw' },
-        });
-        // The startup reachability probe must authenticate too, or a
-        // protected server never gets past `host-unreachable`.
-        expect(state.statusHeaders.length).toBeGreaterThan(0);
-        expect(
-          state.statusHeaders.every((h) => h?.authorization === BASIC),
-        ).toBe(true);
-        state.statusHeaders.length = 0;
-        state.listHeaders.length = 0;
-
-        h.bus.emit('session.created', createdEvent());
-        await flush();
-        h.clock.advance(30_000);
-        await flush();
-
-        expect(state.statusHeaders.at(-1)?.authorization).toBe(BASIC);
-        expect(state.listHeaders.at(-1)?.authorization).toBe(BASIC);
-        await h.wiring.dispose();
-      } finally {
-        if (original === undefined) delete process.env.OPENCODE_SERVER_PASSWORD;
-        else process.env.OPENCODE_SERVER_PASSWORD = original;
-      }
-    });
-
-    test('attach -p: the client header authenticates reads with no env password', async () => {
-      const state = createClientState();
-      const FLAG = `Basic ${btoa('opencode:from-flag')}`;
-      const h = await createHarness({
-        state,
-        env: { TMUX_PANE: '%1' },
-        client: {
-          client: {
-            getConfig: () => ({
-              baseUrl: state.baseUrl,
-              headers: new Headers({ Authorization: FLAG }),
-            }),
-          },
-        },
-      });
-      expect(state.statusHeaders.length).toBeGreaterThan(0);
-      expect(state.statusHeaders.every((h) => h?.authorization === FLAG)).toBe(
-        true,
-      );
-      state.statusHeaders.length = 0;
-      state.listHeaders.length = 0;
-
-      h.bus.emit('session.created', createdEvent());
-      await flush();
-      h.clock.advance(30_000);
-      await flush();
-
-      expect(state.statusHeaders.at(-1)?.authorization).toBe(FLAG);
-      expect(state.listHeaders.at(-1)?.authorization).toBe(FLAG);
-      await h.wiring.dispose();
-    });
-
-    test('no password anywhere sends no auth header', async () => {
-      const state = createClientState();
-      const h = await createHarness({ state });
-      h.bus.emit('session.created', createdEvent());
-      await flush();
-      expect(state.statusHeaders.at(-1)?.authorization).toBeUndefined();
-      await h.wiring.dispose();
-    });
-  });
-
-  test('probe failures and non-ok responses are unreachable', async () => {
-    expect(
-      await probeServerReachable(SERVER_URL, {
-        directory: DIRECTORY,
-        fetchFn: async () => ({ ok: false }),
-      }),
-    ).toBe(false);
-    expect(
-      await probeServerReachable(SERVER_URL, {
-        directory: DIRECTORY,
-        fetchFn: async () => {
-          throw new Error('down');
-        },
-      }),
-    ).toBe(false);
-  });
-
-  test('resolves the native anchor from the admitted adapter environment', () => {
-    expect(resolveAnchoredTarget('tmux', { TMUX_PANE: '%3' })).toBe('%3');
-    expect(resolveAnchoredTarget('zellij', { ZELLIJ_PANE_ID: '3' })).toBe('3');
-    expect(resolveAnchoredTarget('herdr', { HERDR_PANE_ID: 'wP:p4' })).toBe(
-      'wP:p4',
-    );
-    expect(resolveAnchoredTarget('herdr', { HC_TERMINAL_ID: 't7' })).toBe('t7');
-    expect(resolveAnchoredTarget('kitty', { KITTY_WINDOW_ID: '4' })).toBe('4');
-    expect(resolveAnchoredTarget('wezterm', { WEZTERM_PANE: '7' })).toBe('7');
-    expect(
-      resolveAnchoredTarget('orca', { ORCA_TERMINAL_HANDLE: 'pane-1' }),
-    ).toBe('pane-1');
-    expect(
-      resolveAnchoredTarget('rex', {
-        REX_SESSION: 'session-1',
-        REX_BLOCK: 'block-1',
-      }),
-    ).toBe('block-1');
-    expect(
-      resolveAnchoredTarget('rex', { REX_SESSION: 'session-1' }),
-    ).toBeNull();
-    expect(
-      resolveAnchoredTarget('cmux-tui', { CMUX_TUI_TERMINAL_ID: 'term_1' }),
-    ).toBe('term_1');
-    expect(resolveAnchoredTarget('tmux', {})).toBeNull();
   });
 });
 
 describe('pane title encoding at spawn (FR-8)', () => {
   test('spawns carry the encoded owner pid + child session id', async () => {
     const h = await createHarness({ ownerPid: 4242 });
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     const adapter = h.adapters.get('tmux');
@@ -1623,10 +1135,7 @@ describe('pane title encoding at spawn (FR-8)', () => {
 
   test('the created event subagent type reaches the spawn options (3.5)', async () => {
     const h = await createHarness({ ownerPid: 4242 });
-    h.bus.emit(
-      'session.created',
-      createdEvent(CHILD, PARENT, DIRECTORY, 'oracle'),
-    );
+    h.bus.emit(createdEvent(CHILD, PARENT, DIRECTORY, 'oracle'));
     await flush();
 
     const spawn = h.adapters.get('tmux')?.spawns[0];
@@ -1656,17 +1165,11 @@ describe('pane title encoding at spawn (FR-8)', () => {
       },
     });
 
-    h.bus.emit(
-      'session.created',
-      createdEvent(CHILD, PARENT, DIRECTORY, 'explorer'),
-    );
+    h.bus.emit(createdEvent(CHILD, PARENT, DIRECTORY, 'explorer'));
     await flush();
     expect(h.adapters.get('tmux')?.spawns).toHaveLength(0);
 
-    h.bus.emit(
-      'session.created',
-      createdEvent('child2', PARENT, DIRECTORY, 'oracle'),
-    );
+    h.bus.emit(createdEvent('child2', PARENT, DIRECTORY, 'oracle'));
     await flush();
     expect(h.adapters.get('tmux')?.spawns).toHaveLength(1);
     expect(h.adapters.get('tmux')?.spawns[0]?.subagentType).toBe('oracle');
@@ -1685,10 +1188,7 @@ describe('pane title encoding at spawn (FR-8)', () => {
         config: defaultConfig(type),
         ownerPid: 4242,
       });
-      h.bus.emit(
-        'session.created',
-        createdEvent(CHILD, PARENT, DIRECTORY, 'oracle'),
-      );
+      h.bus.emit(createdEvent(CHILD, PARENT, DIRECTORY, 'oracle'));
       await flush();
 
       const spawns = h.adapters.get(type)?.spawns ?? [];
@@ -1699,7 +1199,7 @@ describe('pane title encoding at spawn (FR-8)', () => {
 
   test('the default owner pid is this client process, matching the sweep probe', async () => {
     const h = await createHarness(); // no ownerPid override
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
 
     // The encoded owner pid is the process running the sweep's default
@@ -1771,28 +1271,6 @@ describe('FR-7 reconcile trigger', () => {
     await h.wiring.dispose();
   });
 
-  test('reconciles using the unpaged parent children route and directory header', async () => {
-    const state = createClientState({
-      sessions: [{ id: CHILD, parentID: PARENT }],
-    });
-    const requests: string[] = [];
-    const fetch = fakeFetch(state);
-    const h = await createHarness({
-      state,
-      fetchFn: (url, init) => {
-        requests.push(new URL(url).pathname);
-        return fetch(url, init);
-      },
-    });
-    await flush();
-    expect(requests).toContain(`/session/${PARENT}/children`);
-    expect(requests).not.toContain('/session');
-    expect(state.listHeaders.at(-1)).toEqual({
-      'x-opencode-directory': '%2Fproject',
-    });
-    await h.wiring.dispose();
-  });
-
   test('a backfilled idle child receives a directory-less resume event', async () => {
     const state = createClientState({
       statuses: {},
@@ -1802,7 +1280,7 @@ describe('FR-7 reconcile trigger', () => {
     await flush();
     expect(h.adapters.get('tmux')?.spawns).toHaveLength(0);
     state.statuses[CHILD] = { type: 'busy' };
-    h.bus.emit('session.status', statusEvent());
+    h.bus.emit(statusEvent());
     await flush();
     expect(h.adapters.get('tmux')?.spawns).toHaveLength(1);
     await h.wiring.dispose();
@@ -1829,7 +1307,7 @@ describe('FR-7 reconcile trigger', () => {
       reconcileIntervalMs: 30_000,
       getDisplayedSessionId: () => displayed,
     });
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
     expect(h.adapters.get('tmux')?.spawns).toHaveLength(1);
 
@@ -1861,7 +1339,7 @@ describe('FR-7 reconcile trigger', () => {
 
     // Idle-close the backfilled pane through a directory-less idle event.
     state.statuses[CHILD] = { type: 'idle' };
-    h.bus.emit('session.idle', idleEvent());
+    h.bus.emit(idleEvent());
     await flush();
     h.clock.advance(40);
     await flush();
@@ -1869,7 +1347,7 @@ describe('FR-7 reconcile trigger', () => {
 
     // A later directory-less busy status must still find the child and rebuild.
     state.statuses[CHILD] = { type: 'busy' };
-    h.bus.emit('session.status', statusEvent(CHILD, 'busy'));
+    h.bus.emit(statusEvent(CHILD, 'busy'));
     await flush();
 
     expect(h.adapters.get('tmux')?.spawns).toHaveLength(2);
@@ -1883,11 +1361,11 @@ describe('FR-7 reconcile trigger', () => {
     const h = await createHarness({ state });
     await flush();
     for (let i = 0; i < 256; i += 1) {
-      h.bus.emit('session.created', createdEvent(`other-${i}`, 'other-parent'));
+      h.bus.emit(createdEvent(`other-${i}`, 'other-parent'));
     }
     await flush();
     state.statuses[CHILD] = { type: 'busy' };
-    h.bus.emit('session.status', statusEvent(CHILD, 'busy'));
+    h.bus.emit(statusEvent(CHILD, 'busy'));
     await flush();
     expect(h.adapters.get('tmux')?.spawns).toHaveLength(1);
     await h.wiring.dispose();
@@ -1924,11 +1402,9 @@ describe('FR-7 reconcile trigger', () => {
   test('reconcile is skipped while the host is unreachable', async () => {
     let reachable = false;
     const state = createClientState();
-    const serve = fakeFetch(state);
     const h = await createHarness({
       state,
-      fetchFn: async (url, init) =>
-        reachable ? serve(url, init) : { ok: false },
+      probeHost: async () => reachable,
       reconcileIntervalMs: 30_000,
     });
     await flush();
@@ -1986,19 +1462,17 @@ describe('FR-8 leftover sweep', () => {
       },
     };
     const state = createClientState();
-    const serve = fakeFetch(state);
     const h = await createHarness({
       state,
-      fetchFn: (url, init) =>
-        reachable ? serve(url, init) : Promise.resolve({ ok: false }),
+      probeHost: async () => reachable,
       sweepAdapter,
     });
     await flush();
     reachable = true;
     h.clock.advance(5_000);
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
-    h.bus.emit('session.deleted', deletedEvent());
+    h.bus.emit(deletedEvent());
     await flush();
     releaseSweep();
     await flush();
@@ -2037,7 +1511,7 @@ describe('FR-8 leftover sweep', () => {
     expect(state.getCalls).toEqual(['ses_gone', 'ses_alive']);
   });
 
-  test('the default terminal probe closes only on a 404 from session.get', async () => {
+  test('the sweep closes confirmed missing sessions and preserves failed lookups', async () => {
     const state = createClientState({
       getResults: {
         ses_deleted: 'notfound',
@@ -2092,11 +1566,9 @@ describe('FR-8 leftover sweep', () => {
       getResults: { ses_gone: 'notfound' },
       sessions: [{ id: CHILD, parentID: PARENT }],
     });
-    const serve = fakeFetch(state);
     const h = await createHarness({
       state,
-      fetchFn: async (url, init) =>
-        reachable ? serve(url, init) : { ok: false },
+      probeHost: async () => reachable,
       ownerPid: 1000,
       isProcessAlive: (pid) => pid !== 999,
       reconcileIntervalMs: 30_000,
@@ -2112,7 +1584,7 @@ describe('FR-8 leftover sweep', () => {
     // the owed sweep; the event itself must not wait behind a terminal scan.
     reachable = true;
     h.clock.advance(5_000);
-    h.bus.emit('session.created', createdEvent());
+    h.bus.emit(createdEvent());
     await flush();
     expect(h.adapters.get('tmux')?.closes).toEqual([]);
     h.clock.advance(30_000);

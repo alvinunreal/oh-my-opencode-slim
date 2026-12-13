@@ -1,5 +1,8 @@
 import { AGENT_ALIASES } from '../config/constants';
-import { splitListFilter } from '../config/list-filter';
+import {
+  normalizeListFilterEntries,
+  splitListFilter,
+} from '../config/list-filter';
 import { CUSTOM_SKILLS } from './custom-skills-registry';
 
 /**
@@ -114,8 +117,10 @@ export function resolveEffectiveSkills(
   remove: readonly string[] | undefined,
   defaultSkills?: readonly string[],
 ): string[] | undefined {
-  const addList = Array.isArray(add) ? add : [];
-  const removeList = Array.isArray(remove) ? remove : [];
+  const addList = Array.isArray(add) ? normalizeListFilterEntries(add) : [];
+  const removeList = Array.isArray(remove)
+    ? normalizeListFilterEntries(remove)
+    : [];
   if (base === undefined && addList.length === 0 && removeList.length === 0) {
     return undefined;
   }
@@ -133,7 +138,9 @@ export function resolveEffectiveSkills(
   // Apply explicit token removals before deriving active exclusions. This
   // is what makes removing '!foo' genuinely lift that inherited exclusion.
   const removeSet = new Set(removeList);
-  const baseAfterRemoval = workingBase.filter((token) => !removeSet.has(token));
+  const baseAfterRemoval = normalizeListFilterEntries(workingBase).filter(
+    (token) => !removeSet.has(token),
+  );
 
   // Additions must not override exclusions that remain after removals.
   const excluded = new Set(

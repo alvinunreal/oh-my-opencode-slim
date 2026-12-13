@@ -3,7 +3,10 @@ import * as fsSync from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { parseFrontmatter as sharedParseFrontmatter } from '../utils/frontmatter';
+import {
+  FRONTMATTER_PATTERN,
+  parseFrontmatter as sharedParseFrontmatter,
+} from '../utils/frontmatter';
 import { applyUnifiedDiff, InterviewPatchApplyError } from './patch';
 import type {
   InterviewAnswer,
@@ -212,6 +215,8 @@ export function hashInterviewState(state: {
   return createHash('sha256').update(canonical).digest('hex');
 }
 
+const OWNER_FIELDS = /^(?:sessionID|baseMessageCount)[ \t]*:[^\r\n]*\r?\n/gim;
+
 export async function claimInterviewDocument(
   markdownPath: string,
   sessionID: string,
@@ -236,23 +241,19 @@ export async function claimInterviewDocument(
       return document;
     }
 
-    const frontmatterMatch = document.match(
-      /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/,
-    );
-    const existingFrontmatter = frontmatterMatch?.[1]
-      .split(/\r?\n/)
-      .filter((line) => !/^sessionID\s*:/i.test(line))
-      .join('\n');
-    const next = frontmatterMatch
-      ? [
-          '---',
-          `sessionID: ${sessionID}`,
-          `baseMessageCount: ${baseMessageCount}`,
-          existingFrontmatter,
-          '---',
-          '',
-          document.slice(frontmatterMatch[0].length),
-        ].join('\n')
+    const next = FRONTMATTER_PATTERN.test(document)
+      ? document.replace(FRONTMATTER_PATTERN, (block) =>
+          block
+            .replace(OWNER_FIELDS, '')
+            .replace(/^(\uFEFF?---)(\r?\n)/, (_, delimiter, eol) =>
+              [
+                delimiter,
+                `sessionID: ${sessionID}`,
+                `baseMessageCount: ${baseMessageCount}`,
+                '',
+              ].join(eol),
+            ),
+        )
       : `${buildInterviewFrontmatter(sessionID, baseMessageCount)}${document}`;
     await fs.writeFile(markdownPath, next, 'utf8');
     return next;
@@ -266,13 +267,8 @@ export async function releaseInterviewDocument(
   await withInterviewDocumentLock(markdownPath, async () => {
     const document = await fs.readFile(markdownPath, 'utf8');
     if (parseFrontmatter(document)?.sessionID !== sessionID) return;
-    const next = document.replace(
-      /^---\r?\n[\s\S]*?\r?\n---\r?\n?/,
-      (frontmatter) =>
-        frontmatter.replace(
-          /^(?:sessionID|baseMessageCount):[^\r\n]*(?:\r?\n|$)/gm,
-          '',
-        ),
+    const next = document.replace(FRONTMATTER_PATTERN, (frontmatter) =>
+      frontmatter.replace(OWNER_FIELDS, ''),
     );
     await fs.writeFile(markdownPath, next, 'utf8');
   });
@@ -567,15 +563,15 @@ function updateInterviewStatus(
   document: string,
   status: string | null,
 ): string {
-  const frontmatterMatch = document.match(/^---[\s\S]*?---/);
+  const frontmatterMatch = document.match(FRONTMATTER_PATTERN);
   if (!frontmatterMatch || frontmatterMatch.index === undefined)
     return document;
   const frontmatter = frontmatterMatch[0];
-  const statusLine = /^status:[^\n]*(?:\n|$)/m;
+  const statusLine = /^status:[^\r\n]*(\r?\n|$)/m;
   const updatedFrontmatter = status
     ? statusLine.test(frontmatter)
-      ? frontmatter.replace(statusLine, `status: ${status}\n`)
-      : frontmatter.replace(/\n---$/, `\nstatus: ${status}\n---`)
+      ? frontmatter.replace(statusLine, `status: ${status}$1`)
+      : frontmatter.replace(/(\r?\n)---(\r?\n)?$/, `$1status: ${status}$1---$2`)
     : frontmatter.replace(statusLine, '');
   return `${updatedFrontmatter}${document.slice(frontmatter.length)}`;
 }

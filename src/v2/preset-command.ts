@@ -37,15 +37,9 @@ export interface PresetCommandOptions {
 export async function presetListFeedback(
   options: Pick<PresetCommandOptions, 'directory' | 'readSessionPreset'> & {
     sessionID: string;
-    hostFlavor?: string;
   },
 ): Promise<string> {
-  const {
-    directory,
-    sessionID,
-    readSessionPreset,
-    hostFlavor = 'v2',
-  } = options;
+  const { directory, sessionID, readSessionPreset } = options;
   const parts: string[] = [];
   try {
     const { status, presetName, selection } =
@@ -61,7 +55,7 @@ export async function presetListFeedback(
   }
 
   try {
-    const snapshot = readPluginConfigSnapshot(directory, { hostFlavor });
+    const snapshot = readPluginConfigSnapshot(directory);
     const unreadable = snapshot.warnings.some(
       ({ kind, presetName }) =>
         kind === 'read-error' ||
@@ -70,10 +64,7 @@ export async function presetListFeedback(
     );
     if (unreadable) throw new Error('Could not read preset configuration');
 
-    const { global, effectiveSource } = getPresetSelectionState(
-      directory,
-      hostFlavor,
-    );
+    const { global, effectiveSource } = getPresetSelectionState(directory);
     const effective = snapshot.config.preset?.trim();
     const source =
       effectiveSource === 'environment'
@@ -110,15 +101,12 @@ export async function presetApplyFeedback(
   options: Pick<PresetCommandOptions, 'directory' | 'applyToSession'> & {
     sessionID: string;
     presetName: string;
-    hostFlavor?: string;
   },
 ): Promise<string> {
-  const { directory, sessionID, presetName, applyToSession, hostFlavor } =
-    options;
+  const { directory, sessionID, presetName, applyToSession } = options;
   const outcome = await bindSessionPreset({
     directory,
     presetName,
-    hostFlavor: hostFlavor ?? 'v2',
     bind: (name) => applyToSession(sessionID, name),
   });
   return outcome.message;

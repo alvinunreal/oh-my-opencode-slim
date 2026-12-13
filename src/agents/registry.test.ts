@@ -22,12 +22,9 @@ import encodedPermissionGolden from './registry-permission-golden.json';
 
 const DIR = 'runtime-test-final-agent-registry';
 
-function runtimeFor(
-  config: Parameters<typeof RuntimeConfig.init>[1],
-  hostFlavor?: string,
-) {
+function runtimeFor(config: Parameters<typeof RuntimeConfig.init>[1]) {
   RuntimeConfig.reset(DIR);
-  return RuntimeConfig.init(DIR, config, hostFlavor);
+  return RuntimeConfig.init(DIR, config);
 }
 
 function build(
@@ -328,11 +325,37 @@ describe('finalized existing-agent registry', () => {
       );
       expect(configs.council?.permission).toMatchObject({
         '*': 'deny',
+        read: 'allow',
+        glob: 'allow',
+        grep: 'allow',
+        lsp: 'allow',
+        list: 'allow',
+        codesearch: 'allow',
+        ast_grep_search: 'allow',
+        bash: 'deny',
+        edit: 'deny',
+        write: 'deny',
+        apply_patch: 'deny',
+        ast_grep_replace: 'deny',
         task: 'deny',
+        question: 'deny',
       });
       expect(configs.ArchitectureCouncil?.permission).toMatchObject({
         '*': 'deny',
+        read: 'allow',
+        glob: 'allow',
+        grep: 'allow',
+        lsp: 'allow',
+        list: 'allow',
+        codesearch: 'allow',
+        ast_grep_search: 'allow',
+        bash: 'deny',
+        edit: 'deny',
+        write: 'deny',
+        apply_patch: 'deny',
+        ast_grep_replace: 'deny',
         task: 'deny',
+        question: 'deny',
       });
     }
   });
@@ -353,7 +376,7 @@ describe('finalized existing-agent registry', () => {
           }),
         }),
         {},
-        { projectDirectory: directory, hostFlavor: 'v2' },
+        { projectDirectory: directory },
       );
       const prompt = registry.finalAgentConfig.council?.prompt as string;
       expect(prompt).toStartWith('Return one line: verdict and dissent.\n\n');
@@ -550,7 +573,6 @@ describe('finalized existing-agent registry', () => {
       runtime,
       {},
       {
-        hostFlavor: 'v2',
         nativePermissionsByAgent: { explorer: hostRules },
       },
     );
@@ -603,7 +625,6 @@ describe('finalized existing-agent registry', () => {
         },
       },
       {
-        hostFlavor: 'v2',
         nativePermissionsByAgent: {
           explorer: canonicalRules,
           Scout: visibleRules,
@@ -669,7 +690,6 @@ describe('finalized existing-agent registry', () => {
       runtime,
       {},
       {
-        hostFlavor: 'v2',
         nativePermissionsByAgent: { Scout: visibleRules },
       },
     );
@@ -695,7 +715,6 @@ describe('finalized existing-agent registry', () => {
       runtime,
       {},
       {
-        hostFlavor: 'v2',
         nativePermissionsByAgent: { explorer: canonicalRules },
       },
     );
@@ -1288,7 +1307,6 @@ describe('finalized existing-agent registry', () => {
           },
         },
         {
-          hostFlavor: 'v2',
           ...marketplaceOptions(
             ['team/research'],
             marketplaceStore({
@@ -1391,7 +1409,6 @@ describe('finalized existing-agent registry', () => {
             mcp: {},
           },
           {
-            hostFlavor: 'v2',
             ...marketplaceOptions(
               ['team/execute'],
               marketplaceStore({
@@ -1480,7 +1497,6 @@ describe('finalized existing-agent registry', () => {
         runtime,
         { mcp: {} },
         {
-          hostFlavor: 'v2',
           marketplace: {
             implementation: marketplaceImplementation,
             selectedPackageIds: ['team/writer', 'team/patcher', 'team/blocked'],
@@ -2257,11 +2273,9 @@ describe('finalized existing-agent registry', () => {
 describe('nested-dispatch permission stance', () => {
   test('user permission override without a task key keeps the role stance', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(
-      runtime,
-      { agent: { oracle: { permission: { read: 'allow' } } } },
-      { hostFlavor: 'v2' },
-    );
+    const registry = build(runtime, {
+      agent: { oracle: { permission: { read: 'allow' } } },
+    });
     const permission = (
       registry.finalAgentConfig.oracle as {
         permission: Record<string, unknown>;
@@ -2273,11 +2287,9 @@ describe('nested-dispatch permission stance', () => {
 
   test('user task override wins over the role default', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(
-      runtime,
-      { agent: { oracle: { permission: { task: 'deny' } } } },
-      { hostFlavor: 'v2' },
-    );
+    const registry = build(runtime, {
+      agent: { oracle: { permission: { task: 'deny' } } },
+    });
     const permission = (
       registry.finalAgentConfig.oracle as {
         permission: Record<string, unknown>;
@@ -2288,7 +2300,7 @@ describe('nested-dispatch permission stance', () => {
 
   test('advisory roles keep observer-only dispatch end to end', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     for (const name of ['explorer', 'oracle', 'designer']) {
       const permission = (
         registry.finalAgentConfig[name] as {
@@ -2368,7 +2380,6 @@ describe('child permission payload stance tail', () => {
         },
       }),
       { mcp: { research: { type: 'local' } } },
-      { hostFlavor: 'v2' },
     );
     const baseline = registry.nativePolicies.explorer.rules;
     expect(decideOf(baseline)('research_lookup', '*')).toBe('allow');
@@ -2420,7 +2431,6 @@ describe('child permission payload stance tail', () => {
           },
         }),
         { mcp: { research: { type: 'local' } } },
-        { hostFlavor: 'v2' },
       );
       const baseline = registry.nativePolicies.explorer.rules;
       const resources = [
@@ -2471,27 +2481,26 @@ describe('child permission payload stance tail', () => {
           },
         },
       });
-      for (const hostFlavor of [undefined, 'v2']) {
-        const registry = build(runtime, {}, { hostFlavor });
-        const sdk = registry.getSdkAgentProjection()[name];
-        expect(sdk.permission).toMatchObject({
-          bash: { '*': 'deny', 'git status*': 'allow' },
-          execute: 'allow',
-          task: { '*': 'deny', explorer: 'allow' },
-        });
-        expect(sdk.permission).not.toHaveProperty('shell');
-        const payload = [
-          ...registry.nativePolicies[name].rules,
-          USER_GLOBAL_ALLOW,
-        ];
-        const child = decideOf(registry.compileChildPermissions(name, payload));
-        expect(child('subagent', 'explorer')).toBe('allow');
-        expect(child('subagent', 'fixer')).toBe('deny');
-        expect(child('subagent', 'planner')).toBe('deny');
-        expect(child('shell', 'echo blocked')).toBe('deny');
-        expect(child('shell', 'git status --short')).toBe('allow');
-        expect(child('execute', '*')).toBe('allow');
-      }
+
+      const registry = build(runtime, {});
+      const sdk = registry.getSdkAgentProjection()[name];
+      expect(sdk.permission).toMatchObject({
+        bash: { '*': 'deny', 'git status*': 'allow' },
+        execute: 'allow',
+        task: { '*': 'deny', explorer: 'allow' },
+      });
+      expect(sdk.permission).not.toHaveProperty('shell');
+      const payload = [
+        ...registry.nativePolicies[name].rules,
+        USER_GLOBAL_ALLOW,
+      ];
+      const child = decideOf(registry.compileChildPermissions(name, payload));
+      expect(child('subagent', 'explorer')).toBe('allow');
+      expect(child('subagent', 'fixer')).toBe('deny');
+      expect(child('subagent', 'planner')).toBe('deny');
+      expect(child('shell', 'echo blocked')).toBe('deny');
+      expect(child('shell', 'git status --short')).toBe('allow');
+      expect(child('execute', '*')).toBe('allow');
     }
   });
 
@@ -2509,7 +2518,6 @@ describe('child permission payload stance tail', () => {
         },
       }),
       {},
-      { hostFlavor: 'v2' },
     );
     const baseline = registry.nativePolicies.explorer.rules;
     expect(decideOf(baseline)('shell', 'git diff')).toBe('deny');
@@ -2563,7 +2571,6 @@ describe('child permission payload stance tail', () => {
           },
         }),
         {},
-        { hostFlavor: 'v2' },
       );
       const baseline = registry.nativePolicies.explorer.rules;
       for (const effect of ['allow', 'ask', 'deny'] as const) {
@@ -2604,7 +2611,7 @@ describe('child permission payload stance tail', () => {
 
   test('no-nested stance agent: trailing global */* allow cannot defeat subagent deny', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     // Incident payload shape: the compiled registered policy plus the user's
     // global permissions appended by the host config transform (#1374).
     const payload = [
@@ -2628,7 +2635,7 @@ describe('child permission payload stance tail', () => {
 
   test('observer-only stance agent: subagent allow ONLY for observer, deny elsewhere', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -2654,7 +2661,7 @@ describe('child permission payload stance tail', () => {
 
   test('observer-only stance: explicit host deny for observer drops the grant', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     // The host's finalized rules carry an explicit observer restriction AFTER
     // the plugin's own stance allow (user config transform appends globals
     // last). The tail must not resurrect the withheld capability.
@@ -2676,7 +2683,7 @@ describe('child permission payload stance tail', () => {
 
   test('observer-only stance: explicit host ask for observer is preserved (consent gate)', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       { action: 'subagent', resource: 'observer', effect: 'ask' },
@@ -2695,7 +2702,7 @@ describe('child permission payload stance tail', () => {
 
   test('observer-only stance: host subagent/*:deny also drops the observer grant', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       { action: 'subagent', resource: '*', effect: 'deny' },
@@ -2707,7 +2714,7 @@ describe('child permission payload stance tail', () => {
 
   test('observer-only stance: deny-then-reallow keeps the full tail (findLast, not positional)', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     // A user deny followed by a user allow for observer: the user's LAST word
     // is allow, so the stance grant survives.
     const payload = [
@@ -2727,7 +2734,7 @@ describe('child permission payload stance tail', () => {
 
   test('observer-only stance: allow-then-deny blocks (last-wins locked)', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       { action: 'subagent', resource: 'observer', effect: 'allow' },
@@ -2739,7 +2746,7 @@ describe('child permission payload stance tail', () => {
 
   test('observer-only stance: grant trim is idempotent', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       { action: 'subagent', resource: 'observer', effect: 'deny' },
@@ -2749,22 +2756,22 @@ describe('child permission payload stance tail', () => {
     expect(twice).toEqual(once);
   });
 
-  test('council all-deny matrix gets the same ceiling treatment', () => {
+  test('council read-only matrix gets the same ceiling treatment', () => {
     const runtime = runtimeFor({
       disabled_agents: [],
       council: CouncilConfigSchema.parse({
         presets: { default: { alpha: { model: 'provider/council' } } },
       }),
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.council?.rules ?? []),
       USER_GLOBAL_ALLOW,
     ];
     const compiled = registry.compileChildPermissions('council', payload);
     const tail = compiled;
-    // The whole deny ceiling rides: the trailing global allow admits nothing
-    // the matrix declared denied. The subagent deny survives among them.
+    // The declared deny ceiling rides: the trailing global allow admits
+    // nothing the matrix declared denied. The subagent deny survives.
     expect(
       tail.some(
         (rule) =>
@@ -2780,12 +2787,27 @@ describe('child permission payload stance tail', () => {
     expect(decideOf(compiled)('subagent', 'explorer')).toBe('deny');
     expect(evaluateLast(compiled, 'subagent', 'anything')).toBe('deny');
     expect(decideOf(compiled)('edit', 'src/index.ts')).toBe('deny');
-    expect(decideOf(compiled)('read', 'src/index.ts')).toBe('deny');
+    expect(decideOf(compiled)('shell', 'echo hi')).toBe('deny');
+    // Code Mode execute is not an inner tool grant: the explicit deny must
+    // survive the host's trailing global allow instead of relying on the
+    // wildcard-action deny (which the ceiling never replays).
+    expect(decideOf(compiled)('execute', '*')).toBe('deny');
+    // The declared read-class allow survives; the matrix is no longer
+    // all-deny, so a hostless read is granted.
+    expect(decideOf(compiled)('read', 'src/index.ts')).toBe('allow');
+    // Host-restrictive rules stay respected: a user/appended per-path read
+    // deny narrows the compiled payload without reopening other reads.
+    const restricted = registry.compileChildPermissions('council', [
+      ...payload,
+      { action: 'read', resource: 'src/private.ts', effect: 'deny' },
+    ]);
+    expect(decideOf(restricted)('read', 'src/private.ts')).toBe('deny');
+    expect(decideOf(restricted)('read', 'src/public.ts')).toBe('allow');
   });
 
   test('primary task_report denial survives child permission compilation', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     expect(
       (registry.finalAgentConfig.orchestrator as { permission: unknown })
         .permission,
@@ -2806,7 +2828,7 @@ describe('child permission payload stance tail', () => {
 
   test('compacted fixer payload has 17 rules and preserves its stance', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload: V2PermissionRule[] = [
       ...(registry.nativePolicies.fixer?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -2825,7 +2847,7 @@ describe('child permission payload stance tail', () => {
         presets: { default: { alpha: { model: 'provider/council' } } },
       }),
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies['councillor-alpha']?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -2884,7 +2906,7 @@ describe('child permission payload stance tail', () => {
         },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -2917,7 +2939,7 @@ describe('child permission payload stance tail', () => {
         },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -2935,7 +2957,7 @@ describe('child permission payload stance tail', () => {
       disabled_agents: [],
       agents: { explorer: { permission: 'deny' } },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -2960,7 +2982,7 @@ describe('child permission payload stance tail', () => {
         },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -2985,7 +3007,7 @@ describe('child permission payload stance tail', () => {
         },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.oracle?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -3024,7 +3046,7 @@ describe('child permission payload stance tail', () => {
       disabled_agents: [],
       agents: { oracle: { skills: ['simplify', 'ghost-skill'] } },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.oracle?.rules ?? []),
       // The host's finalized rules carry an explicit ghost restriction AFTER
@@ -3113,17 +3135,13 @@ describe('child permission payload stance tail', () => {
       Array.from({ length: 100 }, (_, i) => [`src/${i}/*`, 'allow']),
     );
     const registry = build(
-      runtimeFor(
-        {
-          disabled_agents: [],
-          agents: {
-            explorer: { permission: { edit: { '*': 'deny', ...edit } } },
-          },
+      runtimeFor({
+        disabled_agents: [],
+        agents: {
+          explorer: { permission: { edit: { '*': 'deny', ...edit } } },
         },
-        'v2',
-      ),
+      }),
       {},
-      { hostFlavor: 'v2' },
     );
     const host: V2PermissionRule[] = [
       { action: 'edit', resource: '*', effect: 'allow' },
@@ -3225,7 +3243,6 @@ describe('child permission payload stance tail', () => {
           agents: { explorer: { permission: { edit } } },
         }),
         {},
-        { hostFlavor: 'v2' },
       );
       for (const first of hostRules)
         for (const second of hostRules) {
@@ -3254,26 +3271,22 @@ describe('child permission payload stance tail', () => {
 
   function duplicateTailFixture() {
     const registry = build(
-      runtimeFor(
-        {
-          disabled_agents: [],
-          agents: {
-            explorer: {
-              permission: {
-                edit: {
-                  '*': 'deny',
-                  'src/a/*': 'allow',
-                  'src/b/*': 'allow',
-                  'src/c/*': 'allow',
-                },
+      runtimeFor({
+        disabled_agents: [],
+        agents: {
+          explorer: {
+            permission: {
+              edit: {
+                '*': 'deny',
+                'src/a/*': 'allow',
+                'src/b/*': 'allow',
+                'src/c/*': 'allow',
               },
             },
           },
         },
-        'v2',
-      ),
+      }),
       {},
-      { hostFlavor: 'v2' },
     );
     const payload: V2PermissionRule[] = [
       { action: 'edit', resource: '*', effect: 'allow' },
@@ -3335,7 +3348,6 @@ describe('child permission payload stance tail', () => {
         },
       }),
       {},
-      { hostFlavor: 'v2' },
     );
     const compiled = registry.compileChildPermissions('explorer', [
       { action: 'edit', resource: '*', effect: 'allow' },
@@ -3363,7 +3375,6 @@ describe('child permission payload stance tail', () => {
         },
       }),
       {},
-      { hostFlavor: 'v2' },
     );
     const host: V2PermissionRule[] = [
       { action: 'edit', resource: '*', effect: 'allow' },
@@ -3403,7 +3414,6 @@ describe('child permission payload stance tail', () => {
         },
       }),
       {},
-      { hostFlavor: 'v2' },
     );
     const host: V2PermissionRule[] = [
       { action: 'edit', resource: '*', effect: 'allow' },
@@ -3445,7 +3455,7 @@ describe('child permission payload stance tail', () => {
         explorer: { permission: { edit: { '*': 'deny', 'src/*': 'allow' } } },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const hostPrivateDeny: V2PermissionRule = {
       action: 'edit',
       resource: 'src/private/*',
@@ -3487,7 +3497,7 @@ describe('child permission payload stance tail', () => {
         explorer: { permission: { edit: { '*': 'deny', 'src/*': 'allow' } } },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const hostRules: V2PermissionRule[] = [
       { action: 'edit', resource: 'src/private/*', effect: 'deny' },
       { action: 'edit', resource: 'src/private/approved.ts', effect: 'allow' },
@@ -3527,7 +3537,7 @@ describe('child permission payload stance tail', () => {
         explorer: { permission: { edit: { '*': 'deny', 'src/*': 'allow' } } },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const hostRules: V2PermissionRule[] = [
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'edit', resource: 'src/?', effect: 'allow' },
@@ -3551,7 +3561,7 @@ describe('child permission payload stance tail', () => {
         explorer: { permission: { edit: { '*': 'deny', 'src/*': 'allow' } } },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const native = registry.nativePolicies.explorer?.rules ?? [];
     for (const hostRules of [
       [
@@ -3597,7 +3607,7 @@ describe('child permission payload stance tail', () => {
         explorer: { permission: { edit: { '*': 'deny', 'src/*': 'allow' } } },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const asks = Array.from({ length: 24 }, (_, index) => ({
       action: 'edit',
       resource: `*.ext${index}`,
@@ -3632,7 +3642,7 @@ describe('child permission payload stance tail', () => {
         },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const native = registry.nativePolicies.explorer?.rules ?? [];
     expect(decideOf(native)('edit', 'src/generated/a.ts')).toBe('ask');
     for (const payload of [native, [...native, USER_GLOBAL_ALLOW]]) {
@@ -3685,7 +3695,7 @@ describe('child permission payload stance tail', () => {
         },
       },
     });
-    const registry = build(runtime, {}, { hostFlavor: 'v2' });
+    const registry = build(runtime, {});
     const payload = [
       ...(registry.nativePolicies.explorer?.rules ?? []),
       USER_GLOBAL_ALLOW,
@@ -3716,7 +3726,6 @@ describe('child permission payload stance tail', () => {
       runtime,
       { mcp: { 'host-mcp': { type: 'local' } } },
       {
-        hostFlavor: 'v2',
         ...marketplaceOptions(
           ['team/pkg'],
           marketplaceStore({
@@ -3757,7 +3766,6 @@ describe('child permission payload stance tail', () => {
           gh_grep: { type: 'remote' },
         },
       },
-      { hostFlavor: 'v2' },
     );
     const globalRules: V2PermissionRule[] = [
       { action: 'github_*', resource: '*', effect: 'deny' },
@@ -3806,7 +3814,6 @@ describe('child permission payload stance tail', () => {
           context7: { type: 'remote' },
         },
       },
-      { hostFlavor: 'v2' },
     );
 
     const catchAllGlobal: V2PermissionRule[] = [
@@ -3872,7 +3879,6 @@ describe('child permission payload stance tail', () => {
           github_admin: { type: 'local' },
         },
       },
-      { hostFlavor: 'v2' },
     );
 
     const globalRules: V2PermissionRule[] = [
@@ -4042,7 +4048,6 @@ describe('child permission payload stance tail', () => {
           },
         },
       },
-      { hostFlavor: 'v1' },
     );
     const canonicalPerm = (
       registry.finalAgentConfig.explorer as {
@@ -4083,7 +4088,6 @@ describe('marketplace agent customization', () => {
         Record<string, readonly V2PermissionRule[]>
       >;
       projectDirectory?: string;
-      hostFlavor?: 'v2';
     } = {},
   ) => {
     const {
@@ -4276,10 +4280,7 @@ describe('marketplace agent customization', () => {
         [`${promptDir}/market-agent_append.md`]: 'Project appendix',
       },
       (project) => {
-        const registry = configured(
-          {},
-          { projectDirectory: project, hostFlavor: 'v2' },
-        );
+        const registry = configured({}, { projectDirectory: project });
         expect(registry.finalAgentConfig['market-agent']).toMatchObject({
           prompt: 'Project base\n\nProject appendix',
         });
@@ -4303,7 +4304,7 @@ describe('marketplace agent customization', () => {
               },
             },
           },
-          { projectDirectory: project, hostFlavor: 'v2' },
+          { projectDirectory: project },
         );
         expect(registry.finalAgentConfig['market-agent']).toMatchObject({
           prompt: 'Inline base\n\nAdded instructions',
@@ -4319,17 +4320,12 @@ describe('marketplace agent customization', () => {
           '---\nname: local-skill\ndescription: A local skill\n---\n',
       },
       (project) => {
-        const runtime = RuntimeConfig.init(
-          project,
-          {
-            agents: { 'market-agent': { skills_include_local: true } },
-          },
-          'v2',
-        );
+        const runtime = RuntimeConfig.init(project, {
+          agents: { 'market-agent': { skills_include_local: true } },
+        });
         const registry = build(runtime, mcpHost('host-mcp'), {
           ...installed(),
           projectDirectory: project,
-          hostFlavor: 'v2',
         });
         const policy = registry.nativePolicies['market-agent'];
         expect(policy.decide('skill', 'skill-a')).toBe('allow');
@@ -4352,7 +4348,7 @@ describe('marketplace agent customization', () => {
               team: { agents: { 'market-agent': { temperature: 0.3 } } },
             },
           },
-          { projectDirectory: project, hostFlavor: 'v2' },
+          { projectDirectory: project },
         );
         expect(registry.finalAgentConfig['market-agent']).toMatchObject({
           prompt: 'Package prompt\n\nTeam-specific instructions',
@@ -4365,7 +4361,7 @@ describe('marketplace agent customization', () => {
     withProject(
       { [`${promptDir}/market-agent_append.md`]: 'Local appendix' },
       (project) => {
-        const options = { projectDirectory: project, hostFlavor: 'v2' };
+        const options = { projectDirectory: project };
         const host = mcpHost('host-mcp');
         const runtime = runtimeFor({});
         const original = build(runtime, host, {
@@ -4422,7 +4418,6 @@ describe('marketplace agent customization', () => {
               mcps: [],
             },
             projectDirectory: project,
-            hostFlavor: 'v2',
           },
         );
         const prompt = registry.finalAgentConfig['market-agent']
@@ -4521,7 +4516,7 @@ describe('marketplace agent customization', () => {
             },
           },
         },
-        { hostFlavor: 'v2', mcps: [], packageOverrides: v3DirectoryPackage },
+        { mcps: [], packageOverrides: v3DirectoryPackage },
       );
       for (const name of ['market-agent', 'ReferenceReader']) {
         const policy = registry.nativePolicies[name];
@@ -4553,7 +4548,6 @@ describe('marketplace agent customization', () => {
     const registry = configured(
       {},
       {
-        hostFlavor: 'v2',
         mcps: [],
         packageOverrides: v3DirectoryPackage,
       },
@@ -4618,7 +4612,7 @@ describe('marketplace agent customization', () => {
           },
         },
       },
-      { hostFlavor: 'v2', mcps: [], packageOverrides: v3DirectoryPackage },
+      { mcps: [], packageOverrides: v3DirectoryPackage },
     );
     const policy = registry.nativePolicies['market-agent'];
     const decide = decideOfRules(
@@ -4643,7 +4637,7 @@ describe('marketplace agent customization', () => {
           },
         },
       },
-      { hostFlavor: 'v2', mcps: [], packageOverrides: v3DirectoryPackage },
+      { mcps: [], packageOverrides: v3DirectoryPackage },
     );
     expect(
       reversed.nativePolicies['market-agent'].decide(
@@ -4658,7 +4652,6 @@ describe('marketplace agent customization', () => {
       const registry = configured(
         { agents: { 'market-agent': { permission } } },
         {
-          hostFlavor: 'v2',
           mcps: [],
           packageOverrides: v3DirectoryPackage,
         },
@@ -4687,7 +4680,6 @@ describe('marketplace agent customization', () => {
         },
       },
       {
-        hostFlavor: 'v2',
         mcps: [],
         packageOverrides: { ...v3DirectoryPackage, tools: [] },
       },
@@ -4711,7 +4703,6 @@ describe('marketplace agent customization', () => {
       hostAgent: {
         'market-agent': { permission: { external_directory: 'allow' } },
       },
-      hostFlavor: 'v2',
     });
     expect(
       (
@@ -4738,7 +4729,6 @@ describe('marketplace agent customization', () => {
         hostAgent: {
           'market-agent': { permission: { external_directory: effect } },
         },
-        hostFlavor: 'v2',
       });
       const policy = registry.nativePolicies['market-agent'];
       expect(policy.decide('external_directory', '/approved/*')).toBe(effect);
@@ -4763,7 +4753,6 @@ describe('marketplace agent customization', () => {
           },
         },
       },
-      hostFlavor: 'v2',
     });
     const policy = registry.nativePolicies['market-agent'];
     expect(policy.decide('external_directory', '/approved/*')).toBe('allow');
@@ -4799,7 +4788,6 @@ describe('marketplace agent customization', () => {
           },
         ],
       },
-      hostFlavor: 'v2',
     });
     const policy = registry.nativePolicies['market-agent'];
     expect(policy.decide('external_directory', '/approved/*')).toBe('allow');
@@ -4834,7 +4822,6 @@ describe('marketplace agent customization', () => {
               },
             },
             {
-              hostFlavor: 'v2',
               mcps: [],
               packageOverrides: v3DirectoryPackage,
               nativePermissionsByAgent: {
@@ -4878,7 +4865,7 @@ describe('marketplace agent customization', () => {
   });
 
   test('external_directory: absent declaration and empty child payload deny; admitting the guard widens nothing else', () => {
-    const registry = configured({}, { hostFlavor: 'v2' });
+    const registry = configured({});
     const policy = registry.nativePolicies['market-agent'];
     for (const resource of externalGrid) {
       expect(policy.decide('external_directory', resource)).toBe('deny');
@@ -4904,7 +4891,6 @@ describe('marketplace agent customization', () => {
       hostAgent: {
         'market-agent': { permission: { external_directory: 'allow' } },
       },
-      hostFlavor: 'v2',
     });
     const once = registry.compileChildPermissions('market-agent', [
       ...registry.nativePolicies['market-agent'].rules,
@@ -4934,7 +4920,6 @@ describe('marketplace agent customization', () => {
         hostAgent: {
           'market-agent': { permission: { external_directory: 'allow' } },
         },
-        hostFlavor: 'v2',
       },
     );
     for (const name of ['market-agent', 'MarketVisible']) {
@@ -4945,10 +4930,9 @@ describe('marketplace agent customization', () => {
         ),
       ).toBe('allow');
     }
-    const bare = configured(
-      { agents: { 'market-agent': { displayName: 'MarketVisible' } } },
-      { hostFlavor: 'v2' },
-    );
+    const bare = configured({
+      agents: { 'market-agent': { displayName: 'MarketVisible' } },
+    });
     expect(
       bare.nativePolicies.MarketVisible.decide(
         'external_directory',
@@ -5033,7 +5017,7 @@ describe('pass-local derived inputs', () => {
       const checkpoints: Record<string, RegistryDerivationCounts> = {};
       const instrumented = instrumentRuntimeDerivations();
       try {
-        definitions = createAgents(runtime, { hostFlavor: 'v2' });
+        definitions = createAgents(runtime);
         checkpoints.definitions = instrumented.sample();
         getAgentConfigsFromDefinitions(runtime, definitions);
         checkpoints.sdk = instrumented.sample();
@@ -5041,7 +5025,6 @@ describe('pass-local derived inputs', () => {
           definitions,
           hostSnapshot: {},
           pluginMcps: {},
-          hostFlavor: 'v2',
         });
         checkpoints.registry = instrumented.sample();
       } finally {

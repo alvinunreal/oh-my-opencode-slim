@@ -6,7 +6,6 @@ import { Result } from 'effect';
 
 import { parsePatch } from './codec';
 import { createApplyPatchHook } from './index';
-import { nativeDeriveUpdate } from './native-update';
 import { applyPatch, createTempDir, writeFixture } from './test-helpers';
 
 function createHook(root = '/tmp/hook-root') {
@@ -17,12 +16,7 @@ function createHook(root = '/tmp/hook-root') {
   } as never);
 }
 
-async function runHook(
-  root: string,
-  patchText: string,
-  worktree?: string,
-  tool: string = 'apply_patch',
-) {
+async function runHook(root: string, patchText: string, worktree?: string) {
   const hook = worktree
     ? createApplyPatchHook({
         client: {} as never,
@@ -31,7 +25,7 @@ async function runHook(
       } as never)
     : createHook(root);
   const output = { args: { patchText } };
-  await hook['tool.execute.before']({ tool }, output);
+  await hook['tool.execute.before']({ tool: 'patch' }, output);
   return output.args.patchText;
 }
 
@@ -42,7 +36,7 @@ describe('apply-patch/hook', () => {
     await writeFixture(root, 'a.txt', text);
     const patch =
       '*** Begin Patch\n*** Update File: a.txt\n@@\n-y\n+Y\n*** End of File\n\n*** End Patch';
-    const forwarded = await runHook(root, patch, undefined, 'patch');
+    const forwarded = await runHook(root, patch);
     const parsed = parse(forwarded);
     if (!Result.isSuccess(parsed) || parsed.success[0].type !== 'update')
       throw new Error('invalid v2 patch');
@@ -51,50 +45,39 @@ describe('apply-patch/hook', () => {
     );
   });
 
-  test('preserves EOF anchoring on v2 and rescues it on v1', async () => {
+  test('preserves EOF anchoring', async () => {
     const root = await createTempDir();
     const text = 'first\nsame\nmiddle\nsame\n';
     await writeFixture(root, 'a.txt', text);
     const patch =
       '*** Begin Patch\n*** Update File: a.txt\n@@\n-same\n+last\n*** End of File\n*** End Patch';
-    const v2 = await runHook(root, patch, undefined, 'patch');
+    const v2 = await runHook(root, patch);
     const parsed = parse(v2);
     if (!Result.isSuccess(parsed) || parsed.success[0].type !== 'update')
       throw new Error('invalid v2 patch');
     expect(derive('a.txt', parsed.success[0].chunks, text).content).toBe(
       'first\nsame\nmiddle\nlast\n',
     );
-    const v1 = parsePatch(await runHook(root, patch)).hunks[0];
-    if (v1.type !== 'update') throw new Error('invalid v1 patch');
-    expect(nativeDeriveUpdate('a.txt', text, v1.chunks)).toBe(
-      'first\nsame\nmiddle\nlast\n',
-    );
     await expect(
-      runHook(
-        root,
-        patch.replace('-same\n+last', '-middle\n+changed'),
-        undefined,
-        'patch',
-      ),
+      runHook(root, patch.replace('-same\n+last', '-middle\n+changed')),
     ).rejects.toThrow();
   });
 
-  test('canonicalizes an unprefixed blank context for both hosts', async () => {
+  test('canonicalizes an unprefixed blank context', async () => {
     const root = await createTempDir();
     const text = 'before\n\nafter\n';
     await writeFixture(root, 'a.txt', text);
     const patch =
       '*** Begin Patch\n*** Update File: a.txt\n@@\n before\n\n-after\n+done\n*** End Patch';
-    for (const tool of ['apply_patch', 'patch']) {
-      const forwarded = await runHook(root, patch, undefined, tool);
-      const parsed = parse(forwarded);
-      if (!Result.isSuccess(parsed) || parsed.success[0].type !== 'update')
-        throw new Error('invalid patch');
-      expect(derive('a.txt', parsed.success[0].chunks, text).content).toBe(
-        'before\n\ndone\n',
-      );
-      expect(forwarded).toContain('\n \n');
-    }
+
+    const forwarded = await runHook(root, patch);
+    const parsed = parse(forwarded);
+    if (!Result.isSuccess(parsed) || parsed.success[0].type !== 'update')
+      throw new Error('invalid patch');
+    expect(derive('a.txt', parsed.success[0].chunks, text).content).toBe(
+      'before\n\ndone\n',
+    );
+    expect(forwarded).toContain('\n \n');
   });
 
   test('accepts the implicit first v2 update chunk', async () => {
@@ -103,8 +86,6 @@ describe('apply-patch/hook', () => {
     const forwarded = await runHook(
       root,
       '*** Begin Patch\n*** Update File: a.txt\n-before\n+after\n*** End Patch',
-      undefined,
-      'patch',
     );
     const parsed = parse(forwarded);
     if (!Result.isSuccess(parsed) || parsed.success[0].type !== 'update')
@@ -121,8 +102,6 @@ describe('apply-patch/hook', () => {
     const forwarded = await runHook(
       root,
       '*** Begin Patch\n*** Update File: a.txt\n@@\n+Paragraph\n*** End Patch',
-      undefined,
-      'patch',
     );
     const parsed = parse(forwarded);
     if (!Result.isSuccess(parsed) || parsed.success[0].type !== 'update')
@@ -139,8 +118,6 @@ describe('apply-patch/hook', () => {
     const forwarded = await runHook(
       root,
       '*** Begin Patch\n*** Update File: a.txt\n@@\n-a b\n-x - y\n+done\n*** End Patch',
-      undefined,
-      'patch',
     );
     const parsed = parse(forwarded);
     if (!Result.isSuccess(parsed) || parsed.success[0].type !== 'update')
@@ -156,8 +133,6 @@ describe('apply-patch/hook', () => {
     const forwarded = await runHook(
       root,
       '*** Begin Patch\n*** Add File: n.txt\n+n\n\n*** Update File: a.txt\n@@\n-a\n+A\n*** End Patch',
-      undefined,
-      'patch',
     );
     expect(Result.isSuccess(parse(forwarded))).toBe(true);
   });
@@ -165,7 +140,7 @@ describe('apply-patch/hook', () => {
   test('passes unrelated tools through byte-identically', async () => {
     const hook = createHook();
     const patchText = '*** Begin Patch\n*** End Patch';
-    for (const tool of ['read', 'grep', 'patched']) {
+    for (const tool of ['read', 'grep', 'patched', 'apply_patch']) {
       const output = { args: { patchText } };
 
       await hook['tool.execute.before']({ tool }, output);
@@ -210,23 +185,6 @@ describe('apply-patch/hook', () => {
     expect(output.args.patchText).toBe(42);
   });
 
-  test('apply_patch and patch behave identically on the same patch', async () => {
-    const root = await createTempDir('apply-patch-hook-');
-    await writeFixture(root, 'sample.txt', 'prefix\nstale-value\nsuffix\n');
-    const patchText = `*** Begin Patch
-*** Update File: sample.txt
-@@
- prefix
--old-value
-+new-value
- suffix
-*** End Patch`;
-    const viaApplyPatch = await runHook(root, patchText);
-    const viaPatch = await runHook(root, patchText, undefined, 'patch');
-    expect(viaPatch).toBe(viaApplyPatch);
-    expect(viaPatch).not.toBe(patchText);
-  });
-
   test('blocks an unrecoverable patch as verification before native execution', async () => {
     const root = await createTempDir('apply-patch-hook-');
     await writeFixture(root, 'sample.txt', 'alpha\nbeta\ngamma\n');
@@ -240,7 +198,7 @@ describe('apply-patch/hook', () => {
     const output = { args: { patchText } };
 
     await expect(
-      hook['tool.execute.before']({ tool: 'apply_patch' }, output),
+      hook['tool.execute.before']({ tool: 'patch' }, output),
     ).rejects.toThrow(
       'patch verification failed: Failed to find expected lines',
     );
@@ -311,7 +269,7 @@ describe('apply-patch/hook', () => {
     const args = { patchText };
     const output = { args };
 
-    await hook['tool.execute.before']({ tool: 'apply_patch' }, output);
+    await hook['tool.execute.before']({ tool: 'patch' }, output);
 
     expect(output.args).toBe(args);
     expect(args.patchText).toContain('-stale-value');
@@ -333,7 +291,7 @@ garbage
     const output = { args: { patchText } };
 
     await expect(
-      hook['tool.execute.before']({ tool: 'apply_patch' }, output),
+      hook['tool.execute.before']({ tool: 'patch' }, output),
     ).rejects.toThrow(
       'patch validation failed: Invalid patch format: unexpected line in patch chunk: garbage',
     );
@@ -357,7 +315,7 @@ garbage
 
       try {
         await expect(
-          hook['tool.execute.before']({ tool: 'apply_patch' }, output),
+          hook['tool.execute.before']({ tool: 'patch' }, output),
         ).rejects.toThrow('patch internal error:');
 
         expect(output.args.patchText).toBe(patchText);
@@ -382,7 +340,7 @@ garbage
 *** End Patch`;
     const output = { args: { patchText } };
 
-    await hook['tool.execute.before']({ tool: 'apply_patch' }, output);
+    await hook['tool.execute.before']({ tool: 'patch' }, output);
 
     await applyPatch(root, output.args.patchText as string);
     expect(await readFile(path.join(root, 'sample.txt'), 'utf-8')).toBe(
@@ -410,7 +368,7 @@ garbage
 *** End Patch`;
     const output = { args: { patchText } };
 
-    await hook['tool.execute.before']({ tool: 'apply_patch' }, output);
+    await hook['tool.execute.before']({ tool: 'patch' }, output);
 
     const rewritten = parsePatch(output.args.patchText as string);
     expect(rewritten.hunks[0]).toEqual({
@@ -457,7 +415,7 @@ garbage
     const output = { args: { patchText } };
 
     await expect(
-      hook['tool.execute.before']({ tool: 'apply_patch' }, output),
+      hook['tool.execute.before']({ tool: 'patch' }, output),
     ).resolves.toBeUndefined();
 
     expect(parsePatch(output.args.patchText as string).hunks[0]).toMatchObject({
@@ -488,7 +446,7 @@ garbage
     const output = { args: { patchText } };
 
     await expect(
-      hook['tool.execute.before']({ tool: 'apply_patch' }, output),
+      hook['tool.execute.before']({ tool: 'patch' }, output),
     ).resolves.toBeUndefined();
 
     expect(output.args.patchText).toBe(patchText);
@@ -520,7 +478,7 @@ garbage
 *** End Patch`;
     const output = { args: { patchText } };
 
-    await hook['tool.execute.before']({ tool: 'apply_patch' }, output);
+    await hook['tool.execute.before']({ tool: 'patch' }, output);
 
     expect(output.args.patchText).toBe(patchText);
   });

@@ -5,43 +5,12 @@ import {
   tool,
 } from '@opencode-ai/plugin';
 import { isRecord } from '../utils/guards';
-import {
-  INTERNAL_INITIATOR_METADATA_KEY,
-  SLIM_INTERNAL_INITIATOR_MARKER,
-} from '../utils/internal-initiator';
+import { SLIM_INTERNAL_INITIATOR_MARKER } from '../utils/internal-initiator';
 import type { ExperimentalV2 } from '../v2/client-shim';
-import {
-  createInternalSyntheticMessageID,
-  recordInternalAdmission,
-} from '../v2/internal-admissions';
+import { admitInternalSynthetic } from '../v2/internal-admissions';
 
 const z = tool.schema;
 const MAX_REPORT_LENGTH = 2000;
-
-/** exact2.3 may return a stale same-id record; confirm the payload is ours. */
-function assertNativeSyntheticAdmitted(
-  result: unknown,
-  id: string,
-  sessionID: string,
-  text: string,
-  description: string,
-): void {
-  const payload = isRecord(result) ? result.payload : undefined;
-  if (
-    !isRecord(result) ||
-    result.id !== id ||
-    result.sessionID !== sessionID ||
-    result.type !== 'synthetic' ||
-    result.delivery !== 'steer' ||
-    !isRecord(payload) ||
-    payload.text !== text ||
-    payload.description !== description ||
-    !isRecord(payload.metadata) ||
-    payload.metadata[INTERNAL_INITIATOR_METADATA_KEY] !== true
-  ) {
-    throw new Error('The parent session did not accept the report');
-  }
-}
 
 export function createTaskReportTool(options: {
   input: PluginInput;
@@ -119,19 +88,19 @@ export function createTaskReportTool(options: {
 
       if (options.isDisposed?.()) throw new Error('Plugin is disposing');
 
-      // exact2.3: record before admission; host validates the parent.
-      const id = createInternalSyntheticMessageID();
-      recordInternalAdmission(parentID, id);
-      const admitted = await session.synthetic({
-        sessionID: parentID,
-        id,
-        text,
-        description,
-        metadata: { [INTERNAL_INITIATOR_METADATA_KEY]: true },
-        delivery: 'steer',
-        resume: !dormant,
-      });
-      assertNativeSyntheticAdmitted(admitted, id, parentID, text, description);
+      await admitInternalSynthetic(
+        session,
+        {
+          sessionID: parentID,
+          text,
+          description,
+          delivery: 'steer',
+          resume: !dormant,
+        },
+        () => {
+          throw new Error('The parent session did not accept the report');
+        },
+      );
 
       return dormant
         ? `Update ${updateID} accepted for the parent without waking it; processing is not confirmed.`

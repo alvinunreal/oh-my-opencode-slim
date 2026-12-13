@@ -13,7 +13,7 @@ const DIRECTORY = 'runtime-test-orchestrator-native-catalog';
 function agentsFor(config: PluginConfig = {}) {
   RuntimeConfig.reset(DIRECTORY);
   const runtime = RuntimeConfig.init(DIRECTORY, config);
-  return { runtime, agents: createAgents(runtime, { hostFlavor: 'v2' }) };
+  return { runtime, agents: createAgents(runtime) };
 }
 
 afterEach(() => RuntimeConfig.reset(DIRECTORY));

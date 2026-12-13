@@ -386,7 +386,7 @@ describe('ZellijMultiplexer', () => {
       '--',
       'sh',
       '-lc',
-      "env OH_MY_OPENCODE_SLIM_PANE_VIEWER=1 opencode attach 'http://localhost:4096' --session 'session-1' --dir '/repo'",
+      "env OH_MY_OPENCODE_SLIM_PANE_VIEWER=1 opencode --session 'session-1' '/repo'",
     ]);
 
     // The anchor lookup is also explicitly addressed.
@@ -629,7 +629,7 @@ describe('ZellijMultiplexer', () => {
     expect(newPaneCmds[1]).toContain('--tab-id');
     expect(newPaneCmds[1]).toContain('--name');
     expect(newPaneCmds[1]).toContain('--close-on-exit');
-    expect(newPaneCmds[1].join(' ')).toContain('opencode attach');
+    expect(newPaneCmds[1].join(' ')).toContain('opencode --session');
   });
 
   test('new-pane reports failure when both the directed create and the fallback fail', async () => {

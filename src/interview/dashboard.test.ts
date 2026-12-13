@@ -345,7 +345,6 @@ describe('dashboard server', () => {
       const dashboard = createDashboardServer({
         port,
         outputFolder: 'interview',
-        hostFlavor: 'v2',
         server,
       });
       dashboard.addManualFolder(repoDir);

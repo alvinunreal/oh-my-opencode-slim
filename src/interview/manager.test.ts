@@ -13,12 +13,7 @@ import {
 } from './manager';
 import { bindFreePort } from './test-port';
 
-// Intercept getClient so the manager's service uses the same session mocks.
-mock.module('../utils/opencode-client', () => ({
-  getClient: (ctx: any) => ({
-    session: ctx._sessionMock ?? ctx.client.session,
-  }),
-}));
+import { createMockContext } from './test-runtime';
 
 const managers = new Set<ReturnType<typeof createInterviewManagerImpl>>();
 // Held-port servers from bindFreePort that await dashboard adoption.
@@ -32,9 +27,14 @@ async function makeTempDir(prefix = 'manager-test-'): Promise<string> {
 }
 
 function createInterviewManager(
-  ...args: Parameters<typeof createInterviewManagerImpl>
-): ReturnType<typeof createInterviewManagerImpl> {
-  const manager = createInterviewManagerImpl(...args);
+  ctx: ReturnType<typeof createMockContext>,
+  config: PluginConfig,
+  options?: Partial<Parameters<typeof createInterviewManagerImpl>[2]>,
+) {
+  const manager = createInterviewManagerImpl(ctx, config, {
+    runtime: ctx.runtime,
+    ...options,
+  });
   managers.add(manager);
   return manager;
 }
@@ -57,49 +57,6 @@ afterEach(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 });
-
-// Mock context pattern from interview.test.ts
-function createMockContext(overrides?: {
-  directory?: string;
-  messagesData?: Array<{
-    info?: { role: string };
-    parts?: Array<{ type: string; text?: string }>;
-  }>;
-  promptImpl?: (args: any) => Promise<unknown>;
-}) {
-  const messagesData = overrides?.messagesData ?? [];
-  let sideCount = 0;
-  const sessionMock = {
-    get: mock(async (args: { path: { id: string } }) => ({
-      data: { id: args.path.id, agent: 'build' },
-    })),
-    messages: mock(async () => ({ data: messagesData })),
-    create: mock(async () => {
-      sideCount += 1;
-      return { data: { id: `side-${sideCount}` } };
-    }),
-    prompt: mock(async (args: any) => {
-      if (overrides?.promptImpl) {
-        return await overrides.promptImpl(args);
-      }
-      return {};
-    }),
-    promptAsync: mock(async (args: any) => {
-      if (overrides?.promptImpl) {
-        return await overrides.promptImpl(args);
-      }
-      return {};
-    }),
-    update: mock(async () => ({})),
-  };
-  return {
-    client: {
-      session: sessionMock,
-    },
-    directory: overrides?.directory ?? '/test/directory',
-    _sessionMock: sessionMock,
-  } as any;
-}
 
 function createTestConfig(
   overrides: Partial<NonNullable<PluginConfig['interview']>> = {},
@@ -248,10 +205,9 @@ describe('interview manager - per-session mode', () => {
         );
 
         // Extract interview ID
-        const promptCalls = ctx.client.session.prompt.mock.calls;
+        const promptCalls = ctx.runtime.notify.mock.calls;
         expect(promptCalls.length).toBeGreaterThan(0);
-        const text =
-          promptCalls[promptCalls.length - 1][0].body?.parts?.[0]?.text ?? '';
+        const text = promptCalls[promptCalls.length - 1][1] ?? '';
         const match = text.match(/interview\/([^\s]+)/);
         expect(match).not.toBeNull();
         const interviewId = match?.[1];
@@ -394,10 +350,9 @@ describe('interview manager - state push callback wiring', () => {
       );
 
       // Extract interview ID from prompt calls
-      const promptCalls = ctx.client.session.prompt.mock.calls;
+      const promptCalls = ctx.runtime.notify.mock.calls;
       expect(promptCalls.length).toBeGreaterThan(0);
-      const text =
-        promptCalls[promptCalls.length - 1][0].body?.parts?.[0]?.text ?? '';
+      const text = promptCalls[promptCalls.length - 1][1] ?? '';
       const match = text.match(/interview\/([^\s]+)/);
       expect(match).not.toBeNull();
       const interviewId = match?.[1];
@@ -482,10 +437,9 @@ describe('interview manager - session registration', () => {
       );
 
       // Extract interview ID
-      const promptCalls = ctx.client.session.prompt.mock.calls;
+      const promptCalls = ctx.runtime.notify.mock.calls;
       expect(promptCalls.length).toBeGreaterThan(0);
-      const text =
-        promptCalls[promptCalls.length - 1][0].body?.parts?.[0]?.text ?? '';
+      const text = promptCalls[promptCalls.length - 1][1] ?? '';
       const match = text.match(/interview\/([^\s]+)/);
       expect(match).not.toBeNull();
       const interviewId = match?.[1];
@@ -534,10 +488,9 @@ describe('interview manager - session registration', () => {
       );
 
       // Extract interview ID
-      const promptCalls = ctx.client.session.prompt.mock.calls;
+      const promptCalls = ctx.runtime.notify.mock.calls;
       expect(promptCalls.length).toBeGreaterThan(0);
-      const text =
-        promptCalls[promptCalls.length - 1][0].body?.parts?.[0]?.text ?? '';
+      const text = promptCalls[promptCalls.length - 1][1] ?? '';
       const match = text.match(/interview\/([^\s]+)/);
       expect(match).not.toBeNull();
       const _interviewId = match?.[1];
@@ -683,8 +636,8 @@ describe('interview manager - edge cases', () => {
     const directory = await makeTempDir();
     const { port, server } = await bindFreePort();
     heldServers.add(server);
-    let delivered!: (args: any) => void;
-    const continuation = new Promise<any>((resolve) => {
+    let delivered!: (args: string) => void;
+    const continuation = new Promise<string>((resolve) => {
       delivered = resolve;
     });
     const ctx = createMockContext({
@@ -695,8 +648,8 @@ describe('interview manager - edge cases', () => {
           parts: [{ type: 'text', text: 'Done.' }],
         },
       ],
-      promptImpl: async (args) => {
-        if (!args.body.noReply) delivered(args);
+      promptImpl: async (text, resume) => {
+        if (resume) delivered(text);
         return {};
       },
     });
@@ -738,7 +691,7 @@ describe('interview manager - edge cases', () => {
     );
     expect(response.status).toBe(202);
     const sent = await continuation;
-    expect(sent.body.parts[0].text).toContain('A');
+    expect(sent).toContain('A');
   });
 
   test('does not roll back a claim during an overlapping in-process delivery', async () => {
@@ -1262,16 +1215,14 @@ describe('interview manager - integration with real dashboard', () => {
       await new Promise((r) => setTimeout(r, 100));
 
       // Extract interview IDs
-      const promptCalls1 = ctx1.client.session.prompt.mock.calls;
-      const text1 =
-        promptCalls1[promptCalls1.length - 1][0].body?.parts?.[0]?.text ?? '';
+      const promptCalls1 = ctx1.runtime.notify.mock.calls;
+      const text1 = promptCalls1[promptCalls1.length - 1][1] ?? '';
       const match1 = text1.match(/interview\/([^\s]+)/);
       expect(match1).not.toBeNull();
       const interviewId1 = match1?.[1];
 
-      const promptCalls2 = ctx2.client.session.prompt.mock.calls;
-      const text2 =
-        promptCalls2[promptCalls2.length - 1][0].body?.parts?.[0]?.text ?? '';
+      const promptCalls2 = ctx2.runtime.notify.mock.calls;
+      const text2 = promptCalls2[promptCalls2.length - 1][1] ?? '';
       const match2 = text2.match(/interview\/([^\s]+)/);
       expect(match2).not.toBeNull();
       const interviewId2 = match2?.[1];
@@ -1345,9 +1296,8 @@ describe('interview manager - integration with real dashboard', () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      const promptCalls = ctx2.client.session.prompt.mock.calls;
-      const kickoff =
-        promptCalls[promptCalls.length - 1]?.[0].body?.parts?.[0]?.text;
+      const promptCalls = ctx2.runtime.notify.mock.calls;
+      const kickoff = promptCalls[promptCalls.length - 1]?.[1];
       const interviewId = kickoff?.match(/interview\/([^\s]+)/)?.[1];
       expect(interviewId).toBeTruthy();
 
@@ -1363,8 +1313,7 @@ describe('interview manager - integration with real dashboard', () => {
         },
       );
       expect(nudgeResponse.status).toBe(202);
-      const promptsAfterKickoff =
-        ctx2.client.session.promptAsync.mock.calls.length;
+      const promptsAfterKickoff = ctx2.runtime.continue.mock.calls.length;
 
       await manager2.handleEvent({
         event: {
@@ -1376,7 +1325,7 @@ describe('interview manager - integration with real dashboard', () => {
         },
       });
       expect(droppedAck).toBe(true);
-      expect(ctx2.client.session.promptAsync).toHaveBeenCalledTimes(
+      expect(ctx2.runtime.continue).toHaveBeenCalledTimes(
         promptsAfterKickoff + 1,
       );
 
@@ -1389,7 +1338,7 @@ describe('interview manager - integration with real dashboard', () => {
           },
         },
       });
-      expect(ctx2.client.session.promptAsync).toHaveBeenCalledTimes(
+      expect(ctx2.runtime.continue).toHaveBeenCalledTimes(
         promptsAfterKickoff + 1,
       );
     } finally {
@@ -1442,9 +1391,8 @@ describe('interview manager - integration with real dashboard', () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      const promptCalls = ctx2.client.session.prompt.mock.calls;
-      const kickoff =
-        promptCalls[promptCalls.length - 1]?.[0].body?.parts?.[0]?.text;
+      const promptCalls = ctx2.runtime.notify.mock.calls;
+      const kickoff = promptCalls[promptCalls.length - 1]?.[1];
       const interviewId = kickoff?.match(/interview\/([^\s]+)/)?.[1];
       expect(interviewId).toBeTruthy();
 
@@ -1491,8 +1439,7 @@ describe('interview manager - integration with real dashboard', () => {
       expect(firstClaim.answers).toEqual([
         { questionId: 'q-1', answer: 'First answer' },
       ]);
-      const promptsAfterKickoff =
-        ctx2.client.session.promptAsync.mock.calls.length;
+      const promptsAfterKickoff = ctx2.runtime.continue.mock.calls.length;
 
       await manager2.handleEvent({
         event: {
@@ -1504,7 +1451,7 @@ describe('interview manager - integration with real dashboard', () => {
         },
       });
       expect(failedFirstAck).toBe(true);
-      expect(ctx2.client.session.promptAsync).toHaveBeenCalledTimes(
+      expect(ctx2.runtime.continue).toHaveBeenCalledTimes(
         promptsAfterKickoff + 1,
       );
 
@@ -1541,7 +1488,7 @@ describe('interview manager - integration with real dashboard', () => {
           },
         },
       });
-      expect(ctx2.client.session.promptAsync).toHaveBeenCalledTimes(
+      expect(ctx2.runtime.continue).toHaveBeenCalledTimes(
         promptsAfterKickoff + 2,
       );
     } finally {

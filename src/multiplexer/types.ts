@@ -28,7 +28,7 @@ export interface PaneSpawnOptions {
   subagentType?: string;
   /**
    * Viewer command flavor the adapter must build (FR-2 command matrix);
-   * defaults to `v1` (the attach form) when absent.
+   * defaults to the shared service when absent.
    */
   viewerFlavor?: ViewerFlavor;
   /**

@@ -227,10 +227,8 @@ describe('OrcaMultiplexer', () => {
     expect(split?.slice(0, 3)).toEqual(['/usr/bin/orca', 'terminal', 'split']);
     expect(flagValue(split as string[], '--terminal')).toBe(ANCHOR);
     expect(flagValue(split as string[], '--direction')).toBe('horizontal');
-    // The viewer command carries the marker as well as the attach arguments.
-    expect(flagValue(split as string[], '--command')).toContain(
-      "attach 'http://127.0.0.1:4096'",
-    );
+    // The viewer command carries the marker as well as the session arguments.
+    expect(flagValue(split as string[], '--command')).toContain('--session ');
     expect(flagValue(split as string[], '--command')).toContain(
       'OH_MY_OPENCODE_SLIM_PANE_VIEWER=1',
     );

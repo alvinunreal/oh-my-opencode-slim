@@ -162,7 +162,7 @@ export const DEFAULT_DASHBOARD_PORT = 43211;
 export interface DashboardConfig {
   port: number;
   outputFolder: string;
-  hostFlavor?: string;
+
   sessionClient?: Pick<PluginInput['client']['session'], 'list'>;
   /** Already-listening server to adopt instead of binding `port`. */
   server?: Server;
@@ -450,7 +450,6 @@ export function createDashboardServer(config: DashboardConfig): {
     return (
       loadPluginConfig(dir, {
         silent: true,
-        hostFlavor: config.hostFlavor,
       }).interview?.outputFolder ?? DEFAULT_OUTPUT_FOLDER
     );
   }

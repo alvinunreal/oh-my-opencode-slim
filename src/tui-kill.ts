@@ -2,12 +2,10 @@
  * Emergency kill-all for the running subagents of the visible conversation.
  * OpenCode publishes resulting child status through its normal event stream.
  */
-import type { OpencodeClient } from '@opencode-ai/sdk';
 import { getSidebarAgentTargets } from './tui';
 import { resolveTuiSnapshotRoot, type TuiSnapshot } from './tui-state';
 import { log } from './utils/logger';
 import {
-  abortSessionWithTimeout,
   SESSION_ABORT_TIMEOUT_MS,
   sessionAbortFailure,
   withTimeout,
@@ -63,31 +61,26 @@ export function getKillAllTargets(
  * Abort every running subagent of the visible conversation. The stop notice
  * to each direct parent is admitted (or times out) before any interrupt,
  * because the host wakes a parent as soon as a child's cancellation lands.
- * Fail-soft:
- * one failing abort never stops the others (each gets its own
- * abortSessionWithTimeout with the standard 1s cap). Returns the counts
- * the caller toasts; never throws.
+ * Each interrupt has its own timeout so failures stay isolated.
  */
 export async function killAllRunningSubagents(
   client: unknown,
   snapshot: TuiSnapshot,
   visibleSessionID?: string,
-  directory?: string,
   timers?: TimerSeam,
 ): Promise<KillAllResult> {
   const targets = getKillAllTargets(snapshot, visibleSessionID);
   if (targets.length === 0) return { killed: 0, failed: 0, total: 0 };
-  const rec = client as
-    | {
-        app?: { agents?: unknown };
-        session?: {
-          abort?: (args: Record<string, unknown>) => Promise<unknown>;
-          interrupt?: (args: Record<string, unknown>) => Promise<unknown>;
-          synthetic?: (args: Record<string, unknown>) => Promise<unknown>;
-        };
-      }
-    | undefined;
-  const session = rec?.session;
+  const session = (
+    client as
+      | {
+          session?: {
+            interrupt?: (args: Record<string, unknown>) => Promise<unknown>;
+            synthetic?: (args: Record<string, unknown>) => Promise<unknown>;
+          };
+        }
+      | undefined
+  )?.session;
   if (
     typeof session?.interrupt === 'function' &&
     typeof session.synthetic === 'function'
@@ -121,39 +114,17 @@ export async function killAllRunningSubagents(
   const outcomes = await Promise.all(
     targets.map(async (sessionID) => {
       try {
-        // The host interrupt and both SDK abort shapes share timeout and failure handling.
-        if (typeof rec?.session?.interrupt === 'function') {
-          const result = await withTimeout(
-            rec.session.interrupt({ sessionID, resume: false }),
-            SESSION_ABORT_TIMEOUT_MS,
-            `Session interrupt timed out after ${SESSION_ABORT_TIMEOUT_MS}ms`,
-            timers,
-          );
-          const failure = sessionAbortFailure(result);
-          if (failure) throw new Error(failure);
-        } else if (
-          rec &&
-          'v2' in rec &&
-          typeof rec.session?.abort === 'function'
-        ) {
-          const result = await withTimeout(
-            rec.session.abort({
-              sessionID,
-              ...(directory ? { directory } : {}),
-            }),
-            SESSION_ABORT_TIMEOUT_MS,
-            `Session abort timed out after ${SESSION_ABORT_TIMEOUT_MS}ms`,
-          );
-          const failure = sessionAbortFailure(result);
-          if (failure) throw new Error(failure);
-        } else if (typeof rec?.session?.abort === 'function') {
-          await abortSessionWithTimeout(
-            rec as unknown as OpencodeClient,
-            sessionID,
-          );
-        } else {
-          throw new Error('client does not expose session interrupt or abort');
+        if (typeof session?.interrupt !== 'function') {
+          throw new Error('client does not expose session interrupt');
         }
+        const result = await withTimeout(
+          session.interrupt({ sessionID, resume: false }),
+          SESSION_ABORT_TIMEOUT_MS,
+          `Session interrupt timed out after ${SESSION_ABORT_TIMEOUT_MS}ms`,
+          timers,
+        );
+        const failure = sessionAbortFailure(result);
+        if (failure) throw new Error(failure);
         return true;
       } catch (error) {
         // The toast points at the plugin log, so every per-session

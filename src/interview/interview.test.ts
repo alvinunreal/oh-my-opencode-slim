@@ -12,93 +12,25 @@ import {
   MAX_RETAINED_ABANDONED,
 } from './service';
 import { bindFreePort } from './test-port';
+import { createMockContext } from './test-runtime';
 import type { InterviewAnswer } from './types';
 import { renderInterviewPage } from './ui';
-
-// Intercept getClient calls so service code uses the same session mocks
-// that test assertions inspect.
-mock.module('../utils/opencode-client', () => ({
-  getClient: (ctx: any) => ({
-    session: ctx._sessionMock ?? ctx.client.session,
-  }),
-}));
 
 /** Unique temp dir under the platform tmpdir (cross-platform). */
 async function makeTempDir(prefix = 'interview-test-'): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
-// Mock the plugin context with mutable message array
-function createMockContext(overrides?: {
-  directory?: string;
-  messagesData?: Array<{
-    info?: { role: string; id?: string };
-    parts?: Array<{ type: string; text?: string }>;
-  }>;
-  promptImpl?: (args: any) => Promise<unknown>;
-}) {
-  // Use a mutable array that can be updated after creation
-  const messagesData = overrides?.messagesData ?? [];
-  let sideCount = 0;
-
-  const sessionMock = {
-    get: mock(async (args: { path: { id: string } }) => ({
-      data: { id: args.path.id, agent: 'build' },
-    })),
-    messages: mock(async () => ({ data: messagesData })),
-    create: mock(async () => {
-      sideCount += 1;
-      return { data: { id: `side-${sideCount}` } };
-    }),
-    prompt: mock(async (args: any) => {
-      if (overrides?.promptImpl) {
-        return await overrides.promptImpl(args);
-      }
-      return {};
-    }),
-    promptAsync: mock(async (args: any) => {
-      if (overrides?.promptImpl) {
-        return await overrides.promptImpl(args);
-      }
-      return {};
-    }),
-    update: mock(async () => ({})),
-  };
-
-  return {
-    client: {
-      session: sessionMock,
-    },
-    directory: overrides?.directory ?? '/test/directory',
-    _sessionMock: sessionMock,
-  } as any;
+type PromptMock = ReturnType<typeof createMockContext>['runtime']['notify'];
+function getPromptTexts(promptMock: PromptMock): string[] {
+  return promptMock.mock.calls.map(([, text]) => text);
 }
-
-// Helper to extract text from current v1 prompt calls (parts is in body)
-function getPromptTexts(promptMock: {
-  mock: {
-    calls: Array<[{ body?: { parts?: Array<{ text?: string }> } }]>;
-  };
-}): string[] {
-  return promptMock.mock.calls
-    .map((call) => call[0].body?.parts?.[0]?.text ?? '')
-    .filter(Boolean);
-}
-
-// Helper to extract interview ID from the last prompt call
-function extractInterviewIdFromLastPrompt(promptMock: {
-  mock: {
-    calls: Array<[{ body?: { parts?: Array<{ text?: string }> } }]>;
-  };
-}): string | null {
-  const calls = promptMock.mock.calls;
-  if (calls.length === 0) return null;
-
-  // Get the last call
-  const lastCall = calls[calls.length - 1];
-  const text = lastCall[0].body?.parts?.[0]?.text ?? '';
-  const match = text.match(/interview\/([^\s]+)/);
-  return match ? match[1] : null;
+function extractInterviewIdFromLastPrompt(
+  promptMock: PromptMock,
+): string | null {
+  return (
+    promptMock.mock.calls.at(-1)?.[1].match(/interview\/([^\s]+)/)?.[1] ?? null
+  );
 }
 
 // Helper to extract text from output parts (kickoff/resume prompts go here)
@@ -117,13 +49,14 @@ function requireInterviewId(value: string | null): string {
 function createInterviewService(
   ctx: ReturnType<typeof createMockContext>,
   config?: Partial<Parameters<typeof createRealInterviewService>[1]>,
-  deps?: Parameters<typeof createRealInterviewService>[2],
+  deps?: Partial<Parameters<typeof createRealInterviewService>[2]>,
 ) {
   const resolvedConfig = config
     ? InterviewConfigSchema.parse(config)
     : undefined;
 
   return createRealInterviewService(ctx, resolvedConfig, {
+    runtime: ctx.runtime,
     openBrowser: mock((_url: string) => {}),
     ...deps,
   });
@@ -132,13 +65,14 @@ function createInterviewService(
 function createTestService(
   ctx: ReturnType<typeof createMockContext>,
   config?: Partial<Parameters<typeof createRealInterviewService>[1]>,
-  deps?: Parameters<typeof createRealInterviewService>[2],
+  deps?: Partial<Parameters<typeof createRealInterviewService>[2]>,
 ) {
   const openBrowserMock = mock((_url: string) => {});
   const resolvedConfig = config
     ? InterviewConfigSchema.parse(config)
     : undefined;
   const service = createRealInterviewService(ctx, resolvedConfig, {
+    runtime: ctx.runtime,
     openBrowser: openBrowserMock,
     ...deps,
   });
@@ -232,8 +166,8 @@ describe('interview service', () => {
       });
 
       // Should send UI notification prompt to session
-      expect(ctx.client.session.prompt).toHaveBeenCalled();
-      const promptTexts = getPromptTexts(ctx.client.session.prompt);
+      expect(ctx.runtime.notify).toHaveBeenCalled();
+      const promptTexts = getPromptTexts(ctx.runtime.notify);
       expect(
         promptTexts.some((text) => text.includes('Interview UI ready')),
       ).toBe(true);
@@ -261,11 +195,11 @@ describe('interview service', () => {
         output,
       );
 
-      expect(ctx.client.session.update).toHaveBeenCalledTimes(1);
-      expect(ctx.client.session.update.mock.calls[0][0]).toEqual({
-        path: { id: 'session-rename' },
-        body: { title: 'Interview: build a task manager' },
-      });
+      expect(ctx.runtime.rename).toHaveBeenCalledTimes(1);
+      expect(ctx.runtime.rename).toHaveBeenCalledWith(
+        'session-rename',
+        'Interview: build a task manager',
+      );
 
       await fs.rm(tempDir, { recursive: true, force: true });
     });
@@ -287,7 +221,7 @@ describe('interview service', () => {
         output,
       );
 
-      const title = ctx.client.session.update.mock.calls[0][0].body.title;
+      const title = ctx.runtime.rename.mock.calls[0][1];
       expect(title.length).toBe(50);
       expect(title.endsWith('…')).toBe(true);
 
@@ -365,9 +299,7 @@ describe('interview service', () => {
       );
 
       // Get the interview ID from the prompt calls
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Now add the questions to messages (simulating agent response)
@@ -456,9 +388,7 @@ describe('interview service', () => {
       );
 
       // Get interview ID from prompt calls
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Add a new message simulating agent response after interview creation
@@ -520,9 +450,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       messagesData.push({
@@ -588,9 +516,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Now add the agent response with questions
@@ -657,9 +583,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Add agent response with questions
@@ -729,9 +653,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Submission with no active questions should fail and release lock
@@ -766,9 +688,7 @@ describe('interview service', () => {
         output1,
       );
 
-      const interviewId1 = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId1 = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId1 = requireInterviewId(interviewId1);
 
       // Second interview with "Idea Two" - should create fresh interview
@@ -779,9 +699,7 @@ describe('interview service', () => {
       );
 
       // Get the second interview ID (should be the last prompt call)
-      const interviewId2 = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId2 = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId2 = requireInterviewId(interviewId2);
 
       // Should be different interview IDs
@@ -812,7 +730,7 @@ describe('interview service', () => {
         { parts: [] },
       );
       const interviewA = requireInterviewId(
-        extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+        extractInterviewIdFromLastPrompt(ctx.runtime.notify),
       );
       const stateA = await service.getInterviewState(interviewA);
       const documentA = await fs.readFile(
@@ -825,21 +743,19 @@ describe('interview service', () => {
         { parts: [] },
       );
       const interviewB = requireInterviewId(
-        extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+        extractInterviewIdFromLastPrompt(ctx.runtime.notify),
       );
-      ctx._sessionMock.messages.mockImplementation(async () => ({
-        data: [
-          {
-            info: { role: 'assistant', id: 'b-state' },
-            parts: [
-              {
-                type: 'text',
-                text: '<interview_state>\n{"summary":"B state","questions":[]}\n</interview_state>',
-              },
-            ],
-          },
-        ],
-      }));
+      ctx.runtime.messages.mockImplementation(async () => [
+        {
+          info: { role: 'assistant', id: 'b-state' },
+          parts: [
+            {
+              type: 'text',
+              text: '<interview_state>\n{"summary":"B state","questions":[]}\n</interview_state>',
+            },
+          ],
+        },
+      ]);
       await service.getInterviewState(interviewB);
 
       const abandoned = await service.getInterviewState(interviewA);
@@ -948,9 +864,7 @@ describe('interview service', () => {
         output1,
       );
 
-      const interviewId1 = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId1 = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       expect(interviewId1).not.toBeNull();
       const firstState = await service.getInterviewState(
         requireInterviewId(interviewId1),
@@ -971,9 +885,7 @@ describe('interview service', () => {
         output2,
       );
 
-      const interviewId2 = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId2 = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       expect(interviewId2).not.toBeNull();
 
       // Should be the same interview ID
@@ -1006,7 +918,7 @@ describe('interview service', () => {
         output,
       );
       const interviewID = requireInterviewId(
-        extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+        extractInterviewIdFromLastPrompt(ctx.runtime.notify),
       );
       const documentPath = path.join(
         tempDir,
@@ -1055,9 +967,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Verify interview is active
@@ -1117,9 +1027,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Initially should be awaiting-agent (no questions)
@@ -1174,9 +1082,7 @@ describe('interview service', () => {
       expect(files[0]).toMatch(/^custom-folder-idea-[0-9a-f-]+\.md$/);
 
       // Verify the markdownPath in state points to custom folder
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
       const state = await service.getInterviewState(requiredInterviewId);
       expect(state.markdownPath).toContain('custom-interviews');
@@ -1355,9 +1261,7 @@ describe('interview service', () => {
         output1,
       );
 
-      const interviewId1 = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId1 = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
 
       // Second resume (different session, same file)
       const output2 = { parts: [] as Array<{ type: string; text?: string }> };
@@ -1370,9 +1274,7 @@ describe('interview service', () => {
         output2,
       );
 
-      const interviewId2 = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId2 = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
 
       // Both should reference the same file
       const state1 = await service.getInterviewState(
@@ -1492,9 +1394,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Now add the agent response with more questions than maxQuestions
@@ -1550,9 +1450,7 @@ describe('interview service', () => {
         output,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Now add the agent response with a question
@@ -1567,16 +1465,14 @@ describe('interview service', () => {
       });
 
       // Clear previous prompt calls to capture the answer prompt
-      ctx.client.session.promptAsync.mock.calls.length = 0;
+      ctx.runtime.continue.mock.calls.length = 0;
 
       // Submit an answer
       const answers: InterviewAnswer[] = [{ questionId: 'q-1', answer: 'A' }];
       await service.submitAnswers(requiredInterviewId, answers);
 
       // Answer prompt should reference the configured maxQuestions
-      const lastPromptText = getPromptTexts(
-        ctx.client.session.promptAsync,
-      ).join('\n');
+      const lastPromptText = getPromptTexts(ctx.runtime.continue).join('\n');
       expect(lastPromptText).toContain('Return 0 to 4 questions');
 
       // Cleanup
@@ -1621,9 +1517,7 @@ describe('interview service', () => {
         /^my-great-app-idea-with-long-description-[0-9a-f-]+\.md$/,
       );
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Now add agent response with a concise title
@@ -1685,9 +1579,7 @@ describe('interview service', () => {
       let files = await fs.readdir(interviewDir);
       expect(files[0]).toMatch(/^simple-idea-[0-9a-f-]+\.md$/);
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Agent response without title field
@@ -1754,9 +1646,7 @@ describe('interview service', () => {
       expect(originalPath).toBeDefined();
       expect(files).toContain('target-name.md');
 
-      const interviewId = extractInterviewIdFromLastPrompt(
-        ctx.client.session.prompt,
-      );
+      const interviewId = extractInterviewIdFromLastPrompt(ctx.runtime.notify);
       const requiredInterviewId = requireInterviewId(interviewId);
 
       // Agent suggests a title that matches existing file
@@ -2170,7 +2060,7 @@ describe('interview service abandoned-record retention', () => {
       output,
     );
     return requireInterviewId(
-      extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+      extractInterviewIdFromLastPrompt(ctx.runtime.notify),
     );
   }
 
@@ -2287,12 +2177,9 @@ describe('interview service empty-transcript belt (v2 retention loss)', () => {
     try {
       const ctx = createMockContext({ directory: tempDir });
       const service = createInterviewService(ctx, undefined, {
-        // A runtime whose whole-transcript read is empty — impossible on
-        // v1 (real SDK reads), the exact state a live v2 interview sees
-        // when the bridge's retention eviction dropped its transcript.
+        // The bridge may evict a live interview’s transcript.
         runtime: {
           messages: async () => [],
-          create: async () => 'side-evicted',
           notify: async () => {},
           continue: async () => {},
           rename: async () => {},
@@ -2355,7 +2242,7 @@ describe('spec patch contract', () => {
       output,
     );
     const interviewId = requireInterviewId(
-      extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+      extractInterviewIdFromLastPrompt(ctx.runtime.notify),
     );
 
     const kickoffSpec = [
@@ -2408,14 +2295,14 @@ describe('spec patch contract', () => {
         },
       ],
     });
-    ctx.client.session.promptAsync.mock.calls.length = 0;
+    ctx.runtime.continue.mock.calls.length = 0;
     const failed = await service.getInterviewState(interviewId);
     expect(failed.document).toContain('beta');
     expect(failed.document).not.toContain('status only');
-    expect(ctx.client.session.promptAsync).toHaveBeenCalledTimes(0);
+    expect(ctx.runtime.continue).toHaveBeenCalledTimes(0);
     await service.notifyTurnStatus('session-patch');
-    expect(ctx.client.session.promptAsync).toHaveBeenCalledTimes(1);
-    const repair = getPromptTexts(ctx.client.session.promptAsync)[0] ?? '';
+    expect(ctx.runtime.continue).toHaveBeenCalledTimes(1);
+    const repair = getPromptTexts(ctx.runtime.continue)[0] ?? '';
     expect(repair).toContain('did not apply');
     expect(repair).toContain('beta');
     expect(repair).toContain('Nearby spec lines:');
@@ -2423,7 +2310,7 @@ describe('spec patch contract', () => {
     expect(repair).not.toContain('No answers yet.');
 
     await service.getInterviewState(interviewId);
-    expect(ctx.client.session.promptAsync).toHaveBeenCalledTimes(1);
+    expect(ctx.runtime.continue).toHaveBeenCalledTimes(1);
     const again = await service.getInterviewState(interviewId);
     expect(again.lastParseError).toBe('The spec patch did not apply.');
 
@@ -2452,7 +2339,7 @@ describe('spec patch contract', () => {
       output,
     );
     const interviewId = requireInterviewId(
-      extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+      extractInterviewIdFromLastPrompt(ctx.runtime.notify),
     );
     messagesData.push({
       info: { role: 'assistant' },
@@ -2479,10 +2366,10 @@ describe('spec patch contract', () => {
     expect(patched.document).toContain('consumedState:');
     const filePath = path.join(tempDir, patched.markdownPath);
     const written = await fs.readFile(filePath, 'utf8');
-    ctx.client.session.promptAsync.mock.calls.length = 0;
+    ctx.runtime.continue.mock.calls.length = 0;
 
     await service.getInterviewState(interviewId);
-    expect(ctx.client.session.promptAsync).toHaveBeenCalledTimes(0);
+    expect(ctx.runtime.continue).toHaveBeenCalledTimes(0);
     expect(await fs.readFile(filePath, 'utf8')).toBe(written);
 
     const restarted = createInterviewService(ctx);
@@ -2498,7 +2385,7 @@ describe('spec patch contract', () => {
     const restartedId = restarted.getActiveInterviewId('session-cursor');
     expect(restartedId).toBeTruthy();
     await restarted.getInterviewState(restartedId as string);
-    expect(ctx.client.session.promptAsync).toHaveBeenCalledTimes(0);
+    expect(ctx.runtime.continue).toHaveBeenCalledTimes(0);
     expect(await fs.readFile(filePath, 'utf8')).toBe(written);
 
     await fs.rm(tempDir, { recursive: true, force: true });
@@ -2524,7 +2411,7 @@ describe('/implement', () => {
       { parts: [] },
     );
     const interviewId = requireInterviewId(
-      extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+      extractInterviewIdFromLastPrompt(ctx.runtime.notify),
     );
     messagesData.push({
       info: { role: 'assistant' },
@@ -2536,7 +2423,7 @@ describe('/implement', () => {
       ],
     });
     await service.getInterviewState(interviewId);
-    const before = ctx.client.session.promptAsync.mock.calls.length;
+    const before = ctx.runtime.continue.mock.calls.length;
     const output = { parts: [] as Array<{ type: string; text?: string }> };
     await service.handleCommandExecuteBefore(
       { command: 'implement', sessionID: 'session-open', arguments: '' },
@@ -2547,7 +2434,7 @@ describe('/implement', () => {
     expect(text).toContain('Finish them in the browser');
     expect(text).not.toContain('Implement the markdown');
     expect(text).not.toContain('Unique open spec sentence.');
-    expect(ctx.client.session.promptAsync.mock.calls.length).toBe(before);
+    expect(ctx.runtime.continue.mock.calls.length).toBe(before);
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
@@ -2569,7 +2456,7 @@ describe('/implement', () => {
       { parts: [] },
     );
     const interviewId = requireInterviewId(
-      extractInterviewIdFromLastPrompt(ctx.client.session.prompt),
+      extractInterviewIdFromLastPrompt(ctx.runtime.notify),
     );
     messagesData.push({
       info: { role: 'assistant' },

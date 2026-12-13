@@ -180,11 +180,10 @@ export function withMarketplaceConfigReferencesRemoved(
   projectDir: string,
   id: string,
   operation: (onCommitted: () => void) => void,
-  hostFlavor?: string,
 ): void {
   const initialUserConfigPath = findExistingUserConfigPath();
   const candidateConfigPaths = [
-    ...getPluginConfigCandidates(projectDir, hostFlavor).project,
+    ...getPluginConfigCandidates(projectDir).project,
     ...(initialUserConfigPath ? [initialUserConfigPath] : []),
   ];
   const orderedPaths = [
@@ -206,7 +205,7 @@ export function withMarketplaceConfigReferencesRemoved(
       // Rediscover while holding the selected user config and all feasible
       // project config leases. A project config may have been created while
       // uninstall waited.
-      const current = findPluginConfigPaths(projectDir, hostFlavor);
+      const current = findPluginConfigPaths(projectDir);
       const currentUserConfigPath = findExistingUserConfigPath();
       if (currentUserConfigPath !== initialUserConfigPath) {
         throw new MarketplaceActivationError(

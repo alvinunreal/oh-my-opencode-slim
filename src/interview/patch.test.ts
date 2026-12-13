@@ -3,10 +3,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  claimInterviewDocument,
   extractSpecOutline,
   InterviewPatchRequiredError,
   markInterviewDocumentComplete,
   markInterviewDocumentIncomplete,
+  releaseInterviewDocument,
   rewriteInterviewDocument,
 } from './document';
 import firstTurn from './fixtures/first-applied-turn.json';
@@ -320,6 +322,52 @@ describe('rewriteInterviewDocument', () => {
 });
 
 describe('document status updates', () => {
+  test('reopens, completes, releases and reclaims a BOM-prefixed interview', async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'interview-bom-'),
+    );
+    const markdownPath = path.join(directory, 'spec.md');
+    const record: InterviewRecord = {
+      id: 'bom',
+      sessionID: 'first',
+      idea: 'BOM',
+      markdownPath,
+      createdAt: new Date().toISOString(),
+      status: 'active',
+      baseMessageCount: 2,
+    };
+    const opening = '\uFEFF---\r\n';
+    const owner = 'sessionID: first\r\nbaseMessageCount: 2\r\n';
+    const metadata = 'title: Interview\r\n';
+    const status = 'status: complete\r\n';
+    const body = '---\r\n\r\n## Current spec\r\n\r\n## Q&A history\r\n';
+    const original = opening + owner + metadata + status + body;
+    try {
+      await fs.writeFile(markdownPath, original);
+      await claimInterviewDocument(markdownPath, 'first', 2);
+      await markInterviewDocumentIncomplete(record);
+      expect(await fs.readFile(markdownPath, 'utf8')).toBe(
+        opening + owner + metadata + body,
+      );
+      await markInterviewDocumentComplete(record);
+      expect(await fs.readFile(markdownPath, 'utf8')).toBe(original);
+      await releaseInterviewDocument(markdownPath, 'first');
+      expect(await fs.readFile(markdownPath, 'utf8')).toBe(
+        opening + metadata + status + body,
+      );
+      await claimInterviewDocument(markdownPath, 'second', 3);
+      expect(await fs.readFile(markdownPath, 'utf8')).toBe(
+        opening +
+          'sessionID: second\r\nbaseMessageCount: 3\r\n' +
+          metadata +
+          status +
+          body,
+      );
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('preserves custom frontmatter and body when completing and reopening', async () => {
     const directory = await fs.mkdtemp(
       path.join(os.tmpdir(), 'interview-document-status-'),

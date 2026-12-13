@@ -54,7 +54,6 @@ describe('Project-local customization - 15 core cases', () => {
       loadAgentPrompt('oracle', {
         preset: 'team',
         projectDirectory: worktree,
-        hostFlavor: 'v2',
       }),
     ).toEqual({ prompt: 'ancestor-preset', appendPrompt: 'ancestor-append' });
 
@@ -69,7 +68,6 @@ describe('Project-local customization - 15 core cases', () => {
       loadAgentPrompt('oracle', {
         preset: 'team',
         projectDirectory: worktree,
-        hostFlavor: 'v2',
       }),
     ).toEqual({ prompt: 'local-root', appendPrompt: 'ancestor-append' });
 
@@ -81,7 +79,6 @@ describe('Project-local customization - 15 core cases', () => {
       loadAgentPrompt('oracle', {
         preset: 'team',
         projectDirectory: worktree,
-        hostFlavor: 'v2',
       }),
     ).toEqual({ prompt: 'local-root', appendPrompt: 'local-append' });
   });
@@ -196,14 +193,13 @@ describe('Project-local customization - 15 core cases', () => {
       path.join(localDir, 'librarian_append.md'),
       'local append',
     );
-    for (const hostFlavor of ['v1', 'v2']) {
-      expect(
-        loadAgentPrompt('explorer', {
-          projectDirectory: projectDir,
-          hostFlavor,
-        }),
-      ).toEqual({ prompt: 'local prompt', appendPrompt: 'local append' });
-    }
+
+    expect(
+      loadAgentPrompt('explorer', {
+        projectDirectory: projectDir,
+      }),
+    ).toEqual({ prompt: 'local prompt', appendPrompt: 'local append' });
+
     fs.unlinkSync(path.join(localDir, 'librarian_append.md'));
     expect(
       loadAgentPrompt('explorer', { projectDirectory: projectDir }),

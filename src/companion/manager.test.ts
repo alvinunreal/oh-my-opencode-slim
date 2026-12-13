@@ -160,9 +160,8 @@ function make(
   id = 'test-session',
   cwd = '/home/user/myproject',
   config: any = { enabled: true, position: 'bottom-right', size: 'medium' },
-  hostFlavor?: string,
 ) {
-  const manager = new CompanionManager(id, cwd, config, hostFlavor);
+  const manager = new CompanionManager(id, cwd, config);
   managers.push(manager);
   if (config?.enabled === true) {
     const key = path.resolve(cwd);
@@ -370,7 +369,6 @@ describe('CompanionManager', () => {
       '/desktop-project',
       { enabled: true },
       undefined,
-      undefined,
       'desktop',
     );
     managers.push(m);
@@ -397,7 +395,6 @@ describe('CompanionManager', () => {
       'non-desktop',
       '/non-desktop-project',
       { enabled: true },
-      undefined,
       undefined,
       'opencode',
     );
@@ -1217,12 +1214,9 @@ describe('CompanionManager', () => {
       path.join(worktree, '.opencode', 'oh-my-opencode-slim.json'),
       JSON.stringify({ preset: 'local' }),
     );
-    const manager = new CompanionManager(
-      'inherit-ancestor',
-      worktree,
-      { enabled: true },
-      'v2',
-    );
+    const manager = new CompanionManager('inherit-ancestor', worktree, {
+      enabled: true,
+    });
     managers.push(manager);
     writeAttachment(process.pid, worktree);
     manager.onLoad();
@@ -1587,12 +1581,9 @@ describe('CompanionManager', () => {
       }),
     );
 
-    const manager = new CompanionManager(
-      'retired-mode-session',
-      projectDir,
-      { enabled: true },
-      'v2',
-    );
+    const manager = new CompanionManager('retired-mode-session', projectDir, {
+      enabled: true,
+    });
     managers.push(manager);
     writeAttachment(process.pid, projectDir);
     manager.onLoad();
@@ -1650,12 +1641,9 @@ describe('CompanionManager', () => {
       }),
     );
 
-    const manager = new CompanionManager(
-      'retired-limit-session',
-      projectDir,
-      { enabled: true },
-      'v2',
-    );
+    const manager = new CompanionManager('retired-limit-session', projectDir, {
+      enabled: true,
+    });
     managers.push(manager);
     writeAttachment(process.pid, projectDir);
     manager.onLoad();
@@ -3020,7 +3008,7 @@ describe('CompanionManager', () => {
           },
         }),
       );
-      relay = make('retry-relay', liveDir, undefined, 'v2');
+      relay = make('retry-relay', liveDir, undefined);
       relay.onLoad();
       const state = readState();
       rememberKnownCompanionProject(state, targetDir, {

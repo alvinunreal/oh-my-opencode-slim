@@ -48,8 +48,6 @@ export type ParsedPatch = {
   canonicalized?: boolean;
 };
 
-export type PatchHostFlavor = 'v1' | 'v2';
-
 export type MatchHit = {
   start: number;
   del: number;

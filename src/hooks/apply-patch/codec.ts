@@ -1,10 +1,5 @@
 import { commonEdges } from './matching';
-import type {
-  ParsedPatch,
-  PatchChunk,
-  PatchHostFlavor,
-  PatchHunk,
-} from './types';
+import type { ParsedPatch, PatchChunk, PatchHunk } from './types';
 
 export function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n?/g, '\n');
@@ -68,24 +63,18 @@ function isPatchBoundary(line: string, marker: string): boolean {
 function parseChunks(
   lines: string[],
   index: number,
-  flavor: PatchHostFlavor,
   state: { canonicalized: boolean },
 ) {
   const chunks: PatchChunk[] = [];
   let at = index;
 
   while (at < lines.length && !lines[at].startsWith('***')) {
-    if (
-      lines[at].trimEnd() === '' &&
-      (flavor === 'v1' || chunks.at(-1)?.is_end_of_file)
-    ) {
+    if (lines[at].trimEnd() === '' && chunks.at(-1)?.is_end_of_file) {
       at += 1;
       continue;
     }
     const implicit =
-      flavor === 'v2' &&
-      chunks.length === 0 &&
-      (lines[at] === '' || /^[ +-]/.test(lines[at]));
+      chunks.length === 0 && (lines[at] === '' || /^[ +-]/.test(lines[at]));
     if (!lines[at].startsWith('@@') && !implicit) {
       unexpectedPatchLine('in update body', lines[at]);
     }
@@ -108,12 +97,6 @@ function parseChunks(
       const line = lines[at];
 
       if (line === '') {
-        let next = at;
-        while (lines[next] === '') next += 1;
-        if (flavor === 'v1' && !/^[ +-]/.test(lines[next] ?? '')) {
-          at = next;
-          continue;
-        }
         old_lines.push('');
         new_lines.push('');
         state.canonicalized = true;
@@ -186,10 +169,7 @@ function parseAdd(lines: string[], index: number) {
   };
 }
 
-export function parsePatch(
-  patchText: string,
-  flavor: PatchHostFlavor = 'v1',
-): ParsedPatch {
+export function parsePatch(patchText: string): ParsedPatch {
   const clean = normalizePatchText(patchText);
   const lines = clean.split('\n');
   const begin = lines.findIndex((line) =>
@@ -211,7 +191,7 @@ export function parsePatch(
     const header = parseHeader(lines, index);
 
     if (!header && lines[index] === '') {
-      if (flavor === 'v2') state.canonicalized = true;
+      state.canonicalized = true;
       index += 1;
       continue;
     }
@@ -236,7 +216,7 @@ export function parsePatch(
       continue;
     }
 
-    const next = parseChunks(lines, header.next, flavor, state);
+    const next = parseChunks(lines, header.next, state);
     if (next.chunks.length === 0 && !header.move) {
       throw new Error(
         `Invalid patch format: Update File is missing @@ chunk body: ${header.file}`,

@@ -37,14 +37,15 @@ no review or revision stage between the seat round and synthesis.
 decorrelation between seats, not from seat count. The study measured
 finding-level overlap between reviewers: same-model sessions share
 52–62% of findings, cross-model pairs share 37–46%. Seats on different
-models are therefore seeing materially different things, and a
-three-seat council is already the "union of differently-biased reviewers"
-configuration that the study found to be the thing worth paying for.
+models reported partly different findings. This supports complementarity,
+not statistical independence or a universal seat count: the third-reviewer
+union added 1.3pp in one comparison.
 
 ### 2. Synthesis stays a separate role, not a vote
 
 **Decision:** The council agent synthesizes; seats do not vote and do not
-resolve their own disagreement.
+resolve their own disagreement. The council may inspect repository evidence
+with read-only tools; this does not expose its findings back to the seats.
 
 **Rationale:** Majority voting among seats that share a blind spot
 returns the blind spot with a confidence label attached. A separate
@@ -155,14 +156,21 @@ The headline result is the union comparison: mixing review kinds beat
 repeating one kind at the same call count, and that comparison reached
 significance. The result that *did not* reach significance is "a
 cross-model reviewer is more accurate than same-context self-review" —
-which is why this ADR frames the benefit as decorrelation, not as
-reviewers being smarter.
+which is why this ADR frames the benefit as complementarity, not as
+reviewers being universally smarter. The third-reviewer union added only
+1.3pp in the study's comparison, and the call-matched result was not a
+compute-matched result.
 
 ### Evidence limits
 
 Read the cross-model study's numbers as direction, not precision:
 
-- Single-author preprint, not peer reviewed.
+- Single-author preprint, not peer reviewed; 900 planned sessions cover only
+  30 artifacts, with one unverified baseline run and 14 failed calls excluded.
+- Comparisons match review calls, not total compute; the mixed pair was not
+  significantly better than two top-tier cross-model reviews (p=0.184).
+- Finding overlap is descriptive. Neither optimal seat count nor tool-enabled
+  synthesis quality was tested.
 - All artifacts and ground truth in Korean; the finding matcher is
   keyword-based and may under-credit reviews produced in other
   languages.
@@ -179,7 +187,8 @@ Read the cross-model study's numbers as direction, not precision:
   assuming the feature was forgotten.
 - Users choosing a lineup should weight seat capability over seat
   count; the guide says so explicitly.
-- Nothing about runtime behavior changes. This ADR is documentation.
+- Read-only inspection extends the synthesizer without adding peer review or
+  a second orchestration loop.
 
 ## Amendment path
 

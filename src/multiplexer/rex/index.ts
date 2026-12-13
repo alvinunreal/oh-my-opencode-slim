@@ -83,11 +83,9 @@ export class RexMultiplexer implements Multiplexer {
 
     // Rex has no safe way to inject a viewer password into the spawned shell.
     // Refuse before mutating the user's layout rather than expose credentials.
-    const viewerFlavor = options?.viewerFlavor ?? 'v1';
     if (
-      (viewerFlavor === 'v2-remote' && options?.viewerPassword !== undefined) ||
-      (viewerFlavor === 'v1' &&
-        process.env.OPENCODE_SERVER_PASSWORD !== undefined)
+      options?.viewerFlavor === 'v2-remote' &&
+      options.viewerPassword !== undefined
     ) {
       log('[rex] spawnPane: viewer credential transport is unsupported');
       return { success: false, error: 'unavailable' };

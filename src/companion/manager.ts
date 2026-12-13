@@ -118,7 +118,6 @@ const pendingOfflinePresets = new Map<
     request: CompanionPresetRequest;
     result: PresetSwitchResult;
     scope: CompanionPresetScope;
-    hostFlavor?: string;
   }
 >();
 
@@ -593,11 +592,9 @@ function hasHardPresetWarnings({ warnings }: PluginConfigSnapshot): boolean {
 function localPresetMatches(
   projectConfigPath: string | null,
   expected: string | undefined,
-  hostFlavor?: string,
 ): boolean {
   if (!projectConfigPath) return expected === undefined;
   const local = loadRawPluginConfigFromPath(projectConfigPath, {
-    hostFlavor,
     silent: true,
   });
   return local !== null && local.preset === expected;
@@ -609,7 +606,7 @@ function writeSessionState(
 ): boolean {
   const pending = pendingOfflinePresets.get(sessionId);
   if (!pending) return writeState(update);
-  const { target, request, scope, result, hostFlavor } = pending;
+  const { target, request, scope, result } = pending;
   const written = writeState((state) => {
     update(state);
     removePresetRequest(state, request.request_id);
@@ -628,9 +625,9 @@ function writeSessionState(
     let current = !result.ok;
     if (result.ok) {
       try {
-        const snapshot = readPluginConfigSnapshot(target.cwd, { hostFlavor });
+        const snapshot = readPluginConfigSnapshot(target.cwd);
         if (!hasHardPresetWarnings(snapshot)) {
-          next = getPresetSelectionState(target.cwd, hostFlavor);
+          next = getPresetSelectionState(target.cwd);
           current = result.inheritedFrom
             ? next.effectiveSource === result.inheritedFrom &&
               (next.effective ?? '') === result.presetName
@@ -639,7 +636,6 @@ function writeSessionState(
             current = localPresetMatches(
               snapshot.paths.projectConfigPath,
               result.inheritedFrom ? undefined : result.presetName,
-              hostFlavor,
             );
           }
         }
@@ -750,7 +746,6 @@ export class CompanionManager {
     sessionId: string,
     cwd: string,
     config?: CompanionConfig,
-    private readonly hostFlavor?: string,
     initialSnapshot?: PluginConfigSnapshot,
     private readonly hostAppName?: string,
   ) {
@@ -781,8 +776,7 @@ export class CompanionManager {
     let snapshot: PluginConfigSnapshot;
     try {
       snapshot =
-        this.pendingInitialSnapshot ??
-        readPluginConfigSnapshot(this.cwd, { hostFlavor: this.hostFlavor });
+        this.pendingInitialSnapshot ?? readPluginConfigSnapshot(this.cwd);
     } catch (err) {
       if (!(err instanceof UnsupportedHostConfigError)) throw err;
       // An edit that reintroduces retired V2 keys is rejected before any
@@ -797,7 +791,7 @@ export class CompanionManager {
       return false;
     }
 
-    const next = getPresetSelectionState(this.cwd, this.hostFlavor);
+    const next = getPresetSelectionState(this.cwd);
     const projectCatalogChanged =
       this.projectAvailablePresets.length !== next.projectAvailable.length ||
       this.projectAvailablePresets.some(
@@ -1007,9 +1001,7 @@ export class CompanionManager {
 
       let snapshot: PluginConfigSnapshot;
       try {
-        snapshot = readPluginConfigSnapshot(targetCwd, {
-          hostFlavor: this.hostFlavor,
-        });
+        snapshot = readPluginConfigSnapshot(targetCwd);
       } catch (err) {
         if (!(err instanceof UnsupportedHostConfigError)) throw err;
         // A config edit that reintroduced retired V2 keys is rejected before
@@ -1033,7 +1025,7 @@ export class CompanionManager {
         };
       }
       if (scope === 'project' && request.inherit === true) {
-        return clearProjectPresetOnDisk(targetCwd, this.hostFlavor);
+        return clearProjectPresetOnDisk(targetCwd);
       }
       if (typeof request.preset !== 'string' || !request.preset.trim()) {
         return {
@@ -1047,7 +1039,7 @@ export class CompanionManager {
         targetCwd,
         request.preset,
         cloneConfigValue(snapshot.config),
-        { scope, hostFlavor: this.hostFlavor },
+        { scope },
       );
     })();
 
@@ -1063,7 +1055,6 @@ export class CompanionManager {
         request,
         result,
         scope,
-        hostFlavor: this.hostFlavor,
       });
     } else {
       if (ownProject) {

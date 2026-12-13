@@ -9,7 +9,6 @@ import type {
   AddPatchHunk,
   DeletePatchHunk,
   ParsedPatch,
-  PatchHostFlavor,
   PatchHunk,
   UpdatePatchHunk,
 } from './types';
@@ -209,14 +208,11 @@ async function guardPatchTargets(
   }
 }
 
-function parseValidatedPatch(
-  patchText: string,
-  flavor: PatchHostFlavor = 'v1',
-): ParsedPatch {
+function parseValidatedPatch(patchText: string): ParsedPatch {
   let parsed: ParsedPatch;
 
   try {
-    parsed = parsePatch(patchText, flavor);
+    parsed = parsePatch(patchText);
   } catch (error) {
     throw new ApplyPatchError('validation', getErrorMessage(error));
   }
@@ -259,9 +255,8 @@ async function createPatchExecutionContext(
   root: string,
   patchText: string,
   worktree?: string,
-  flavor: PatchHostFlavor = 'v1',
 ): Promise<PatchExecutionContext> {
-  const parsed = parseValidatedPatch(patchText, flavor);
+  const parsed = parseValidatedPatch(patchText);
   const parsedHunks = parsed.hunks;
   await guardPatchTargets(
     root,
@@ -334,7 +329,6 @@ export async function simulatePatch(
   root: string,
   patchText: string,
   worktree?: string,
-  flavor: PatchHostFlavor = 'v1',
 ): Promise<{
   hunks: PatchHunk[];
   pathsNormalized: boolean;
@@ -346,7 +340,7 @@ export async function simulatePatch(
     staged,
     getPreparedFileState,
     assertPreparedPathMissing,
-  } = await createPatchExecutionContext(root, patchText, worktree, flavor);
+  } = await createPatchExecutionContext(root, patchText, worktree);
   const steps: SimulatedStep[] = [];
   const addedPaths = new Set<string>();
 
@@ -393,7 +387,6 @@ export async function simulatePatch(
       filePath,
       current.text,
       hunk,
-      flavor,
     );
     steps.push({
       type: 'update',
@@ -422,10 +415,9 @@ function resolvePreparedUpdate(
   filePath: string,
   currentText: string,
   hunk: UpdatePatchHunk,
-  flavor: PatchHostFlavor = 'v1',
 ): ResolvedPreparedUpdate {
   try {
-    return resolveUpdate(filePath, currentText, hunk.chunks, flavor);
+    return resolveUpdate(filePath, currentText, hunk.chunks);
   } catch (error) {
     throw new ApplyPatchError('verification', getErrorMessage(error), error);
   }

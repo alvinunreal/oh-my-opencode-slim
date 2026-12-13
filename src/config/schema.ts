@@ -187,8 +187,8 @@ const MultiplexerCmuxTuiBinarySchema = z.string().min(1);
 const MultiplexerEqualizePanesSchema = z.boolean();
 
 /**
- * Subagent pane surface: the full `tui` (v1 default) or the lightweight
- * `mini` interface (v2 default). The host wiring resolves an omitted value.
+ * Subagent pane surface: the full `tui` or the lightweight
+ * `mini` interface (default). The host wiring resolves an omitted value.
  */
 const MultiplexerViewerSchema = z.enum(['tui', 'mini']);
 
@@ -360,10 +360,7 @@ export const MultiplexerConfigStrictSchema = z.object({
       'PATH for `cmux-tui` first and falls back to `cmux`.',
   ),
   viewer: MultiplexerViewerSchema.optional().describe(
-    'Which opencode TUI surface subagent panes open. Defaults to "tui" on ' +
-      'OpenCode v1 and "mini" on v2. "mini" uses `attach ... --mini` on v1 ' +
-      '(requires OpenCode >= 1.17.10) and `opencode mini` on v2; "tui" runs ' +
-      'the full interface.',
+    'Subagent panes run `opencode mini` by default. Choose "tui" for the full interface.',
   ),
   equalize_panes: MultiplexerEqualizePanesSchema.default(true).describe(
     'Herdr only: re-equalize the agent panes after each spawn and ' +
@@ -735,6 +732,19 @@ export const FailoverConfigSchema = z
         'Delay in milliseconds for the native retry decision when Slim ' +
           'switches or reconciles fallback. 0 disables that delay.',
       ),
+    reprobe: z
+      .object({
+        afterHours: z
+          .number()
+          .finite()
+          .positive()
+          .describe(
+            'Hours to hold a confirmed v2 fallback before an internal ' +
+              'continuation may try the original model again.',
+          ),
+      })
+      .strict()
+      .optional(),
     timeoutMs: z.never({ error: 'fallback.timeoutMs was removed' }).optional(),
     retry_on_empty: z
       .never({ error: 'fallback.retry_on_empty was removed' })
@@ -987,7 +997,7 @@ const RawPluginConfigSchema = z
       .describe(
         'Hook names to disable completely. Valid values: ' +
           DISABLED_HOOKS_VALUES.join(', ') +
-          '. "phase-reminder" is not registered, so orchestrator phase reminders are never injected; "foreground-fallback" prevents the fallback manager and its retry hook from being constructed at all, so no automatic intervention runs on any host (fallback.enabled = false still leaves the retry bookkeeping registered on v2 hosts, where a live per-session enable can switch it back on); "chat-headers" is not registered, so the Copilot x-initiator header is never stamped (v1 chat.headers and the v2 model.request bridge); "cache-monitor" stops the prompt-cache bust watchdog, so cache warnings are never logged; the on-demand tool guards ("tool-loop-guard", "search-path-guard", "absolute-path-rescue", "apply-patch" — v1 apply_patch / v2 patch) stop intercepting tool calls entirely, so repeated identical calls and invalid or guessed paths surface raw to the model; "council-inject" is not registered, so the keyword-triggered Council Mode injection is never appended to orchestrator messages. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
+          '. "phase-reminder" is not registered, so orchestrator phase reminders are never injected; "foreground-fallback" prevents the fallback manager and its retry hook from being constructed at all, so no automatic intervention runs on any host (fallback.enabled = false still leaves the retry bookkeeping registered on v2 hosts, where a live per-session enable can switch it back on); "chat-headers" is not registered, so the Copilot x-initiator header is never stamped (model.request bridge); "cache-monitor" stops the prompt-cache bust watchdog, so cache warnings are never logged; the on-demand tool guards ("tool-loop-guard", "search-path-guard", "absolute-path-rescue", "apply-patch") stop intercepting tool calls entirely, so repeated identical calls and invalid or guessed paths surface raw to the model; "council-inject" is not registered, so the keyword-triggered Council Mode injection is never appended to orchestrator messages. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
       ),
     disabled_commands: z
       .array(z.enum(DISABLED_COMMANDS_VALUES))

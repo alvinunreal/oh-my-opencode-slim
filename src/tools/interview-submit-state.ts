@@ -1,27 +1,16 @@
 import { type ToolDefinition, tool } from '@opencode-ai/plugin';
+import type { createInterviewService } from '../interview/service';
 import type { InterviewAssistantState } from '../interview/types';
 
 const z = tool.schema;
 
-interface InterviewSubmitStateResult {
-  ok: boolean;
-  /** Short acknowledgement, or `⎔ Interview state rejected: <reason>`. */
-  message: string;
-}
-
-/** Minimal service surface the tool needs. Kept structural so both the v1
- * interview manager service and the v2 bridge service satisfy it. */
-export interface InterviewSubmitStateService {
-  getActiveInterviewId: (sessionID: string) => string | null;
-  submitState: (
-    sessionID: string,
-    state: InterviewAssistantState,
-    messageID?: string,
-  ) => Promise<InterviewSubmitStateResult>;
-}
+export type InterviewSubmitStateService = Pick<
+  ReturnType<typeof createInterviewService>,
+  'getActiveInterviewId' | 'submitState'
+>;
 
 interface InterviewSubmitStateToolOptions {
-  /** Resolved lazily so the v2 bridge can swap in its own service. */
+  /** Resolve the active bridge service at execution time. */
   service: () => InterviewSubmitStateService;
   /** Configured `interview.maxQuestions`; caps the questions arg. */
   maxQuestions?: number;

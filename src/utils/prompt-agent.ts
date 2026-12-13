@@ -1,8 +1,8 @@
 /**
  * Single source of truth for the `agent` field on plugin-initiated prompts.
  *
- * Resolve and name the session's owning agent with {@link resolveSessionAgent}
- * and {@link withAgent}. An agent-less prompt in the shared factory convention
+ * Resolve and name the session's owning agent with {@link resolveSessionAgent}.
+ * An agent-less prompt in the shared factory convention
  * may select the host default instead. The V2 adapter treats a name as an
  * identity assertion, never a selection override (see src/v2/codemap.md).
  * prompt-agent.test.ts guards the prompt call sites.
@@ -66,9 +66,6 @@ function normalizeAgentName(value: unknown): string | undefined {
 /**
  * Normalize an *observed* agent name (session record, message history, plugin
  * hint) into one that is safe to prompt with, rejecting {@link SYSTEM_AGENTS}.
- *
- * Use this for every derived value. {@link withAgent} accepts an explicit
- * agent ID; it does not select or infer one.
  */
 export function normalizeAgentHint(value: unknown): string | undefined {
   const normalized = normalizeAgentName(value);
@@ -204,23 +201,4 @@ export async function resolveSessionAgent(
 
   log('[prompt-agent] unable to resolve session agent', { sessionId });
   return undefined;
-}
-
-/**
- * Attach a resolved agent to a prompt body.
- *
- * Keeps the "which agent?" decision out of the call site and gives the
- * regression scan a single recognisable shape. Callers must suppress their
- * prompt when identity cannot be established; this boundary never emits an
- * agent-less body.
- */
-export function withAgent<T extends object>(
-  body: T,
-  agent: string,
-): T & { agent: string } {
-  const normalized = normalizeAgentName(agent);
-  if (!normalized) {
-    throw new Error('Cannot create a prompt without a valid agent');
-  }
-  return { ...body, agent: normalized };
 }

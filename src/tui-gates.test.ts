@@ -12,6 +12,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as featureGates from './config/feature-gates';
 import { MultiplexerConfigSchema } from './config/schema';
+import { readPluginConfigSnapshot } from './config/snapshot';
+import { decideAdmission } from './multiplexer/client/tui-wiring';
 import tuiPlugin, { readConfigState, readTuiGates } from './tui';
 import { readTuiGatesOnly } from './tui-gates';
 import { tick } from './utils/test-timers';
@@ -266,7 +268,7 @@ describe('TUI feature gates', () => {
         const afterEdit = counts();
         expect(afterEdit.reads).toBeGreaterThan(startup.reads);
         expect(afterEdit.resolves).toBe(startup.resolves + 1);
-        expect(readConfigState(env.projectDir, 'v2').presetName).toBe('edited');
+        expect(readConfigState(env.projectDir).presetName).toBe('edited');
         expect(counts()).toEqual(afterEdit);
       } finally {
         for (const dispose of disposers) await dispose();
@@ -294,16 +296,16 @@ describe('TUI feature gates', () => {
       return realStat(...(args as Parameters<typeof fs.statSync>));
     });
     try {
-      const first = readTuiGates(env.projectDir, 'v2');
+      const first = readTuiGates(env.projectDir);
       expect(first.gates.compactSidebar).toBe(false);
       writeUserConfig({ compactSidebar: true });
-      const unchanged = readTuiGates(env.projectDir, 'v2');
+      const unchanged = readTuiGates(env.projectDir);
       expect(unchanged.fingerprint).toBe(first.fingerprint);
       expect(unchanged.gates.compactSidebar).toBe(false);
-      const fresh = readTuiGates(env.projectDir, 'v2', true);
+      const fresh = readTuiGates(env.projectDir, true);
       expect(fresh.gates.compactSidebar).toBe(true);
       expect(fresh.fingerprint).not.toBe(first.fingerprint);
-      expect(readTuiGates(env.projectDir, 'v2').gates).toEqual(fresh.gates);
+      expect(readTuiGates(env.projectDir).gates).toEqual(fresh.gates);
     } finally {
       statSpy.mockRestore();
     }
@@ -555,6 +557,70 @@ describe('TUI feature gates', () => {
     expect(broken.paneConfig?.invalid).toBe(true);
   });
 
+  for (const [name, multiplexer] of [
+    ['unknown type', { type: 'bogus' }],
+    ['invalid size', { type: 'tmux', main_pane_size: 'wide' }],
+    ['invalid agents', { type: 'tmux', agents: [7] }],
+    ['non-object block', 'bogus'],
+  ] as const) {
+    for (const source of ['user', 'project'] as const) {
+      test(`${source} ${name} keeps sanitized pane admission off`, () => {
+        writeUserConfig({ multiplexer: { type: 'tmux' } });
+        const config = { compactSidebar: false, multiplexer };
+        if (source === 'user') writeUserConfig(config);
+        else writeProjectConfig(env.projectDir, config);
+
+        const snapshot = readPluginConfigSnapshot(env.projectDir);
+        // These values are normalized, not rejected as a whole config.
+        expect(snapshot.warnings).toEqual([]);
+        expect(snapshot.config.compactSidebar).toBe(false);
+        const read = readTuiGates(env.projectDir);
+        expect(read.gates.multiplexerType).toBe('none');
+        expect(read.gates.configInvalid).toBe(false);
+        expect(read.paneConfig?.invalid).toBe(false);
+        expect(read.paneConfig?.multiplexer).toEqual(
+          snapshot.config.multiplexer,
+        );
+        expect(
+          decideAdmission(read.gates.multiplexerType, 'tmux'),
+        ).toMatchObject({
+          enabled: false,
+          reason: 'admission-none',
+        });
+        expect(readTuiGates(env.projectDir)).toEqual(read);
+      });
+    }
+  }
+
+  test('schema rejection blocks a retained valid pane config until repair', () => {
+    writeUserConfig({ multiplexer: { type: 'tmux' } });
+    writeProjectConfig(env.projectDir, {
+      compactSidebar: 'invalid',
+      multiplexer: { type: 'tmux' },
+    });
+    expect(readPluginConfigSnapshot(env.projectDir).warnings).toEqual([
+      expect.objectContaining({ kind: 'invalid-schema' }),
+    ]);
+    const broken = readTuiGates(env.projectDir);
+    expect(broken.gates.configInvalid).toBe(true);
+    expect(broken.paneConfig?.multiplexer.type).toBe('tmux');
+    expect(broken.paneConfig?.invalid).toBe(true);
+    expect(
+      decideAdmission(
+        broken.gates.multiplexerType,
+        'tmux',
+        broken.paneConfig?.invalid,
+      ),
+    ).toMatchObject({ enabled: false, configInvalid: true });
+    expect(readTuiGates(env.projectDir)).toEqual(broken);
+
+    writeProjectConfig(env.projectDir, { compactSidebar: false });
+    const repaired = readTuiGates(env.projectDir);
+    expect(repaired.gates.configInvalid).toBe(false);
+    expect(repaired.paneConfig?.invalid).toBe(false);
+    expect(repaired.paneConfig?.multiplexer.type).toBe('tmux');
+  });
+
   test('independently reachable internal setup honors tui false', async () => {
     writeUserConfig({ tui: false });
 
@@ -567,19 +633,19 @@ describe('TUI feature gates', () => {
 
   test('surfaces a rejected positive limit and clears it after repair', () => {
     writeUserConfig({ backgroundJobs: { mode: 'off' } });
-    const good = readTuiGates(env.projectDir, 'v2');
+    const good = readTuiGates(env.projectDir);
     writeUserConfig({
       backgroundJobs: { concurrency: { providerConcurrency: { openai: 2 } } },
     });
-    const refused = readTuiGates(env.projectDir, 'v2', true);
+    const refused = readTuiGates(env.projectDir, true);
     expect(refused.readFailed).toBe(false);
     expect(refused.gates.configInvalid).toBe(true);
     expect(refused.fingerprint).not.toBe(good.fingerprint);
-    expect(readTuiGates(env.projectDir, 'v2', true).fingerprint).toBe(
+    expect(readTuiGates(env.projectDir, true).fingerprint).toBe(
       refused.fingerprint,
     );
     writeUserConfig({ backgroundJobs: { mode: 'off' } });
-    const repaired = readTuiGates(env.projectDir, 'v2', true);
+    const repaired = readTuiGates(env.projectDir, true);
     expect(repaired.gates.configInvalid).toBe(false);
     expect(repaired.fingerprint).not.toBe(refused.fingerprint);
   });
@@ -591,13 +657,13 @@ describe('TUI feature gates', () => {
       presets: { kept: { orchestrator: { model: 'openai/gpt-5-mini' } } },
     });
 
-    const off = readTuiGates(env.projectDir, 'v2').gates;
+    const off = readTuiGates(env.projectDir).gates;
     expect(off.presetRouting).toBe(false);
     expect(off.tuiEnabled).toBe(true);
     expect(off.presetName).toBe('kept');
 
     writeUserConfig({ backgroundJobs: { mode: 'native' } });
-    expect(readTuiGates(env.projectDir, 'v2').gates.presetRouting).toBe(true);
+    expect(readTuiGates(env.projectDir).gates.presetRouting).toBe(true);
   });
 
   describe('sidebar polling intervals', () => {

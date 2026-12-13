@@ -4,12 +4,9 @@ import { RuntimeConfig } from '../config/runtime';
 import { createAgents, getAgentConfigs } from './index';
 
 const TEST_DIRECTORY = 'runtime-test-agents-custom';
-function runtimeFor(
-  config: PluginConfig | undefined = {},
-  hostFlavor?: string,
-) {
+function runtimeFor(config: PluginConfig | undefined = {}) {
   RuntimeConfig.reset(TEST_DIRECTORY);
-  RuntimeConfig.init(TEST_DIRECTORY, config ?? {}, hostFlavor);
+  RuntimeConfig.init(TEST_DIRECTORY, config ?? {});
   return RuntimeConfig.get(TEST_DIRECTORY);
 }
 
@@ -546,7 +543,7 @@ describe('permission edge cases', () => {
       },
     };
 
-    const agents = createAgents(runtimeFor(config, 'v2'), { hostFlavor: 'v2' });
+    const agents = createAgents(runtimeFor(config));
     const orchestrator = agents.find((a) => a.name === 'orchestrator');
 
     expect(orchestrator).toBeDefined();
@@ -576,7 +573,6 @@ describe('nested-dispatch default', () => {
           },
         },
       }),
-      { hostFlavor: 'v2' },
     );
     const reviewer = agents.find((agent) => agent.name === 'reviewer');
     const permission = (reviewer?.config.permission ?? {}) as Record<
@@ -609,7 +605,6 @@ describe('nested-dispatch default', () => {
           },
         },
       }),
-      { hostFlavor: 'v2' },
     );
     const oracle = agents.find((agent) => agent.name === 'oracle');
     const permission = (oracle?.config.permission ?? {}) as Record<
@@ -631,7 +626,6 @@ describe('nested-dispatch default', () => {
           },
         },
       }),
-      { hostFlavor: 'v2' },
     );
     const oracle = agents.find((agent) => agent.name === 'oracle');
     const permission = (oracle?.config.permission ?? {}) as Record<

@@ -34,7 +34,6 @@ import {
 } from './config/snapshot';
 import { getBuildInfo } from './generated/build-info';
 import {
-  HEALTH_CHECK,
   minimumExpectedAgentCount,
   minimumExpectedToolCount,
 } from './health-check';
@@ -75,10 +74,7 @@ import {
   type EventDirectoryScope,
 } from './utils/event-directory-scope';
 import { resolveEventSessionID } from './utils/event-session-id';
-import {
-  isInternalInitiatorPart,
-  isNativeBackgroundTaskNotification,
-} from './utils/internal-initiator';
+import { isInternalInitiatorPart } from './utils/internal-initiator';
 import { initLogger, log } from './utils/logger';
 import type {
   ModelImageCapabilityCache,
@@ -348,7 +344,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   // (built-ins merged in); without this, those built-ins would be misread
   // as user-authored and pruned from the live export (issue #1290).
   let injectedMcps: Record<string, unknown> = {};
-  const hostFlavor = 'v2';
+
   let instanceDisposed = false;
   let companionStartupAbort: AbortController | undefined;
   const marketplaceLeaseAbort = new AbortController();
@@ -631,8 +627,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         ctx as Parameters<Plugin>[0] & {
           pluginConfigSnapshot?: PluginConfigSnapshot;
         }
-      ).pluginConfigSnapshot ??
-      readPluginConfigSnapshot(ctx.directory, { hostFlavor });
+      ).pluginConfigSnapshot ?? readPluginConfigSnapshot(ctx.directory);
     for (const warning of startupConfigSnapshot.warnings) {
       log('[plugin] config warning', warning);
       console.warn(
@@ -645,7 +640,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     // config. The runtime preset reapplication below mutates `config` for
     // legacy consumers; RuntimeConfig keeps the pre-mutation snapshot and
     // derives preset/runtime state through its own getters.
-    const runtimeConfig = RuntimeConfig.init(ctx.directory, config, hostFlavor);
+    const runtimeConfig = RuntimeConfig.init(ctx.directory, config);
     releaseRuntimeConfig = runtimeConfig.acquire();
 
     // Safety net: instance disposal reruns the plugin factory and rebuilds
@@ -726,7 +721,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
     agentDefs = createAgents(runtime, {
       projectDirectory: ctx.directory,
-      hostFlavor,
     });
     agents = getAgentConfigsFromDefinitions(runtime, agentDefs);
 
@@ -840,6 +834,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         },
         retryDelayMs: runtime.fallback.retryDelayMs,
         v2RetryEnabled: fallbackUserEnabled,
+        reprobeAfterHours: runtime.fallback.reprobe?.afterHours,
       });
     }
 
@@ -893,7 +888,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         './companion/manager'
       );
       // Host app identity threaded from the v2 setup (`ctx.app.name`);
-      // undefined on hosts that do not report one (v1 entry, reduced hosts).
+      // undefined on hosts that do not report one (reduced hosts).
       const hostAppName = (
         ctx as Parameters<Plugin>[0] & { hostAppName?: string }
       ).hostAppName;
@@ -901,7 +896,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         companionSessionIdForDirectory(ctx.directory),
         ctx.directory,
         runtime.companion,
-        hostFlavor,
         startupConfigSnapshot,
         hostAppName,
       );
@@ -1078,7 +1072,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     marketplaceImplementation = implementation;
     marketplaceService = new MarketplaceService({
       projectDir: ctx.directory,
-      hostFlavor,
       pluginVersion: getBuildInfo().version,
       getLivePackages: () => {
         if (registryRetired || !resolvedAgentRegistry) return undefined;
@@ -1086,9 +1079,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       },
       getPresetOverride: () => runtime.getRuntimePreset() ?? undefined,
       getDesiredState: (packageInspection, availableSkillNames) => {
-        const snapshot = readPluginConfigSnapshot(ctx.directory, {
-          hostFlavor,
-        });
+        const snapshot = readPluginConfigSnapshot(ctx.directory);
         const freshConfig = snapshot.config;
         const runtimePreset = runtime.resolveRuntimePreset(freshConfig);
         const desiredPackageIds = resolveDesiredMarketplacePackageIds(
@@ -1178,7 +1169,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         const freshRuntime = RuntimeConfig.createDetached(
           ctx.directory,
           freshConfig,
-          hostFlavor,
         );
         freshRuntime.captureHostConfig(latestHostSnapshot ?? {});
         if (runtimePreset) freshRuntime.setRuntimePreset(runtimePreset);
@@ -1188,7 +1178,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
             hostSnapshot: latestHostSnapshot,
             nativePermissionsByAgent: latestNativePermissionsByAgent,
             projectDirectory: ctx.directory,
-            hostFlavor,
             pluginMcps: freshPluginMcps,
             marketplace: {
               implementation,
@@ -1263,7 +1252,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           hostSnapshot,
           definitions: agentDefs,
           projectDirectory: ctx.directory,
-          hostFlavor,
           pluginMcps: mcps,
           nativePermissionsByAgent,
           ...(marketplaceImplementation && marketplaceService
@@ -1352,8 +1340,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   const agentCount = Object.keys(agents).length;
   const toolCount = Object.keys(tools).length;
   const mcpCount = Object.keys(mcps).length;
-  const mcpThreshold =
-    runtime.disabledMcps.length > 0 ? 0 : HEALTH_CHECK.minMcps;
+  const mcpThreshold = runtime.disabledMcps.length > 0 ? 0 : 1;
   const minAgents = minimumExpectedAgentCount(
     [...runtime.disabledAgents],
     Boolean(runtime.council),
@@ -1431,7 +1418,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       const snapshot =
         options?.configSnapshot ??
         readPluginConfigSnapshot(ctx.directory, {
-          hostFlavor,
           fresh: true,
           ...(options?.presetName ? { presetName: options.presetName } : {}),
         });
@@ -1470,7 +1456,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       const freshRuntime = RuntimeConfig.createDetached(
         ctx.directory,
         freshConfig,
-        hostFlavor,
       );
       const hostSnapshot = runtime.host();
       if (hostSnapshot) {
@@ -1488,7 +1473,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       }
       const freshAgentViews = createAgentInferenceViews(freshRuntime, {
         projectDirectory: ctx.directory,
-        hostFlavor,
       });
       const freshAgents = getAgentConfigsFromDefinitions(
         freshRuntime,
@@ -2325,9 +2309,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               ? output.parts
               : [];
             const partsInternal = [...inputParts, ...outputParts].some(
-              (part) =>
-                isInternalInitiatorPart(part) ||
-                isNativeBackgroundTaskNotification(part),
+              isInternalInitiatorPart,
             );
             // Record internal admissions for the v2 shim's shared registry (#1079).
             if (partsInternal && typeof messageID === 'string') {
@@ -2337,15 +2319,26 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               partsInternal ||
               (typeof messageID === 'string' &&
                 isInternalAdmission(input.sessionID, messageID));
-            if (!internalAdmission) {
-              if (inputParts.length || outputParts.length) {
-                foregroundFallback?.noteV2Prompt(input.sessionID);
-              }
-              const model = input.model ?? output?.message?.model;
-              foregroundFallback?.noteExternalTurn(
+            if (internalAdmission) {
+              await foregroundFallback?.prepareV2InternalContinuation(
                 input.sessionID,
-                model ? `${model.providerID}/${model.modelID}` : undefined,
               );
+            } else {
+              const hasParts = inputParts.length > 0 || outputParts.length > 0;
+              if (hasParts) foregroundFallback?.noteV2Prompt(input.sessionID);
+              // With timed probes, a context-only replay is a snapshot.
+              // Preserve legacy model-only cleanup when probes are disabled.
+              if (
+                hasParts ||
+                runtime.fallback.reprobe?.afterHours === undefined
+              ) {
+                const model = input.model ?? output?.message?.model;
+                foregroundFallback?.noteExternalTurn(
+                  input.sessionID,
+                  model ? `${model.providerID}/${model.modelID}` : undefined,
+                  input.variant ?? input.model?.variant ?? model?.variant,
+                );
+              }
             }
 
             const rawAgent = input.agent ?? output?.message?.agent;
