@@ -73,16 +73,38 @@ function isLocalPackageRootEntry(entry: string): boolean {
   }
 }
 
+function isPackagePathSegment(segment: string): boolean {
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // Keep the raw segment; a malformed escape cannot name the package.
+  }
+  return decoded === PACKAGE_NAME || decoded.startsWith(`${PACKAGE_NAME}@`);
+}
+
 function isPackageManagerInstall(path: string): boolean {
-  const normalizedPath = normalizePathForMatch(path);
-  return normalizedPath.includes(`/node_modules/${PACKAGE_NAME}`);
+  const segments = normalizePathForMatch(path).split('/');
+  return segments.some(
+    (segment, index) =>
+      segment === 'node_modules' &&
+      segments[index + 1] !== undefined &&
+      isPackagePathSegment(segments[index + 1]),
+  );
 }
 
 function isPluginEntry(entry: string): boolean {
   return (
     entry === PACKAGE_NAME ||
     entry.startsWith(`${PACKAGE_NAME}@`) ||
-    (entry.startsWith('file://') && entry.includes(PACKAGE_NAME)) ||
+    // A file entry is ours only when a whole path segment names the
+    // package; a substring match would also claim (and the installer
+    // would then delete) unrelated entries such as
+    // file:///home/me/oh-my-opencode-slim-extras/index.ts.
+    (entry.startsWith('file://') &&
+      normalizePathForMatch(entry.slice('file://'.length))
+        .split('/')
+        .some(isPackagePathSegment)) ||
     isLocalPackageRootEntry(entry)
   );
 }
