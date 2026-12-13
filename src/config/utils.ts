@@ -26,10 +26,14 @@ export function lookupWithAliases<T>(
   record: Record<string, T>,
   name: string,
 ): T | undefined {
-  const value = record[name];
+  // Own keys only: an agent named e.g. `toString` must not read
+  // Object.prototype members off a plain config record.
+  const value = Object.hasOwn(record, name) ? record[name] : undefined;
   if (value !== undefined) return value;
   for (const legacyName of legacyAliasesFor(name)) {
-    const legacy = record[legacyName];
+    const legacy = Object.hasOwn(record, legacyName)
+      ? record[legacyName]
+      : undefined;
     if (legacy !== undefined) return legacy;
   }
   return undefined;
@@ -44,10 +48,12 @@ export function mergeWithAliases(
   record: Record<string, AgentOverrideConfig>,
   name: string,
 ): AgentOverrideConfig | undefined {
-  const canonical = record[name];
+  const canonical = Object.hasOwn(record, name) ? record[name] : undefined;
   let merged = canonical;
   for (const legacyName of legacyAliasesFor(name)) {
-    const legacy = record[legacyName];
+    const legacy = Object.hasOwn(record, legacyName)
+      ? record[legacyName]
+      : undefined;
     if (!legacy) continue;
     merged = merged
       ? mergeAgentOverrides({ [name]: legacy }, { [name]: merged })[name]

@@ -99,4 +99,12 @@ describe('resolveRuntimeAgentName', () => {
       'unknown',
     );
   });
+
+  test('returns Object.prototype member names unchanged', () => {
+    const runtime = runtimeFor({} as PluginConfig);
+
+    expect(resolveRuntimeAgentName(runtime, 'toString')).toBe('toString');
+    expect(resolveRuntimeAgentName(runtime, 'constructor')).toBe('constructor');
+    expect(resolveRuntimeAgentName(runtime, '__proto__')).toBe('__proto__');
+  });
 });
