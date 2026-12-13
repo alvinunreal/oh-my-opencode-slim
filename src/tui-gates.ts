@@ -12,11 +12,7 @@ import {
   resolveFeatureGates,
   UnsupportedHostConfigError,
 } from './config/feature-gates';
-import {
-  MultiplexerConfigSchema,
-  type MultiplexerType,
-  type SidebarColor,
-} from './config/schema';
+import type { MultiplexerType, SidebarColor } from './config/schema';
 import {
   type PluginConfigSnapshot,
   readPluginConfigSnapshot,
@@ -64,11 +60,11 @@ export interface TuiGatesSnapshot extends SidebarConfigState {
 }
 
 /**
- * Gates paired with the identity of the shared snapshot they were derived
- * from. The snapshot fingerprint is the poll-time identity: unchanged ⇒ the
- * same inputs produced the gates, so a tick re-reads cheaply
- * (discovery + stats only) and reuses the derived gates. An unsupported config
- * is adopted as invalid; other thrown reads do not become the baseline.
+ * Gates paired with their source fingerprint for poll-time change detection.
+ * Each tick revalidates sources (discovery + stats); pure gate derivation is
+ * reused only for the same snapshot object, including its warning outcome.
+ * An unsupported config is adopted as invalid; other thrown reads do not
+ * become the baseline.
  */
 export interface TuiGatesRead {
   gates: TuiGatesSnapshot;
@@ -80,10 +76,9 @@ export interface TuiGatesRead {
   readFailed: boolean;
 }
 
-function resolveMultiplexerType(value: unknown): MultiplexerType {
-  const parsed = MultiplexerConfigSchema.safeParse(value ?? {});
-  return parsed.success ? parsed.data.type : 'none';
-}
+// The snapshot owner controls freshness and lifetime; keep cached projections
+// private so each caller still owns its returned gates and command set.
+const gatesBySnapshot = new WeakMap<PluginConfigSnapshot, TuiGatesSnapshot>();
 
 /**
  * Fail-open defaults for a config read that throws: the TUI and sidebar
@@ -113,7 +108,7 @@ function failOpenTuiGates(): TuiGatesSnapshot {
  * sidebar invalid. Benign missing-preset notices do not, otherwise a config
  * that loads fine would be shown as "Config invalid".
  */
-export function warningsMakeConfigInvalid(
+function warningsMakeConfigInvalid(
   warnings: readonly { kind: string }[],
 ): boolean {
   return warnings.some(
@@ -147,7 +142,7 @@ function deriveTuiGates(snapshot: PluginConfigSnapshot): TuiGatesSnapshot {
     ...(sidebarConfig?.modelColor !== undefined
       ? { modelColor: sidebarConfig.modelColor }
       : {}),
-    multiplexerType: resolveMultiplexerType(config.multiplexer),
+    multiplexerType: config.multiplexer?.type ?? 'none',
     ...(typeof config.preset === 'string' && config.preset.length > 0
       ? { presetName: config.preset }
       : {}),
@@ -179,9 +174,14 @@ export interface TuiGatesProbe {
 export function probeTuiGates(directory: string, fresh = false): TuiGatesProbe {
   try {
     const snapshot = readPluginConfigSnapshot(directory, { fresh });
+    let gates = gatesBySnapshot.get(snapshot);
+    if (!gates) {
+      gates = deriveTuiGates(snapshot);
+      gatesBySnapshot.set(snapshot, gates);
+    }
     return {
       read: {
-        gates: deriveTuiGates(snapshot),
+        gates: { ...gates, disabledCommands: new Set(gates.disabledCommands) },
         fingerprint: snapshot.fingerprint,
         paneConfig: undefined,
         readFailed: false,

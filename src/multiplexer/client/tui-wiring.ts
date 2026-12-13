@@ -19,10 +19,10 @@
 import { loadPluginConfig } from '../../config/loader';
 import {
   type MultiplexerConfig,
-  MultiplexerConfigSchema,
   MultiplexerConfigStrictSchema,
   type MultiplexerType,
 } from '../../config/schema';
+import { cloneConfigValue } from '../../config/snapshot';
 import { initLogger } from '../../utils/logger';
 import { getMultiplexer } from '../factory';
 import { resolveRexContext } from '../rex';
@@ -272,29 +272,17 @@ function isEmbeddedHostUrl(baseUrl: string): boolean {
 const FALLBACK_MULTIPLEXER_CONFIG: MultiplexerConfig =
   MultiplexerConfigStrictSchema.parse({});
 
-function parseMultiplexerConfig(value: unknown): MultiplexerConfig | null {
-  try {
-    return MultiplexerConfigSchema.parse(value);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Derive the admission config from an already-read plugin config: the
- * loader-level failure flag and the parsed multiplexer block. A malformed
- * multiplexer block forces admission off (invalid), exactly like a
- * loader-level failure.
- */
+/** Admission view of loader-validated config; each caller owns its copy. */
 export function paneConfigOf(
-  config: { multiplexer?: unknown },
+  config: { multiplexer?: MultiplexerConfig },
   loaderInvalid: boolean,
 ): LoadedPaneConfig {
-  const multiplexer = parseMultiplexerConfig(config.multiplexer ?? {});
-  if (multiplexer === null) {
-    return { multiplexer: FALLBACK_MULTIPLEXER_CONFIG, invalid: true };
-  }
-  return { multiplexer, invalid: loaderInvalid };
+  return {
+    multiplexer: cloneConfigValue(
+      config.multiplexer ?? FALLBACK_MULTIPLEXER_CONFIG,
+    ),
+    invalid: loaderInvalid,
+  };
 }
 
 /** Reads the project config; loader-level failures force admission off. */

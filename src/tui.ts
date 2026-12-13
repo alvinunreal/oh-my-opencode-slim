@@ -1996,7 +1996,6 @@ import {
   probeTuiGates,
   retainLastGoodConfigState,
   type TuiGatesRead,
-  warningsMakeConfigInvalid,
 } from './tui-gates';
 
 /**
@@ -2009,10 +2008,7 @@ export function readTuiGates(directory: string, fresh = false): TuiGatesRead {
   if (!snapshot) return read;
   return {
     ...read,
-    paneConfig: paneConfigOf(
-      snapshot.config,
-      warningsMakeConfigInvalid(snapshot.warnings),
-    ),
+    paneConfig: paneConfigOf(snapshot.config, read.gates.configInvalid),
   };
 }
 

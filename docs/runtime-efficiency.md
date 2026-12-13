@@ -14,6 +14,14 @@ fingerprint covers the selected source paths, their stat fields and referenced
 failures are not cached. Preset editors keep their own raw user and validated
 project reads.
 
+TUI reads still revalidate source paths, stats and referenced environment values
+on every poll. The same immutable snapshot reuses its gate derivation; pane
+admission uses the loader-validated multiplexer config without validating it
+again. Invalid multiplexer values still normalize to `type: none`; rejected
+config layers still block pane admission. Returned gates, command sets and pane
+settings remain caller-owned. This avoids repeated validation, not the
+filesystem checks for external edits.
+
 The sidebar keeps its 1s render poll. With `sidebar: false`, the 5s config poll
 still detects external multiplexer edits, but unchanged files are not parsed
 again. `OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS` overrides the interval (minimum

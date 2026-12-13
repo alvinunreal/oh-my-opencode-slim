@@ -10,8 +10,13 @@ import {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as featureGates from './config/feature-gates';
+import { MultiplexerConfigSchema } from './config/schema';
+import { readPluginConfigSnapshot } from './config/snapshot';
+import { decideAdmission } from './multiplexer/client/tui-wiring';
 import tuiPlugin, { readConfigState, readTuiGates } from './tui';
 import { readTuiGatesOnly } from './tui-gates';
+import { tick } from './utils/test-timers';
 
 interface TestEnvironment {
   root: string;
@@ -26,6 +31,8 @@ const ENV_KEYS = [
   'OPENCODE_LOG_DIR',
   'OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS',
   'OH_MY_OPENCODE_SLIM_DISABLE',
+  'OH_MY_OPENCODE_SLIM_PRESET',
+  'OMOS_TEST_TUI_PRESET',
 ] as const;
 
 function makeTestEnvironment(): TestEnvironment {
@@ -43,6 +50,8 @@ function makeTestEnvironment(): TestEnvironment {
   process.env.OPENCODE_LOG_DIR = path.join(root, 'logs');
   delete process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS;
   delete process.env.OH_MY_OPENCODE_SLIM_DISABLE;
+  delete process.env.OH_MY_OPENCODE_SLIM_PRESET;
+  delete process.env.OMOS_TEST_TUI_PRESET;
   fs.mkdirSync(configDir, { recursive: true });
 
   return {
@@ -165,8 +174,212 @@ describe('TUI feature gates', () => {
     expect(read.gates.questionTimeoutMs).toBe(0);
   });
 
-  test('entry and unchanged polling share one parsed config snapshot', async () => {
-    writeUserConfig({ sidebar: false, disabled_commands: ['preset'] });
+  for (const sidebar of [false, true]) {
+    const delay = sidebar ? 1000 : 5000;
+    test(`entry and unchanged ${delay}ms polling share parsed config and gates`, async () => {
+      writeUserConfig({
+        sidebar,
+        disabled_commands: ['preset'],
+        multiplexer: { type: 'none' },
+      });
+      const configPath = path.join(
+        process.env.OPENCODE_CONFIG_DIR as string,
+        'oh-my-opencode-slim.json',
+      );
+      const realRead = fs.readFileSync;
+      const realStat = fs.statSync;
+      const realExists = fs.existsSync;
+      let reads = 0;
+      let stats = 0;
+      let discoveries = 0;
+      const readSpy = spyOn(fs, 'readFileSync').mockImplementation(
+        (...args) => {
+          if (String(args[0]) === configPath) reads += 1;
+          return realRead(...(args as Parameters<typeof fs.readFileSync>));
+        },
+      );
+      const statSpy = spyOn(fs, 'statSync').mockImplementation((...args) => {
+        if (String(args[0]) === configPath) stats += 1;
+        return realStat(...(args as Parameters<typeof fs.statSync>));
+      });
+      const existsSpy = spyOn(fs, 'existsSync').mockImplementation((file) => {
+        if (String(file) === `${configPath}c`) discoveries += 1;
+        return realExists(file);
+      });
+      const resolveSpy = spyOn(featureGates, 'resolveFeatureGates');
+      const originalParse = MultiplexerConfigSchema.parse;
+      const originalSafeParse = MultiplexerConfigSchema.safeParse;
+      let parses = 0;
+      let safeParses = 0;
+      MultiplexerConfigSchema.parse = (...args) => {
+        parses += 1;
+        return originalParse(...args);
+      };
+      MultiplexerConfigSchema.safeParse = (...args) => {
+        safeParses += 1;
+        return originalSafeParse(...args);
+      };
+      const counts = () => ({
+        reads,
+        resolves: resolveSpy.mock.calls.length,
+        parses,
+        safeParses,
+      });
+      const intervals = spyOnIntervals();
+      const { api, disposers } = makeSidebarApi(env.projectDir);
+      let refreshed = Promise.withResolvers<void>();
+      (api.ui as Record<string, unknown>).model = {
+        // Called after config revalidation on each actual sidebar refresh.
+        current: () => {
+          refreshed.resolve();
+          return undefined;
+        },
+      };
+      try {
+        await runSidebar(api);
+        if (sidebar) {
+          await refreshed.promise;
+          await tick();
+        }
+        const startup = counts();
+        expect(startup.reads).toBeGreaterThan(0);
+        expect(startup.resolves).toBe(1);
+        expect(startup.parses).toBeGreaterThan(0);
+        const poll = intervals.callbacks.get(delay);
+        expect(poll).toBeDefined();
+        const runPoll = async () => {
+          refreshed = Promise.withResolvers<void>();
+          poll?.();
+          if (sidebar) {
+            await refreshed.promise;
+            await tick();
+          }
+        };
+        for (let i = 0; i < 2; i++) {
+          const beforeStats = stats;
+          const beforeDiscoveries = discoveries;
+          await runPoll();
+          expect(counts()).toEqual(startup);
+          expect(stats).toBeGreaterThan(beforeStats);
+          expect(discoveries).toBeGreaterThan(beforeDiscoveries);
+        }
+        writeUserConfig({ sidebar, preset: 'edited' });
+        await runPoll();
+        const afterEdit = counts();
+        expect(afterEdit.reads).toBeGreaterThan(startup.reads);
+        expect(afterEdit.resolves).toBe(startup.resolves + 1);
+        expect(readConfigState(env.projectDir).presetName).toBe('edited');
+        expect(counts()).toEqual(afterEdit);
+      } finally {
+        for (const dispose of disposers) await dispose();
+        intervals.restore();
+        MultiplexerConfigSchema.parse = originalParse;
+        MultiplexerConfigSchema.safeParse = originalSafeParse;
+        resolveSpy.mockRestore();
+        existsSpy.mockRestore();
+        statSpy.mockRestore();
+        readSpy.mockRestore();
+      }
+    });
+  }
+
+  test('fresh gate reads observe edits even when source stats stay unchanged', () => {
+    writeUserConfig({ compactSidebar: false });
+    const configPath = path.join(
+      process.env.OPENCODE_CONFIG_DIR as string,
+      'oh-my-opencode-slim.json',
+    );
+    const realStat = fs.statSync;
+    const frozen = realStat(configPath);
+    const statSpy = spyOn(fs, 'statSync').mockImplementation((...args) => {
+      if (String(args[0]) === configPath) return frozen;
+      return realStat(...(args as Parameters<typeof fs.statSync>));
+    });
+    try {
+      const first = readTuiGates(env.projectDir);
+      expect(first.gates.compactSidebar).toBe(false);
+      writeUserConfig({ compactSidebar: true });
+      const unchanged = readTuiGates(env.projectDir);
+      expect(unchanged.fingerprint).toBe(first.fingerprint);
+      expect(unchanged.gates.compactSidebar).toBe(false);
+      const fresh = readTuiGates(env.projectDir, true);
+      expect(fresh.gates.compactSidebar).toBe(true);
+      expect(fresh.fingerprint).not.toBe(first.fingerprint);
+      expect(readTuiGates(env.projectDir).gates).toEqual(fresh.gates);
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
+  test('referenced environment and preset overrides refresh gate-visible values', () => {
+    process.env.OMOS_TEST_TUI_PRESET = 'muted';
+    writeUserConfig({
+      preset: '{env:OMOS_TEST_TUI_PRESET}',
+      sidebar: { agentNameColor: '{env:OMOS_TEST_TUI_PRESET}' },
+      presets: { muted: {}, text: {} },
+    });
+    const first = readTuiGates(env.projectDir);
+    expect(first.gates.configInvalid).toBe(false);
+    expect(first.gates.presetName).toBe('muted');
+    expect(first.gates.agentNameColor).toBe('muted');
+    process.env.OMOS_TEST_TUI_PRESET = 'text';
+    const changed = readTuiGates(env.projectDir);
+    expect(changed.fingerprint).not.toBe(first.fingerprint);
+    expect(changed.gates.configInvalid).toBe(false);
+    expect(changed.gates.presetName).toBe('text');
+    expect(changed.gates.agentNameColor).toBe('text');
+    process.env.OH_MY_OPENCODE_SLIM_PRESET = 'muted';
+    const overridden = readTuiGates(env.projectDir);
+    expect(overridden.fingerprint).not.toBe(changed.fingerprint);
+    expect(overridden.gates.presetName).toBe('muted');
+    expect(overridden.gates.agentNameColor).toBe('text');
+  });
+
+  test('gate reads discover jsonc creation and removal and isolate A→B→A directories', () => {
+    writeUserConfig({ compactSidebar: false });
+    const first = readTuiGates(env.projectDir);
+    expect(first.gates.compactSidebar).toBe(false);
+    const jsoncPath = path.join(
+      process.env.OPENCODE_CONFIG_DIR as string,
+      'oh-my-opencode-slim.jsonc',
+    );
+    fs.writeFileSync(jsoncPath, '{ "compactSidebar": true }');
+    const jsonc = readTuiGates(env.projectDir);
+    expect(jsonc.gates.compactSidebar).toBe(true);
+    expect(jsonc.fingerprint).not.toBe(first.fingerprint);
+    fs.rmSync(jsoncPath);
+    const restored = readTuiGates(env.projectDir);
+    expect(restored.gates.compactSidebar).toBe(false);
+    expect(restored.fingerprint).toBe(first.fingerprint);
+
+    const otherDir = path.join(env.root, 'other-project');
+    writeProjectConfig(env.projectDir, {
+      compactSidebar: true,
+      multiplexer: { type: 'tmux' },
+    });
+    writeProjectConfig(otherDir, {
+      compactSidebar: false,
+      multiplexer: { type: 'zellij' },
+    });
+    const a = readTuiGates(env.projectDir);
+    const b = readTuiGates(otherDir);
+    const aAgain = readTuiGates(env.projectDir);
+    expect(a.gates.compactSidebar).toBe(true);
+    expect(a.gates.multiplexerType).toBe('tmux');
+    expect(b.gates.compactSidebar).toBe(false);
+    expect(b.gates.multiplexerType).toBe('zellij');
+    expect(b.fingerprint).not.toBe(a.fingerprint);
+    expect(aAgain.fingerprint).toBe(a.fingerprint);
+    expect(aAgain.gates).toEqual(a.gates);
+    expect(aAgain.paneConfig).toEqual(a.paneConfig);
+  });
+
+  test('a loader-only read failure recovers with the same source fingerprint', () => {
+    writeUserConfig({
+      tui: false,
+      disabled_commands: ['preset'],
+      multiplexer: { type: 'tmux' },
+    });
     const configPath = path.join(
       process.env.OPENCODE_CONFIG_DIR as string,
       'oh-my-opencode-slim.json',
@@ -174,30 +387,84 @@ describe('TUI feature gates', () => {
     const realRead = fs.readFileSync;
     let reads = 0;
     const readSpy = spyOn(fs, 'readFileSync').mockImplementation((...args) => {
-      if (String(args[0]) === configPath) reads += 1;
+      // Fail the loader only; the following source/env scan must succeed.
+      if (String(args[0]) === configPath && ++reads === 1) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      }
       return realRead(...(args as Parameters<typeof fs.readFileSync>));
     });
-    const intervals = spyOnIntervals();
-    const { api, disposers } = makeSidebarApi(env.projectDir);
     try {
-      await runSidebar(api);
-      const startupReads = reads;
-      expect(startupReads).toBeGreaterThan(0);
-      intervals.callbacks.get(5000)?.();
-      intervals.callbacks.get(5000)?.();
-      expect(reads).toBe(startupReads);
-      writeUserConfig({ sidebar: false, preset: 'edited' });
-      intervals.callbacks.get(5000)?.();
-      expect(reads).toBeGreaterThan(startupReads);
-      const afterEdit = reads;
-      expect(readConfigState(env.projectDir).presetName).toBe('edited');
-      expect(reads).toBe(afterEdit);
+      const failed = readTuiGates(env.projectDir);
+      expect(reads).toBe(2);
+      expect(failed.readFailed).toBe(false);
+      expect(failed.gates.configInvalid).toBe(true);
+      expect(failed.gates.tuiEnabled).toBe(true);
+      expect(failed.paneConfig?.invalid).toBe(true);
+      const recovered = readTuiGates(env.projectDir);
+      expect(reads).toBe(4);
+      expect(recovered.fingerprint).toBe(failed.fingerprint);
+      expect(recovered.readFailed).toBe(false);
+      expect(recovered.gates.configInvalid).toBe(false);
+      expect(recovered.gates.tuiEnabled).toBe(false);
+      expect(recovered.gates.disabledCommands).toEqual(new Set(['preset']));
+      expect(recovered.paneConfig?.invalid).toBe(false);
+      expect(recovered.paneConfig?.multiplexer.type).toBe('tmux');
+      expect(readTuiGates(env.projectDir).gates).toEqual(recovered.gates);
+      expect(reads).toBe(4);
     } finally {
-      for (const dispose of disposers) await dispose();
-      intervals.restore();
       readSpy.mockRestore();
     }
   });
+
+  for (const configured of [false, true]) {
+    test(`returned gates and pane config isolate mutations (${configured ? 'configured' : 'defaults'})`, () => {
+      writeUserConfig(
+        configured
+          ? {
+              compactSidebar: false,
+              disabled_commands: ['preset'],
+              multiplexer: {
+                type: 'tmux',
+                main_pane_size: 70,
+                agents: ['oracle'],
+              },
+            }
+          : {},
+      );
+      const first = readTuiGates(env.projectDir);
+      const independent = readTuiGates(env.projectDir);
+      expect(independent.fingerprint).toBe(first.fingerprint);
+      expect(independent.gates).not.toBe(first.gates);
+      expect(independent.gates.disabledCommands).not.toBe(
+        first.gates.disabledCommands,
+      );
+      expect(independent.paneConfig).not.toBe(first.paneConfig);
+      const pane = first.paneConfig?.multiplexer;
+      const otherPane = independent.paneConfig?.multiplexer;
+      if (!pane || !otherPane) throw new Error('Expected pane config');
+      expect(otherPane).not.toBe(pane);
+      expect(otherPane.agents).not.toBe(pane.agents);
+      first.gates.compactSidebar = !first.gates.compactSidebar;
+      const commands = first.gates.disabledCommands as Set<string>;
+      commands.clear();
+      commands.add('interview');
+      pane.type = 'zellij';
+      pane.main_pane_size = 20;
+      pane.agents.splice(0, pane.agents.length, 'fixer');
+      expect(independent.gates.compactSidebar).toBe(!configured);
+      expect(independent.gates.disabledCommands).toEqual(
+        new Set(configured ? ['preset'] : []),
+      );
+      expect(otherPane.type).toBe(configured ? 'tmux' : 'none');
+      expect(otherPane.main_pane_size).toBe(configured ? 70 : 60);
+      expect(otherPane.agents).toEqual(configured ? ['oracle'] : ['*']);
+      const later = readTuiGates(env.projectDir);
+      expect(later.fingerprint).toBe(independent.fingerprint);
+      expect(later.gates).toEqual(independent.gates);
+      expect(later.paneConfig).toEqual(independent.paneConfig);
+      expect(readTuiGatesOnly(env.projectDir).gates).toEqual(independent.gates);
+    });
+  }
 
   test('tui false implies sidebar off and autoUpdate is the update switch', () => {
     writeUserConfig({ tui: false, sidebar: true, autoUpdate: false });
@@ -288,6 +555,70 @@ describe('TUI feature gates', () => {
     expect(broken.gates.configInvalid).toBe(true);
     // Broken config forces pane admission off rather than guessing a type.
     expect(broken.paneConfig?.invalid).toBe(true);
+  });
+
+  for (const [name, multiplexer] of [
+    ['unknown type', { type: 'bogus' }],
+    ['invalid size', { type: 'tmux', main_pane_size: 'wide' }],
+    ['invalid agents', { type: 'tmux', agents: [7] }],
+    ['non-object block', 'bogus'],
+  ] as const) {
+    for (const source of ['user', 'project'] as const) {
+      test(`${source} ${name} keeps sanitized pane admission off`, () => {
+        writeUserConfig({ multiplexer: { type: 'tmux' } });
+        const config = { compactSidebar: false, multiplexer };
+        if (source === 'user') writeUserConfig(config);
+        else writeProjectConfig(env.projectDir, config);
+
+        const snapshot = readPluginConfigSnapshot(env.projectDir);
+        // These values are normalized, not rejected as a whole config.
+        expect(snapshot.warnings).toEqual([]);
+        expect(snapshot.config.compactSidebar).toBe(false);
+        const read = readTuiGates(env.projectDir);
+        expect(read.gates.multiplexerType).toBe('none');
+        expect(read.gates.configInvalid).toBe(false);
+        expect(read.paneConfig?.invalid).toBe(false);
+        expect(read.paneConfig?.multiplexer).toEqual(
+          snapshot.config.multiplexer,
+        );
+        expect(
+          decideAdmission(read.gates.multiplexerType, 'tmux'),
+        ).toMatchObject({
+          enabled: false,
+          reason: 'admission-none',
+        });
+        expect(readTuiGates(env.projectDir)).toEqual(read);
+      });
+    }
+  }
+
+  test('schema rejection blocks a retained valid pane config until repair', () => {
+    writeUserConfig({ multiplexer: { type: 'tmux' } });
+    writeProjectConfig(env.projectDir, {
+      compactSidebar: 'invalid',
+      multiplexer: { type: 'tmux' },
+    });
+    expect(readPluginConfigSnapshot(env.projectDir).warnings).toEqual([
+      expect.objectContaining({ kind: 'invalid-schema' }),
+    ]);
+    const broken = readTuiGates(env.projectDir);
+    expect(broken.gates.configInvalid).toBe(true);
+    expect(broken.paneConfig?.multiplexer.type).toBe('tmux');
+    expect(broken.paneConfig?.invalid).toBe(true);
+    expect(
+      decideAdmission(
+        broken.gates.multiplexerType,
+        'tmux',
+        broken.paneConfig?.invalid,
+      ),
+    ).toMatchObject({ enabled: false, configInvalid: true });
+    expect(readTuiGates(env.projectDir)).toEqual(broken);
+
+    writeProjectConfig(env.projectDir, { compactSidebar: false });
+    const repaired = readTuiGates(env.projectDir);
+    expect(repaired.gates.configInvalid).toBe(false);
+    expect(repaired.paneConfig?.invalid).toBe(false);
+    expect(repaired.paneConfig?.multiplexer.type).toBe('tmux');
   });
 
   test('independently reachable internal setup honors tui false', async () => {
