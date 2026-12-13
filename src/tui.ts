@@ -45,6 +45,7 @@ import {
   type TuiSnapshot,
 } from './tui-state';
 import { isPluginDisabledByEnv } from './utils/env';
+import { isRecord } from './utils/guards';
 import { log } from './utils/logger';
 import { findOwnedPackageJson } from './utils/package-root';
 import {
@@ -166,85 +167,15 @@ function reactiveElement(render: () => JSX.Element): JSX.Element {
   return root;
 }
 
-function getTuiDirectory(api: {
-  state?: { path?: { directory?: string } };
-}): string {
-  return api.state?.path?.directory ?? process.cwd();
-}
-
-/** Route shapes accepted by the sidebar: v1 `{ name, params }` and v2 `{ type, sessionID }`. */
-export type TuiRouteView =
-  | {
-      name?: string;
-      params?: { sessionID?: unknown };
-    }
-  | {
-      type?: string;
-      sessionID?: string;
-    };
+export type TuiRouteView = {
+  type?: string;
+  sessionID?: string;
+};
 
 export function resolveRouteSessionId(route: TuiRouteView): string | undefined {
-  const view = route as {
-    name?: string;
-    params?: { sessionID?: unknown };
-    type?: string;
-    sessionID?: string;
-  };
-  if (view.name === 'session' && typeof view.params?.sessionID === 'string') {
-    return view.params.sessionID;
-  }
-  if (view.type === 'session' && typeof view.sessionID === 'string') {
-    return view.sessionID;
-  }
-  return undefined;
-}
-
-/**
- * Resolves the project scope for panes owned by the displayed conversation.
- *
- * A TUI can be launched from one directory while resuming a session created
- * in another. `state.path.directory` keeps the launch scope in that case,
- * while the selected session retains the directory its children inherit.
- * Prefer that session directory so multiplexer event filtering, status reads,
- * and spawned attach panes all use the same scope as the displayed session.
- */
-export function resolveTuiPaneDirectory(api: {
-  route?: { current?: TuiRouteView };
-  state?: {
-    path?: { directory?: string };
-    session?: {
-      get?: (sessionID: string) => { directory?: unknown } | undefined;
-    };
-  };
-}): string {
-  const fallback = getTuiDirectory(api);
-  const sessionID = api.route?.current
-    ? resolveRouteSessionId(api.route.current)
+  return route.type === 'session' && typeof route.sessionID === 'string'
+    ? route.sessionID
     : undefined;
-  if (!sessionID) return fallback;
-
-  try {
-    const directory = api.state?.session?.get?.(sessionID)?.directory;
-    return typeof directory === 'string' && directory.length > 0
-      ? directory
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-/** Route-scoped pane context, shared by initial wiring and subsequent events. */
-export function paneWiringOptions(
-  api: Parameters<typeof resolveTuiPaneDirectory>[0] & {
-    route: { current: TuiRouteView };
-  },
-) {
-  const getDirectory = () => resolveTuiPaneDirectory(api);
-  return {
-    directory: getDirectory(),
-    getDirectory,
-    getDisplayedSessionId: () => resolveRouteSessionId(api.route.current),
-  };
 }
 
 export function splitSidebarModelId(model: string): {
@@ -297,31 +228,6 @@ function unwrapAgentList(response: unknown): unknown[] {
   return [];
 }
 
-function remoteAgentName(entry: unknown): string | undefined {
-  if (!entry || typeof entry !== 'object') return undefined;
-  const rec = entry as { name?: unknown; id?: unknown };
-  if (typeof rec.id === 'string') return rec.id;
-  if (typeof rec.name === 'string') return rec.name;
-  return undefined;
-}
-
-function remoteModelId(model: unknown): string | undefined {
-  if (!model || typeof model !== 'object') return undefined;
-  const rec = model as {
-    providerID?: unknown;
-    modelID?: unknown;
-    id?: unknown;
-  };
-  if (typeof rec.providerID !== 'string') return undefined;
-  const id =
-    typeof rec.modelID === 'string'
-      ? rec.modelID
-      : typeof rec.id === 'string'
-        ? rec.id
-        : undefined;
-  return id ? `${rec.providerID}/${id}` : undefined;
-}
-
 /**
  * Names the remote host list may contribute. Mirrors the local snapshot,
  * which also carries dynamic `councillor-<seat>` agents: they stay hidden
@@ -334,26 +240,23 @@ function isRemoteSidebarAgent(name: string): boolean {
   );
 }
 
-function modelsFromAgentList(response: unknown): Record<string, string> {
+function registryFromAgentList(response: unknown): RemoteAgentRegistry {
   const models = new Map<string, string>();
-  for (const entry of unwrapAgentList(response)) {
-    const name = remoteAgentName(entry);
-    const model = remoteModelId(
-      (entry as { model?: unknown } | undefined)?.model,
-    );
-    if (!name || !model) continue;
-    models.set(name, model);
-  }
-  return Object.fromEntries(models);
-}
-
-function agentNamesFromAgentList(response: unknown): string[] {
   const names = new Set<string>();
   for (const entry of unwrapAgentList(response)) {
-    const name = remoteAgentName(entry);
-    if (name) names.add(name);
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id) continue;
+    names.add(entry.id);
+    const model = entry.model;
+    if (
+      isRecord(model) &&
+      typeof model.providerID === 'string' &&
+      typeof model.id === 'string' &&
+      model.id
+    ) {
+      models.set(entry.id, `${model.providerID}/${model.id}`);
+    }
   }
-  return [...names];
+  return { models: Object.fromEntries(models), names: [...names] };
 }
 
 /** One live-registry read for the sidebar. */
@@ -373,8 +276,6 @@ export interface RemoteAgentRegistry {
  * stops rendering (#1943). Custom host agents only fill qualified rows;
  * the host does not identify which plugin owns an agent.
  *
- * v1 TUI (`api.client`, `@opencode-ai/sdk/v2`): `app.agents({ directory })`
- * with `{ name, model: { providerID, modelID } }`.
  * v2 TUI: `agent.list({ location: { directory } })` or
  * `v2.agent.list(...)` with `{ id, model: { providerID, id } }`.
  */
@@ -391,17 +292,14 @@ export async function fetchRemoteAgentRegistry(
 ): Promise<RemoteAgentRegistry> {
   const rec = client as
     | {
-        app?: { agents?: unknown };
         agent?: { list?: unknown };
         v2?: { agent?: { list?: unknown } };
       }
     | undefined;
   if (!rec) return { models: {}, names: [] };
 
-  const v1Agents = asFunction(rec.app?.agents);
-  const v2Receiver = rec.agent ?? rec.v2?.agent;
-  const receiver = v1Agents ? rec.app : v2Receiver;
-  const list = v1Agents ?? asFunction(v2Receiver?.list);
+  const receiver = rec.agent ?? rec.v2?.agent;
+  const list = asFunction(receiver?.list);
   if (!list) return { models: {}, names: [] };
   const controller = new AbortController();
   let cancelTimeout: (() => void) | undefined;
@@ -414,14 +312,11 @@ export async function fetchRemoteAgentRegistry(
     });
     const request = list.call(
       receiver,
-      v1Agents ? { directory } : { location: { directory } },
+      { location: { directory } },
       { signal: controller.signal },
     );
     const response = await Promise.race([request, timeout]);
-    return {
-      models: modelsFromAgentList(response),
-      names: agentNamesFromAgentList(response),
-    };
+    return registryFromAgentList(response);
   } catch {
     return { models: {}, names: [] };
   } finally {
@@ -1101,26 +996,13 @@ export function createSidebarInteraction(
 /** Build a guarded navigation callback from a raw route navigate fn. */
 export function makeRouteNavigator(
   owner: object | undefined,
-  methodName: 'navigate',
-  v2Shape: boolean,
 ): ((sessionID: string) => void) | undefined {
   if (owner === undefined) return undefined;
-  const raw = (owner as Record<string, unknown>)[methodName];
+  const raw = (owner as { navigate?: unknown }).navigate;
   if (typeof raw !== 'function') return undefined;
   return (sessionID) => {
     try {
-      if (v2Shape) {
-        (raw as (route: { type: string; sessionID: string }) => void).call(
-          owner,
-          { type: 'session', sessionID },
-        );
-      } else {
-        (raw as (name: string, params?: Record<string, unknown>) => void).call(
-          owner,
-          'session',
-          { sessionID },
-        );
-      }
+      raw.call(owner, { type: 'session', sessionID });
     } catch {
       // Navigation is best-effort; never break the sidebar on a host error.
     }
@@ -2114,7 +1996,6 @@ import {
   probeTuiGates,
   retainLastGoodConfigState,
   type TuiGatesRead,
-  warningsMakeConfigInvalid,
 } from './tui-gates';
 
 /**
@@ -2122,19 +2003,12 @@ import {
  * pane-wiring admission derived from the same read. A failed read stays
  * fail-open with no pane config, exactly as before the split.
  */
-export function readTuiGates(
-  directory: string,
-  hostFlavor?: string,
-  fresh = false,
-): TuiGatesRead {
-  const { read, snapshot } = probeTuiGates(directory, hostFlavor, fresh);
+export function readTuiGates(directory: string, fresh = false): TuiGatesRead {
+  const { read, snapshot } = probeTuiGates(directory, fresh);
   if (!snapshot) return read;
   return {
     ...read,
-    paneConfig: paneConfigOf(
-      snapshot.config,
-      warningsMakeConfigInvalid(snapshot.warnings),
-    ),
+    paneConfig: paneConfigOf(snapshot.config, read.gates.configInvalid),
   };
 }
 
@@ -2270,7 +2144,6 @@ function v2ThemeView(ctx: V2TuiContext): Parameters<typeof renderSidebar>[2] {
 }
 
 interface SidebarRuntimeAdapter {
-  hostFlavor?: string;
   version: string;
   getDirectory: () => string;
   getVisibleSession: () => string | undefined;
@@ -2429,7 +2302,7 @@ function createSidebarRuntime(
   initial?: TuiGatesRead,
 ) {
   let configDirectory = adapter.getDirectory();
-  let gatesRead = initial ?? readTuiGates(configDirectory, adapter.hostFlavor);
+  let gatesRead = initial ?? readTuiGates(configDirectory);
   const sidebarEnabled = gatesRead.gates.sidebarEnabled;
   let {
     configInvalid,
@@ -2452,7 +2325,7 @@ function createSidebarRuntime(
   // Config content changes and host catalog updates bypass the registry TTL.
   let registryRefreshPending = false;
   const applyConfigState = (fresh = false): boolean => {
-    const read = readTuiGates(configDirectory, adapter.hostFlavor, fresh);
+    const read = readTuiGates(configDirectory, fresh);
     if (read.readFailed) return false;
     if (
       !fresh &&
@@ -2533,7 +2406,7 @@ function createSidebarRuntime(
   const updateConfigDirectory = (currentDirectory: string): boolean => {
     if (currentDirectory === configDirectory) return false;
     configDirectory = currentDirectory;
-    gatesRead = readTuiGates(configDirectory, adapter.hostFlavor);
+    gatesRead = readTuiGates(configDirectory);
     ({
       configInvalid,
       compactSidebar,
@@ -2855,7 +2728,7 @@ async function setup(
 ): Promise<undefined | (() => Promise<void>)> {
   if (isPluginDisabledByEnv()) return;
   const gatesRead =
-    initial ?? readTuiGates(ctx.location?.directory ?? process.cwd(), 'v2');
+    initial ?? readTuiGates(ctx.location?.directory ?? process.cwd());
   if (!gatesRead.gates.tuiEnabled) {
     // `tui: false` master switch: register nothing. Reached only when this
     // internal setup is invoked directly; the composed v2 entry
@@ -2928,7 +2801,6 @@ async function setup(
             runtime.syncConfigDirectory();
             return ctx.location?.directory ?? process.cwd();
           },
-          client: ctx.client,
           paneConfig: currentPaneConfig,
         });
         if (paneWiringClosed) {
@@ -3000,7 +2872,6 @@ async function setup(
   const runtime = createSidebarRuntime(
     {
       version,
-      hostFlavor: 'v2',
       getDirectory: () => ctx.location?.directory ?? process.cwd(),
       getVisibleSession: () => resolveRouteSessionId(ctx.ui.router.current()),
       getSessionDirectory: (sessionID) =>
@@ -3052,7 +2923,7 @@ async function setup(
       client: ctx.client,
       renderer: ctx.renderer,
       theme: () => v2ThemeView(ctx),
-      navigate: makeRouteNavigator(ctx.ui.router, 'navigate', true),
+      navigate: makeRouteNavigator(ctx.ui.router),
       registerSlot: (render) =>
         ctx.ui.slot({ append: 'sidebar.content', render }),
       subscribeConfigChanges: (directory, listener) =>

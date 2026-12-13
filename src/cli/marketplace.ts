@@ -84,7 +84,6 @@ export async function runMarketplaceCommand(
   }
 
   try {
-    const hostFlavor = 'v2';
     const flavorIndex = rest.indexOf('--host-flavor');
     if (flavorIndex !== -1) {
       const value = rest[flavorIndex + 1];
@@ -93,8 +92,7 @@ export async function runMarketplaceCommand(
       }
       rest.splice(flavorIndex, 2);
     }
-    const service =
-      io.service ?? new MarketplaceService({ projectDir: cwd, hostFlavor });
+    const service = io.service ?? new MarketplaceService({ projectDir: cwd });
     if (
       rest.includes('--user') &&
       command !== 'enable' &&

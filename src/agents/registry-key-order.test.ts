@@ -15,7 +15,7 @@ const DIR = 'runtime-key-order-registry';
 
 function runtimeFor(config: Parameters<typeof RuntimeConfig.init>[1]) {
   RuntimeConfig.reset(DIR);
-  return RuntimeConfig.init(DIR, config, 'v2');
+  return RuntimeConfig.init(DIR, config);
 }
 
 function build(
@@ -24,13 +24,11 @@ function build(
   options: Record<string, unknown> = {},
 ) {
   const definitions = createAgents(runtime, {
-    hostFlavor: 'v2',
     ...options,
   } as Parameters<typeof createAgents>[1]);
   return buildResolvedAgentRegistry(runtime, {
     hostSnapshot,
     definitions,
-    hostFlavor: 'v2',
     ...options,
   } as Parameters<typeof buildResolvedAgentRegistry>[1]);
 }
@@ -216,7 +214,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'councillor-alpha',
       'panel',
     ],
-    sha256: '5fddc8ea03a0496cb234beaea60bd537e34394464d6e1065efcc145bbb6987ae',
+    sha256: '1148620051adcdf72ebba84dc982b3db7da48fe44e927625263242fd9ec869f9',
   },
   'empty host model': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],

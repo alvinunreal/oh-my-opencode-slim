@@ -815,12 +815,12 @@ const SUBAGENT_FACTORIES: Record<SubagentName, AgentFactory> = {
  * Instantiates the orchestrator and all subagents, applying user config and defaults.
  *
  * @param runtime - Runtime configuration interface (plugin layer, preset-aware)
- * @param options - Optional options including projectDirectory and hostFlavor
+ * @param options - Optional options including projectDirectory
  * @returns Array of agent definitions (orchestrator first, then subagents)
  */
 export function createAgents(
   runtime: RuntimeConfig,
-  options?: { projectDirectory?: string; hostFlavor?: string },
+  options?: { projectDirectory?: string },
 ): AgentDefinition[] {
   return createAgentViews(runtime, options, false);
 }
@@ -828,7 +828,7 @@ export function createAgents(
 /** Resolve the same roster and inference fields without constructing prompts. */
 export function createAgentInferenceViews(
   runtime: RuntimeConfig,
-  options?: { projectDirectory?: string; hostFlavor?: string },
+  options?: { projectDirectory?: string },
 ): Array<
   Pick<AgentDefinition, 'name' | 'displayName' | 'config' | '_modelArray'>
 > {
@@ -837,7 +837,7 @@ export function createAgentInferenceViews(
 
 function createAgentViews(
   runtime: RuntimeConfig,
-  options: { projectDirectory?: string; hostFlavor?: string } | undefined,
+  options: { projectDirectory?: string } | undefined,
   inferenceOnly: boolean,
 ): AgentDefinition[] {
   const mergedAgents = runtime.agents();
@@ -939,7 +939,6 @@ function createAgentViews(
       const customPrompts = loadAgentPrompt(name, {
         preset: runtime.preset,
         projectDirectory: options?.projectDirectory,
-        hostFlavor: options?.hostFlavor,
       });
 
       const override = getOverrideFromAgents(mergedAgents, name);
@@ -1000,7 +999,6 @@ function createAgentViews(
     const customPrompts = loadAgentPrompt(name, {
       preset: runtime.preset,
       projectDirectory: options?.projectDirectory,
-      hostFlavor: options?.hostFlavor,
     });
 
     const fallbackModel =
@@ -1187,7 +1185,6 @@ function createAgentViews(
       const prompts = loadAgentPrompt('orchestrator', {
         preset: runtime.preset,
         projectDirectory: options?.projectDirectory,
-        hostFlavor: options?.hostFlavor,
       });
       orchestrator.config.prompt = resolvePrompt(
         'orchestrator',
@@ -1329,12 +1326,12 @@ function createAgentViews(
  * Converts agent definitions to SDK config format and applies classification metadata.
  *
  * @param runtime - Runtime configuration interface (plugin layer, preset-aware)
- * @param options - Optional options including projectDirectory and hostFlavor
+ * @param options - Optional options including projectDirectory
  * @returns Record mapping agent names to their SDK configurations
  */
 export function getAgentConfigs(
   runtime: RuntimeConfig,
-  options?: { projectDirectory?: string; hostFlavor?: string },
+  options?: { projectDirectory?: string },
 ): Record<string, SDKAgentConfig> {
   const agents = createAgents(runtime, options);
 

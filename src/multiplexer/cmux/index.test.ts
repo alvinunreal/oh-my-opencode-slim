@@ -28,9 +28,7 @@ const CHILD_ID = 'ses_f41e46f05ffeoEESP7f24NJ9GdEx6';
 const CHILD_TOKEN = 'GdEx6';
 const DESCRIPTION = `omosc:4242:${CHILD_ID}`;
 const MARKER = `# ${DESCRIPTION}\n`;
-const ATTACH_COMMAND =
-  "'/opt/opencode' attach 'http://127.0.0.1:7777' " +
-  `--session '${CHILD_ID}' --dir '/repo'`;
+const VIEWER_COMMAND = `'/opt/opencode' --session '${CHILD_ID}' '/repo'`;
 const BASH_PREAMBLE =
   'shopt -s expand_aliases\n' +
   '[[ -f ~/.bashrc ]] && source ~/.bashrc >/dev/null 2>&1 || true\n';
@@ -38,7 +36,7 @@ const SHELL_ARGS = [
   '/bin/bash',
   '-l',
   '-c',
-  `${BASH_PREAMBLE}${MARKER}env OH_MY_OPENCODE_SLIM_PANE_VIEWER=1 ${ATTACH_COMMAND}`,
+  `${BASH_PREAMBLE}${MARKER}env OH_MY_OPENCODE_SLIM_PANE_VIEWER=1 ${VIEWER_COMMAND}`,
 ];
 
 const BASE_ENV: CmuxEnvironment = {
@@ -273,20 +271,6 @@ describe('CmuxMultiplexer', () => {
     expect(mini).toContain("cd '/repo' && ");
     expect(mini).toContain(`mini --session '${CHILD_ID}'`);
     expect(mini).not.toContain('--server');
-  });
-
-  test('v1 mini uses attach --mini without pinning the pane cwd', async () => {
-    const { runner, calls } = recorder();
-    await mux({ runner }).spawnPane(
-      CHILD_ID,
-      DESCRIPTION,
-      'http://127.0.0.1:7777',
-      '/repo',
-      { viewerSurface: 'mini' },
-    );
-    const command = calls.find((argv) => argv.includes('run'))?.at(-1) ?? '';
-    expect(command).toEndWith(`${ATTACH_COMMAND} --mini`);
-    expect(command).not.toContain("cd '/repo' && ");
   });
 
   test('viewer "mini" skips the cd prefix when the shell cannot use the POSIX wrapper', async () => {
@@ -565,7 +549,7 @@ describe('CmuxMultiplexer', () => {
     const run = calls.find((argv) => argv.includes('run')) ?? [];
     const script = run.at(-1) ?? '';
     expect(script).toBe(
-      `set "OH_MY_OPENCODE_SLIM_PANE_VIEWER=1" && ${ATTACH_COMMAND}`,
+      `set "OH_MY_OPENCODE_SLIM_PANE_VIEWER=1" && ${VIEWER_COMMAND}`,
     );
     expect(script).not.toContain('# omosc:');
     // The display name contract is unaffected by the shell branch.
@@ -1281,7 +1265,7 @@ describe('CliCmuxClient', () => {
     });
   });
 
-  test('runs the attach argv under the display name before the separator', async () => {
+  test('runs the viewer argv under the display name before the separator', async () => {
     const { runner, calls } = recorder(() =>
       json({ value: { tab_id: 'tab_9', terminal_id: 'term_9' } }),
     );

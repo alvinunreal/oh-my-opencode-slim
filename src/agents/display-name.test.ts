@@ -39,7 +39,6 @@ describe('displayName', () => {
             orchestrator: { prompt: 'Brief @explorer.' },
           },
         }),
-        { hostFlavor: 'v2' },
       );
       expect(configs.researcher.mode).toBe('subagent');
       expect(configs.explorer.hidden).toBe(true);

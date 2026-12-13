@@ -70,7 +70,6 @@ export interface PresetSwitchResult {
 type PresetSwitchScope = 'user' | 'effective' | 'project' | 'global';
 
 export interface PresetSwitchOptions {
-  hostFlavor?: string;
   /**
    * "user" preserves historical /preset behavior: write the user config and
    * refuse when a project-local override would mask the result.
@@ -155,7 +154,7 @@ export function switchPresetOnDisk(
   options: PresetSwitchOptions = {},
 ): PresetSwitchResult {
   const scope = options.scope ?? 'user';
-  if (scope === 'project' && isProjectConfigDisabled(options.hostFlavor)) {
+  if (scope === 'project' && isProjectConfigDisabled()) {
     return {
       ok: false,
       presetName,
@@ -167,7 +166,7 @@ export function switchPresetOnDisk(
   const configuredPresets =
     scope === 'global'
       ? readEffectiveUserPresets(directory)
-      : getAllConfiguredPresets(directory, options.hostFlavor);
+      : getAllConfiguredPresets(directory);
   const presets: PresetMap =
     scope === 'global'
       ? { ...configuredPresets }
@@ -218,7 +217,7 @@ export function switchPresetOnDisk(
     };
   }
 
-  const projectConfig = readProjectConfig(directory, options.hostFlavor);
+  const projectConfig = readProjectConfig(directory);
   const projectPreset =
     typeof projectConfig?.preset === 'string'
       ? projectConfig.preset.trim()
@@ -271,10 +270,9 @@ export function switchPresetOnDisk(
 
 export function getPresetSelectionState(
   directory: string,
-  hostFlavor?: string,
 ): PresetSelectionState {
   const userConfig = readUserConfig(directory);
-  const projectConfig = readProjectConfig(directory, hostFlavor);
+  const projectConfig = readProjectConfig(directory);
   const globalPreset =
     typeof userConfig?.preset === 'string' &&
     interpolateConfigEnvironment(userConfig.preset).trim()
@@ -297,9 +295,9 @@ export function getPresetSelectionState(
           : 'none',
     project: projectPreset,
     global: globalPreset,
-    projectAvailable: Object.keys(
-      getAllConfiguredPresets(directory, hostFlavor),
-    ).sort((a, b) => a.localeCompare(b)),
+    projectAvailable: Object.keys(getAllConfiguredPresets(directory)).sort(
+      (a, b) => a.localeCompare(b),
+    ),
     globalAvailable: Object.keys(readUserPresets(directory)).sort((a, b) =>
       a.localeCompare(b),
     ),
@@ -308,9 +306,8 @@ export function getPresetSelectionState(
 
 export function clearProjectPresetOnDisk(
   directory: string,
-  hostFlavor?: string,
 ): PresetSwitchResult {
-  if (isProjectConfigDisabled(hostFlavor)) {
+  if (isProjectConfigDisabled()) {
     return {
       ok: false,
       presetName: '',
@@ -321,10 +318,7 @@ export function clearProjectPresetOnDisk(
   }
   let projectConfigPath: string | null;
   try {
-    projectConfigPath = findPluginConfigPaths(
-      directory,
-      hostFlavor,
-    ).projectConfigPath;
+    projectConfigPath = findPluginConfigPaths(directory).projectConfigPath;
   } catch (error) {
     return {
       ok: false,
@@ -346,7 +340,7 @@ export function clearProjectPresetOnDisk(
     };
   }
 
-  const selection = getPresetSelectionState(directory, hostFlavor);
+  const selection = getPresetSelectionState(directory);
   const source =
     selection.effectiveSource === 'environment'
       ? 'OH_MY_OPENCODE_SLIM_PRESET'
@@ -654,9 +648,8 @@ function readEffectiveUserPresets(
  */
 export function readProjectConfig(
   directory: string,
-  hostFlavor?: string,
 ): Record<string, unknown> | null {
-  const { projectConfigPaths } = findPluginConfigPaths(directory, hostFlavor);
+  const { projectConfigPaths } = findPluginConfigPaths(directory);
   let config: RawPluginConfig | undefined;
   for (const configPath of projectConfigPaths) {
     const layer = loadRawPluginConfigFromPath(configPath, { silent: true });
@@ -674,10 +667,9 @@ export function readProjectConfig(
  */
 export function getAllConfiguredPresets(
   directory: string,
-  hostFlavor?: string,
 ): Record<string, PresetInput> {
   const userPresets = readEffectiveUserPresets(directory);
-  const projectConfig = readProjectConfig(directory, hostFlavor);
+  const projectConfig = readProjectConfig(directory);
   const projectPresets =
     projectConfig &&
     typeof projectConfig.presets === 'object' &&
@@ -701,12 +693,8 @@ export type PresetSource = 'project' | 'user' | 'none';
  * Returns 'project' if the preset is defined in project config (.opencode),
  * 'user' if defined in user config, or 'none' if not found.
  */
-export function getPresetSource(
-  directory: string,
-  name: string,
-  hostFlavor?: string,
-): PresetSource {
-  const projectConfig = readProjectConfig(directory, hostFlavor);
+export function getPresetSource(directory: string, name: string): PresetSource {
+  const projectConfig = readProjectConfig(directory);
   if (
     projectConfig &&
     typeof projectConfig.presets === 'object' &&
@@ -730,14 +718,13 @@ export function getPresetSource(
 export function getEditablePreset(
   directory: string,
   name: string,
-  hostFlavor?: string,
 ): PresetDefinition {
   const userPresets = readUserPresets(directory);
   const raw = ownPresetValue(userPresets, name);
   if (raw !== undefined) {
     return normalizePreset(raw);
   }
-  const projectConfig = readProjectConfig(directory, hostFlavor);
+  const projectConfig = readProjectConfig(directory);
   const projectPresets =
     projectConfig &&
     typeof projectConfig.presets === 'object' &&
@@ -1012,11 +999,7 @@ export function writePreset(
  * Returns false if the preset did not exist, if the write failed,
  * or if other presets in the editable config depend on it.
  */
-export function deletePreset(
-  directory: string,
-  name: string,
-  hostFlavor?: string,
-): boolean {
+export function deletePreset(directory: string, name: string): boolean {
   if (isPrototypeSensitiveName(name)) {
     // Pre-existing prototype-sensitive entries stay applicable but are
     // never mutated through the editor (own-property operations only).
@@ -1030,7 +1013,7 @@ export function deletePreset(
       if (!isRecord(config.presets) || !Object.hasOwn(config.presets, name)) {
         return config;
       }
-      const allPresets = getAllConfiguredPresets(directory, hostFlavor);
+      const allPresets = getAllConfiguredPresets(directory);
       if (findPresetDependents(name, allPresets).length > 0) return config;
       delete config.presets[name];
       if (config.preset === name) delete config.preset;

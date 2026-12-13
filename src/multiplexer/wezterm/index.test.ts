@@ -239,7 +239,7 @@ describe('WeztermMultiplexer', () => {
       '--cwd',
       '/repo',
     ]);
-    expect(paneScript(split)).toContain('attach');
+    expect(paneScript(split)).toContain("--session 'ses_a'");
     expect(paneScript(split)).toContain('ses_a');
   });
 
@@ -458,36 +458,12 @@ describe('WeztermMultiplexer', () => {
     expect(splits()).toHaveLength(1);
   });
 
-  test('v1 without a server password runs the viewer directly', async () => {
+  test('a shared viewer without a server password runs the viewer directly', async () => {
     const { WeztermMultiplexer } = await importFreshWezterm();
     await spawnWith(new WeztermMultiplexer());
     expect(paneScript(splits()[0])).not.toContain('/proc/');
     expect(paneScript(splits()[0])).toContain(
       'OH_MY_OPENCODE_SLIM_PANE_VIEWER=1',
-    );
-  });
-
-  test('v1 with OPENCODE_SERVER_PASSWORD forwards only that variable', async () => {
-    process.env.OPENCODE_SERVER_PASSWORD = SECRET;
-    process.env.OPENCODE_PASSWORD = 'stray-v2-value';
-    const { WeztermMultiplexer } = await importFreshWezterm();
-    await spawnWith(new WeztermMultiplexer());
-
-    const script = paneScript(splits()[0]);
-    expect(script).toContain(`/proc/${process.pid}/environ`);
-    expect(script).toContain('export OPENCODE_SERVER_PASSWORD="$_omo_pw"');
-    expect(script).not.toContain('s/^OPENCODE_PASSWORD=//p');
-    expect(splits()[0].join(' ')).not.toContain(SECRET);
-  });
-
-  test('v1 forwards a custom OPENCODE_SERVER_USERNAME', async () => {
-    process.env.OPENCODE_SERVER_PASSWORD = SECRET;
-    process.env.OPENCODE_SERVER_USERNAME = "matt's";
-    const { WeztermMultiplexer } = await importFreshWezterm();
-    await spawnWith(new WeztermMultiplexer());
-
-    expect(paneScript(splits()[0])).toContain(
-      `export OPENCODE_SERVER_USERNAME='matt'\\''s'`,
     );
   });
 
@@ -526,29 +502,38 @@ describe('WeztermMultiplexer', () => {
   });
 
   test('the password never reaches a log payload', async () => {
-    process.env.OPENCODE_SERVER_PASSWORD = SECRET;
     installMock((command) =>
       command.includes('split-pane')
         ? createSpawnResult(1, '', `echoed script ${paneScript(command)}`)
         : undefined,
     );
     const { WeztermMultiplexer } = await importFreshWezterm();
-    await spawnWith(new WeztermMultiplexer());
+    await spawnWith(new WeztermMultiplexer(), 'ses_a', {
+      viewerFlavor: 'v2-remote',
+      viewerPassword: SECRET,
+    });
 
     expect(logMock.mock.calls.length).toBeGreaterThan(0);
     expect(JSON.stringify(logMock.mock.calls)).not.toContain(SECRET);
   });
 
   test('a password-protected viewer fails closed off Linux, logging once', async () => {
-    process.env.OPENCODE_SERVER_PASSWORD = SECRET;
     Object.defineProperty(process, 'platform', { value: 'darwin' });
     const { WeztermMultiplexer } = await importFreshWezterm();
     const wezterm = new WeztermMultiplexer();
-    expect(await spawnWith(wezterm, 'ses_a')).toEqual({
+    expect(
+      await spawnWith(wezterm, 'ses_a', {
+        viewerFlavor: 'v2-remote',
+        viewerPassword: SECRET,
+      }),
+    ).toEqual({
       success: false,
       error: 'unavailable',
     });
-    await spawnWith(wezterm, 'ses_b');
+    await spawnWith(wezterm, 'ses_b', {
+      viewerFlavor: 'v2-remote',
+      viewerPassword: SECRET,
+    });
 
     expect(splits()).toHaveLength(0);
     const gateLogs = logMock.mock.calls.filter((call) =>
@@ -562,10 +547,12 @@ describe('WeztermMultiplexer', () => {
   });
 
   test('a password-protected viewer fails closed under a non-POSIX shell', async () => {
-    process.env.OPENCODE_SERVER_PASSWORD = SECRET;
     process.env.SHELL = '/usr/bin/fish';
     const { WeztermMultiplexer } = await importFreshWezterm();
-    const result = await spawnWith(new WeztermMultiplexer());
+    const result = await spawnWith(new WeztermMultiplexer(), 'ses_a', {
+      viewerFlavor: 'v2-remote',
+      viewerPassword: SECRET,
+    });
     expect(result).toEqual({ success: false, error: 'unavailable' });
     expect(splits()).toHaveLength(0);
   });

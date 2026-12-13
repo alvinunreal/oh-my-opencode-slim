@@ -4,6 +4,7 @@ import {
   cleanFetchedMarkdown,
   detectQualitySignals,
   extractFromHtml,
+  extractHeadingsFromMarkdown,
   withCssTreeWarningsSuppressed,
   withJsdomCssParsingErrorsSuppressed,
   wordCount,
@@ -59,6 +60,78 @@ describe('smartfetch/utils', () => {
     expect(article.extractedMain).toBe(true);
     expect(article.text).toStartWith('Hello world !\n\nNext block\n\n');
     expect(fallback.text).toStartWith('Hello world !\n\nNext block\n\n');
+  });
+
+  test('keeps code blocks intact: indentation and inner backtick fences', async () => {
+    const html =
+      '<html><body><p>Intro</p><pre><code>\n  - name: a\n    run: b\n</code></pre>' +
+      '<p>Fences</p><pre><code>Use:\n```js\nx\n```</code></pre><p>Outro</p></body></html>';
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+
+    expect(result.markdown).toContain('```\n  - name: a\n    run: b\n```');
+    expect(result.markdown).toContain('````\nUse:\n```js\nx\n```\n````');
+    expect(result.markdown).toEndWith('Outro');
+    expect(result.text).toContain('  - name: a\n    run: b');
+
+    const cleaned = cleanFetchedMarkdown(result.markdown);
+    expect(cleaned).toContain('````\nUse:\n```js\nx\n```\n````');
+  });
+
+  test('cleanFetchedMarkdown leaves heading-like lines inside a long fence alone', () => {
+    const input = "````\n```\n# 'Quoted'\n```\n````\n# 'Outside'";
+    expect(cleanFetchedMarkdown(input)).toBe(
+      "````\n```\n# 'Quoted'\n```\n````\n# Outside",
+    );
+  });
+
+  test('only standalone matching fence lines close a code block', () => {
+    for (const fence of ['````', '~~~~']) {
+      const input = `${fence}\ninside ${fence} text\n# 'Quoted'\n${fence}\n# 'Outside'`;
+      expect(cleanFetchedMarkdown(input)).toBe(
+        `${fence}\ninside ${fence} text\n# 'Quoted'\n${fence}\n# Outside`,
+      );
+    }
+  });
+
+  test('preserves nested-list code and cleans headings after the list', () => {
+    const input =
+      "- outer\n  - inner\n    ```md\n    # 'Quoted'\n    ```\n\n# 'Outside'";
+    expect(cleanFetchedMarkdown(input)).toBe(
+      input.replace("# 'Outside'", '# Outside'),
+    );
+    const unclosed = "- ```md\n  # 'Quoted'\n\n# 'Outside'";
+    expect(cleanFetchedMarkdown(unclosed)).toBe(
+      unclosed.replace("# 'Outside'", '# Outside'),
+    );
+  });
+
+  test('counts tab stops when protecting list code', () => {
+    for (const prefix of ['- ', '-\t']) {
+      const input = `${prefix}\`\`\`md\n\t# 'Quoted'\n\t\`\`\`\n\n# 'Outside'`;
+      expect(cleanFetchedMarkdown(input)).toBe(
+        input.replace("# 'Outside'", '# Outside'),
+      );
+    }
+  });
+
+  test('keeps the indent of a leading code block in text output', async () => {
+    const html =
+      '<html><body><pre><code>  - name: a\n    run: b</code></pre></body></html>';
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+    expect(result.text).toBe('  - name: a\n    run: b');
+    expect(result.markdown).toBe('```\n  - name: a\n    run: b\n```');
+  });
+
+  test('handles code with very many backtick runs', async () => {
+    const code = '`\n'.repeat(1_000_000);
+    const html = `<html><body><pre><code>${code}</code></pre></body></html>`;
+    const result = await extractFromHtml(html, 'https://example.com/', false);
+    expect(result.markdown.startsWith('```\n`\n')).toBe(true);
+  });
+
+  test('cleanFetchedMarkdown leaves an unclosed trailing fence alone', () => {
+    const input = "# 'Title'\n````\n```\n# 'Quoted'";
+    expect(cleanFetchedMarkdown(input)).toBe("# Title\n````\n```\n# 'Quoted'");
   });
 
   test('extracts article content without boilerplate or joined inline words', async () => {
@@ -239,5 +312,59 @@ describe('smartfetch/utils', () => {
     expect(result.extractedMain).toBe(false);
     expect(result.html).toBe(html);
     expect(result.text).toContain('Content');
+  });
+
+  test('does not extract headings from fenced code blocks', () => {
+    const markdown = [
+      '# Real title',
+      '',
+      '```bash',
+      '# install deps',
+      'npm install',
+      '```',
+      '',
+      '## Usage',
+      '',
+      '~~~python',
+      '# not a heading either',
+      'x = 1',
+      '~~~',
+      '',
+      '### After',
+    ].join('\n');
+    expect(extractHeadingsFromMarkdown(markdown)).toEqual([
+      'Real title',
+      'Usage',
+      'After',
+    ]);
+  });
+
+  test('a shorter inner fence does not close a longer outer fence', () => {
+    const markdown = [
+      '# Title',
+      '````markdown',
+      '```',
+      '# still code',
+      '```',
+      '````',
+      '## Real section',
+    ].join('\n');
+    expect(extractHeadingsFromMarkdown(markdown)).toEqual([
+      'Title',
+      'Real section',
+    ]);
+  });
+
+  test('an unclosed fence keeps the rest of the document as code', () => {
+    const markdown = '# Title\n\n```sh\n# comment\n## also code';
+    expect(extractHeadingsFromMarkdown(markdown)).toEqual(['Title']);
+  });
+
+  test('keeps real headings after a fenced list item', () => {
+    for (const marker of ['- ', '1. ']) {
+      const indent = ' '.repeat(marker.length);
+      const markdown = `# Title\n\n${marker}\`\`\`sh\n${indent}# code\n${indent}\`\`\`\n\n## After`;
+      expect(extractHeadingsFromMarkdown(markdown)).toEqual(['Title', 'After']);
+    }
   });
 });

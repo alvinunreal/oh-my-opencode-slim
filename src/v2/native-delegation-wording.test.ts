@@ -26,13 +26,12 @@ function councilConfig() {
   });
 }
 
-function orchestratorPromptFor(hostFlavor?: string): string {
+function orchestratorPromptFor(): string {
   const agents = createAgents(
     runtimeFor({
       council: councilConfig(),
       disabled_agents: [],
     }),
-    { hostFlavor },
   );
   const orchestrator = agents.find((a) => a.name === 'orchestrator');
   return orchestrator?.config.prompt as string;
@@ -71,7 +70,7 @@ describe('buildOrchestratorPrompt delegation vocabulary', () => {
 
 describe('createAgents native delegation vocabulary', () => {
   test('v2 does not adopt the v1 task_revive-first rule', () => {
-    const v2 = orchestratorPromptFor('v2');
+    const v2 = orchestratorPromptFor();
 
     expect(v2).not.toContain('task_result');
     expect(v2).not.toContain('task_revive');

@@ -15,12 +15,37 @@ const headings = [
 ];
 
 describe('council synthesis', () => {
-  test('the agent is tool-less by permission', () => {
-    const { permission } = createCouncilAgent('test/model').config;
-    expect(permission).toMatchObject({ '*': 'deny', task: 'deny' });
-    expect(
-      Object.values(permission ?? {}).every((value) => value === 'deny'),
-    ).toBe(true);
+  test('the agent allows inspection and denies mutation, delegation, and unknown tools', () => {
+    const permission = createCouncilAgent('test/model').config
+      .permission as Record<string, string>;
+    for (const tool of [
+      'read',
+      'glob',
+      'grep',
+      'lsp',
+      'list',
+      'codesearch',
+      'ast_grep_search',
+    ]) {
+      expect(permission[tool]).toBe('allow');
+    }
+    expect(permission['*']).toBe('deny');
+    expect(permission.execute).toBe('deny');
+    for (const tool of [
+      'bash',
+      'shell',
+      'edit',
+      'write',
+      'apply_patch',
+      'ast_grep_replace',
+      'task',
+      'subagent',
+      'question',
+      'execute',
+      'unlisted_tool',
+    ]) {
+      expect(permission[tool] ?? permission['*']).toBe('deny');
+    }
   });
 
   test('the default report and compaction exception appear once', () => {

@@ -751,10 +751,8 @@ describe('v2 tui preset plugin', () => {
       };
     }
 
-    test('keeps the v1 dual contract and extends the v2 setup', () => {
+    test('exposes only the v2 setup contract', () => {
       expect(tui2Plugin.id).toBe(baseTui.id);
-      // The v1 factory is a thin delegate (the composition loads only when a
-      // v1 host calls it), so identity is asserted on the contract shape.
       expect(tui2Plugin).not.toHaveProperty('tui');
       expect(typeof tui2Plugin.setup).toBe('function');
     });
@@ -2730,10 +2728,10 @@ describe('v2 tui preset plugin', () => {
       }
     });
 
-    test('omo.kill_all run aborts visible-conversation running subagents and toasts', async () => {
+    test('omo.kill_all run interrupts visible-conversation running subagents and toasts', async () => {
       const originalDataHome = process.env.XDG_DATA_HOME;
       const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'omos-kill2-'));
-      const aborts: string[] = [];
+      const interrupts: string[] = [];
       const toasts: string[] = [];
       let cleanup: (() => void) | undefined;
       try {
@@ -2751,10 +2749,9 @@ describe('v2 tui preset plugin', () => {
 
         const stub = makeSetupCtx();
         (stub.ctx as { client?: unknown }).client = {
-          v2: {},
           session: {
-            abort: async (args: { sessionID: string }) => {
-              aborts.push(args.sessionID);
+            interrupt: async (args: { sessionID: string }) => {
+              interrupts.push(args.sessionID);
             },
           },
         };
@@ -2779,7 +2776,7 @@ describe('v2 tui preset plugin', () => {
         // run() is fire-and-forget; drain the flow before checking the toast.
         await tick();
 
-        expect(aborts).toEqual(['ora-live']);
+        expect(interrupts).toEqual(['ora-live']);
         expect(toasts).toHaveLength(1);
         expect(toasts[0]).toContain('Kill-all sent to 1 running subagent');
       } finally {
@@ -3052,7 +3049,7 @@ describe('v2 tui preset plugin', () => {
       jest.useFakeTimers();
       let cleanup: (() => Promise<void>) | undefined;
       try {
-        expect(readTuiGates(projectB, 'v2').gates.multiplexerType).toBe('none');
+        expect(readTuiGates(projectB).gates.multiplexerType).toBe('none');
         cleanup = await baseTui.setup(
           stub.ctx as unknown as V2TuiPluginContext,
         );
@@ -3548,7 +3545,7 @@ describe('v2 tui preset plugin', () => {
           'pane-enable-test',
         );
         expect(notified.ok).toBe(true);
-        const input = readTuiGates(projectDir, 'v2');
+        const input = readTuiGates(projectDir);
         expect(input.gates.multiplexerType).toBe('tmux');
         expect(input.paneConfig?.invalid).toBe(false);
         await waitFor(() => subscriptions.size > 0);

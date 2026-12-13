@@ -15,6 +15,9 @@ keeps no child-job ledger or secondary completion path.
 
 ## Setup and policy
 
+- The server imports `../tui-state` only when the sidebar gate is enabled
+  (or `runtime.sidebarEnabled` on the shared factory), so a sidebar-disabled
+  host never loads the state recorder/projection code.
 - Reduced TUI/registration-only contexts skip server activation. Full setup
   registers the MCP transform before the agent transform. The callbacks capture
   host namespaces and then freeze the finalized managed registry, without forcing
@@ -50,9 +53,7 @@ shared factory's session operations without inventing successful results:
 | `session.abort` | `session.interrupt({sessionID, resume: false})`; acceptance does not prove cleanup |
 | `session.messages` | `session.context`, retaining finish/error data and lifecycle markers; full-context reads forward the abort signal |
 | `session.prompt` | Steer by default; `noReply` means queue with `resume: false` |
-| `session.update` | Update title |
 | `session.list` | Consume cursor pages through the terminal page within 1,000 sessions / four seconds; never return an incomplete inventory |
-| `session.delete` | Native remove |
 
 An explicit agent in a shared-factory prompt asserts the stored session agent;
 it does not select another one. Plugin-initiated submissions must preserve
@@ -106,6 +107,8 @@ passes raw events first and maps their `data` to the shared consumers' shapes:
   that see raw and mapped forms of the same request.
 - Identity, move and deletion serve policy, directory scope and cleanup;
   mapped deletion carries the ID spellings the existing consumers use.
+- The Interview bridge filters unrelated status/execution/text events before
+  per-session state handling; deletion bypasses that ownership filter.
 - `session.step.ended` supplies per-request cache telemetry, not cumulative
   usage. Refusal evidence uses correlated started/failed step events.
 - Companion receives selected permission/form events. MCP elicitation forms

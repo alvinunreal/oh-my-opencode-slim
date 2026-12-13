@@ -50,7 +50,6 @@ interface CompileChildPermissionsOptions {
 }
 
 export interface ResolvedAgentRegistry {
-  readonly hostFlavor: string | undefined;
   readonly agentNames: readonly string[];
   readonly marketplaceAgentNames: readonly string[];
   readonly marketplacePackages: readonly MarketplaceLivePackage[];
@@ -121,7 +120,7 @@ export interface RegistryHostSnapshot extends HostConfigSnapshot {
 export interface RegistryBuildOptions {
   readonly hostSnapshot: RegistryHostSnapshot;
   readonly projectDirectory?: string;
-  readonly hostFlavor?: string;
+
   readonly definitions?: readonly AgentDefinition[];
   readonly pluginMcps?: Readonly<Record<string, unknown>>;
   readonly nativePermissionsByAgent?: Readonly<
@@ -1229,7 +1228,7 @@ export function buildResolvedAgentRegistry(
     string,
     ResolvedAgentRegistry['marketplaceInferenceBase'][string]
   > = {};
-  const hostFlavor = options.hostFlavor;
+
   const pluginMcps = clone(options.pluginMcps ?? {});
   // Pass-local derived inputs: the merged plugin-layer overrides and the
   // configured model arrays are pure derivations of the frozen plugin config
@@ -1243,7 +1242,6 @@ export function buildResolvedAgentRegistry(
     ? clone(options.definitions)
     : createAgents(runtime, {
         projectDirectory: options.projectDirectory,
-        hostFlavor: options.hostFlavor,
       });
   for (const definition of definitions) {
     const hostDisplayName = host.agent?.[definition.name]?.displayName;
@@ -1370,7 +1368,6 @@ export function buildResolvedAgentRegistry(
       const prompts = loadAgentPrompt(agent.name, {
         preset: runtime.preset,
         projectDirectory: options.projectDirectory,
-        hostFlavor: options.hostFlavor,
       });
       agent.config.prompt = resolvePrompt(
         agent.name,
@@ -2034,7 +2031,6 @@ export function buildResolvedAgentRegistry(
     };
   });
   return Object.freeze({
-    hostFlavor,
     agentNames: Object.freeze(definitions.map((definition) => definition.name)),
     marketplaceAgentNames: Object.freeze([...marketplaceMetadata.keys()]),
     marketplacePackages: freeze(clone(frozenMarketplacePackages)),

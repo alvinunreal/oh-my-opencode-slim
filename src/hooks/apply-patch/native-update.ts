@@ -1,14 +1,13 @@
 import { seek } from './matching';
-import type { PatchChunk, PatchHostFlavor } from './types';
+import type { PatchChunk } from './types';
 
-// Model the native apply_patch update executor, not the hook's rescue rules.
+// Model the native patch update executor, not the hook's rescue rules.
 // Native resolves every hit against the original file, then applies them back
-// to front. v1's parser discards the EOF marker; v2 anchors it.
+// to front. The EOF marker anchors the final chunk.
 export function nativeDeriveUpdate(
   file: string,
   text: string,
   chunks: PatchChunk[],
-  flavor: PatchHostFlavor = 'v1',
 ): string {
   const lines = text.split('\n');
   if (lines.at(-1) === '') lines.pop();
@@ -27,10 +26,7 @@ export function nativeDeriveUpdate(
     }
 
     if (chunk.old_lines.length === 0) {
-      const at =
-        flavor === 'v1' && lines.at(-1) === ''
-          ? lines.length - 1
-          : lines.length;
+      const at = lines.length;
       hits.push({ start: at, del: 0, add: chunk.new_lines });
       continue;
     }
@@ -38,10 +34,9 @@ export function nativeDeriveUpdate(
     let old = chunk.old_lines;
     let next = chunk.new_lines;
     const find = (pattern: string[]) => {
-      const start =
-        flavor === 'v2' && chunk.is_end_of_file
-          ? Math.max(cursor, lines.length - pattern.length)
-          : cursor;
+      const start = chunk.is_end_of_file
+        ? Math.max(cursor, lines.length - pattern.length)
+        : cursor;
       return seek(lines, pattern, start);
     };
     let at = find(old);

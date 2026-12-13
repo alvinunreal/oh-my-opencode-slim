@@ -37,15 +37,7 @@ import { log } from '../../utils/logger';
  * - Task supervision (task_status) warns at N calls but stays warn-only
  *   (never hard-blocks) to avoid deadlocking result retrieval for
  *   long-running background tasks.
- * - Task management and lifecycle tools (task, task_cancel, task_message,
- *   task_revive) remain exempt; task-session-manager owns its own
- *   duplicate-spawn guards (#1056/#1070).
- * - Wait tools (wait_for_user, wait_for_background_tasks) use a dedicated
- *   per-turn counter keyed by tool name only: their contract is "end the
- *   turn", so a repeat call within one turn is always degenerate regardless
- *   of arguments or output. They warn at 2 completed calls and the 3rd call
- *   is refused (#1139). The counter resets on a new user message, a
- *   completed turn, or session deletion.
+ * - Task launches and cancellation (task, task_cancel) remain exempt.
  */
 
 const LOOP_GUARD_WARN_AT = 3;
@@ -58,8 +50,6 @@ const LOOP_GUARD_BLOCK_AT = 5;
 const LOOP_GUARD_EXEMPT: Record<string, true> = {
   task: true,
   task_cancel: true,
-  task_message: true,
-  task_revive: true,
 };
 
 /**
@@ -73,28 +63,6 @@ const LOOP_GUARD_BLOCK_TOOLS: Record<string, true> = {
   grep: true,
   glob: true,
 };
-
-/**
- * Wait tools whose contract is "end this turn now". Repeating them within a
- * turn is always degenerate: the first result already told the model to stop
- * calling tools, and because the tool returns instantly, each repeat
- * re-triggers a full-context inference — a non-compliant model can loop
- * indefinitely (#1139). Counted by tool name only (arguments and output may
- * vary); both tools share one per-session stream.
- */
-const WAIT_TOOLS = new Set(['wait_for_user', 'wait_for_background_tasks']);
-const WAIT_GUARD_WARN_AT = 2;
-const WAIT_GUARD_BLOCK_AT = 2;
-
-export const WAIT_GUARD_MARKER = '[REPEATED WAIT TOOL - END TURN]';
-
-export const WAIT_GUARD_WARNING = `
-${WAIT_GUARD_MARKER}
-
-You have already called a wait tool ${WAIT_GUARD_WARN_AT} times in this turn. Its result instructed you to end the turn — do not call it again.
-
-STOP calling tools. Respond to the user in plain text and end your turn. The next distinct external user message resumes normal continuation.
-`;
 
 const LOOP_GUARD_MARKER = '[REPEATED TOOL CALLS - STOP]';
 
@@ -188,35 +156,19 @@ interface TaskSupervisionState {
   runs: number;
 }
 
-const TASK_SUPERVISION_TOOLS = new Set(['task_status', 'task_result']);
-
 function taskIDFromArgs(args: unknown): string | undefined {
   if (!args || typeof args !== 'object' || Array.isArray(args))
     return undefined;
   const record = args as Record<string, unknown>;
-  const taskID = record.sessionID ?? record.task_id;
+  const taskID = record.sessionID;
   return typeof taskID === 'string' && taskID.trim() !== ''
     ? taskID.trim()
     : undefined;
 }
 
-function taskIDFromOutput(output: unknown): string | undefined {
-  if (typeof output !== 'string') return undefined;
-  const match = output.match(
-    /(?:(?:task_id|sessionID):\s*|Task\s+[^\n(]*\()([^\s)]+)/i,
-  );
-  return match?.[1];
-}
-
 function lifecycleStateFromOutput(output: unknown): string | undefined {
   if (typeof output !== 'string') return undefined;
-  const state = output.match(/^state:\s*([\w-]+)/im)?.[1]?.toLowerCase();
-  if (!state) return undefined;
-  const normalized = state === 'busy' ? 'running' : state;
-  const uncertain =
-    /state:\s*[^\n]*\(unconfirmed\)/i.test(output) ||
-    /^status_uncertain:\s*true$/im.test(output);
-  return uncertain ? `${normalized}:uncertain` : normalized;
+  return output.match(/^state:\s*([\w-]+)/im)?.[1]?.toLowerCase();
 }
 
 export interface ToolLoopGuardHook {
@@ -244,10 +196,8 @@ export function createToolLoopGuardHook(
   const sessions = new Map<string, SessionState>();
   /** Per-call state so `after` can re-check without re-deriving args. */
   const callKeys = new Map<string, CallState>();
-  /** Polling state is shared by task_status result and status reads. */
+  /** Track repeated task_status reads per child session. */
   const taskSupervision = new Map<string, Map<string, TaskSupervisionState>>();
-  /** Completed wait-tool calls since the last reset, per session (#1139). */
-  const waitRuns = new Map<string, number>();
   /** Last durable user-message identity observed for each session. */
   const userMessageIdentities = new Map<string, string>();
 
@@ -259,7 +209,6 @@ export function createToolLoopGuardHook(
   function keepSessionsBounded(): void {
     for (const map of [
       sessions,
-      waitRuns,
       callKeys,
       taskSupervision,
       userMessageIdentities,
@@ -279,30 +228,6 @@ export function createToolLoopGuardHook(
       if (!sessionID) return;
       keepSessionsBounded();
       const tool = input.tool.toLowerCase();
-
-      // Wait tools: refuse once the per-turn wait counter confirms a loop.
-      // A wait tool's result already says "end this turn", so a repeat is
-      // never legitimate progress (#1139).
-      if (WAIT_TOOLS.has(tool)) {
-        resetTaskSupervision(sessionID);
-        const runs = waitRuns.get(sessionID) ?? 0;
-        if (runs >= WAIT_GUARD_BLOCK_AT) {
-          log('[tool-loop-guard] blocked repeated wait tool call', {
-            sessionID,
-            tool,
-            runs,
-          });
-          throw new Error(
-            `Refusing to execute "${tool}": a wait tool has already completed ${runs} times this turn and instructed you to end the turn. Do not call any more tools. Respond to the user in plain text and end your turn.`,
-          );
-        }
-        // Record the call only when it will actually run. A refused call
-        // never reaches the after hook, so its entry would leak (#1140).
-        if (input.callID) {
-          callKeys.set(input.callID, { sessionID, key: `wait:${tool}` });
-        }
-        return;
-      }
 
       if (LOOP_GUARD_EXEMPT[tool]) {
         resetTaskSupervision(sessionID);
@@ -339,7 +264,7 @@ export function createToolLoopGuardHook(
       }
 
       const key = fingerprint(tool, normalizedArgs);
-      if (TASK_SUPERVISION_TOOLS.has(tool)) {
+      if (tool === 'task_status') {
         if (input.callID) {
           callKeys.set(input.callID, {
             sessionID,
@@ -351,7 +276,7 @@ export function createToolLoopGuardHook(
       }
 
       // A non-polling tool call is a meaningful action. It starts a new
-      // supervision observation, while alternating polling tools do not.
+      // supervision observation, while repeated status checks do not.
       resetTaskSupervision(sessionID);
       const existing = sessions.get(sessionID);
 
@@ -392,39 +317,13 @@ export function createToolLoopGuardHook(
       const tool = input.tool.toLowerCase();
       if (LOOP_GUARD_EXEMPT[tool]) return;
 
-      // Wait tools: count completed calls by tool name, warn from the 2nd
-      // on. The before hook refuses the call once the counter reaches the
-      // block threshold (#1139).
-      if (WAIT_TOOLS.has(tool)) {
-        const call = input.callID ? callKeys.get(input.callID) : undefined;
-        if (input.callID) callKeys.delete(input.callID);
-        // An after hook without a matching before hook is stale.
-        if (!input.callID || !call) return;
-        const runs = (waitRuns.get(sessionID) ?? 0) + 1;
-        waitRuns.set(sessionID, runs);
-        keepSessionsBounded();
-        if (
-          runs >= WAIT_GUARD_WARN_AT &&
-          typeof output.output === 'string' &&
-          !output.output.includes(WAIT_GUARD_MARKER)
-        ) {
-          log('[tool-loop-guard] warned repeated wait tool call', {
-            sessionID,
-            tool,
-            runs,
-          });
-          output.output += `\n${WAIT_GUARD_WARNING}`;
-        }
-        return;
-      }
-
       const call = input.callID ? callKeys.get(input.callID) : undefined;
       if (input.callID) callKeys.delete(input.callID);
       // An after hook without a matching before hook is stale. In particular,
       // do not let a late after hook recreate state after session deletion.
       if (!input.callID || !call) return;
-      if (TASK_SUPERVISION_TOOLS.has(tool)) {
-        const taskID = taskIDFromOutput(output.output) ?? call?.taskID;
+      if (tool === 'task_status') {
+        const taskID = call.taskID;
         const lifecycleState = lifecycleStateFromOutput(output.output);
         if (!taskID || !lifecycleState) return;
 
@@ -520,23 +419,20 @@ export function createToolLoopGuardHook(
       userMessageIdentities.set(sessionID, messageID);
       keepSessionsBounded();
       // Plugin-injected admissions (wakes, completion pushes) still open a
-      // fresh polling/wait window but must not clear a confirmed read loop.
+      // fresh polling window but must not clear a confirmed read loop.
       if (options?.internalAdmission !== true) sessions.delete(sessionID);
       resetTaskSupervision(sessionID);
-      waitRuns.delete(sessionID);
     },
 
     /** Clear task supervision state at a completed parent turn. */
     resetTurn(sessionID: string): void {
       resetTaskSupervision(sessionID);
-      waitRuns.delete(sessionID);
     },
 
     /** Clear all state for a finished/deleted session. */
     resetSession(sessionID: string): void {
       sessions.delete(sessionID);
       resetTaskSupervision(sessionID);
-      waitRuns.delete(sessionID);
       userMessageIdentities.delete(sessionID);
       for (const [callID, call] of callKeys) {
         if (call.sessionID === sessionID) callKeys.delete(callID);
@@ -548,7 +444,6 @@ export function createToolLoopGuardHook(
       sessions.clear();
       callKeys.clear();
       taskSupervision.clear();
-      waitRuns.clear();
       userMessageIdentities.clear();
     },
   };

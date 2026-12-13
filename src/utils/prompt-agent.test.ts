@@ -5,7 +5,6 @@ import {
   normalizeAgentHint,
   resolveSessionAgent,
   SYSTEM_AGENTS,
-  withAgent,
 } from './prompt-agent';
 
 type AnyClient = Parameters<typeof resolveSessionAgent>[0];
@@ -13,39 +12,6 @@ type AnyClient = Parameters<typeof resolveSessionAgent>[0];
 function createClient(session: Record<string, unknown>): AnyClient {
   return { session } as unknown as AnyClient;
 }
-
-describe('withAgent', () => {
-  test('attaches a resolved agent to the body', () => {
-    expect(withAgent({ parts: [] }, 'explorer')).toEqual({
-      parts: [],
-      agent: 'explorer',
-    });
-  });
-
-  test('rejects an unresolvable agent before constructing a prompt body', () => {
-    expect(() => withAgent({ parts: [] }, undefined as never)).toThrow(
-      'Cannot create a prompt without a valid agent',
-    );
-  });
-
-  test('ignores blank and malformed agent names', () => {
-    expect(() => withAgent({ parts: [] }, '   ')).toThrow();
-    expect(() => withAgent({ parts: [] }, 'not a valid agent')).toThrow();
-  });
-
-  test('trims a padded agent name', () => {
-    expect(withAgent({ parts: [] }, ' fixer ')).toEqual({
-      parts: [],
-      agent: 'fixer',
-    });
-  });
-
-  test('does not mutate the original body', () => {
-    const body = { parts: [] };
-    withAgent(body, 'orchestrator');
-    expect(body).toEqual({ parts: [] });
-  });
-});
 
 describe('normalizeAgentHint', () => {
   test('rejects every core internal primary', () => {
@@ -66,15 +32,6 @@ describe('normalizeAgentHint', () => {
     expect(normalizeAgentHint('not valid')).toBeUndefined();
     expect(normalizeAgentHint(42)).toBeUndefined();
     expect(normalizeAgentHint(undefined)).toBeUndefined();
-  });
-
-  test('does not denylist system names inside withAgent', () => {
-    // Omitting the field is worse than any valid name: OpenCode would resolve
-    // its default primary and rewrite the session agent regardless.
-    expect(withAgent({ parts: [] }, 'compaction')).toEqual({
-      parts: [],
-      agent: 'compaction',
-    });
   });
 });
 
@@ -298,8 +255,7 @@ describe('resolveSessionAgent', () => {
 //
 // Agent-less shared-factory prompts can select the host default instead of
 // preserving the session's agent. This scan fails with
-// file:line for every prompt call site that neither passes `agent:` inline nor
-// routes its body through `withAgent()`.
+// file:line for every prompt call site missing an explicit agent.
 // ---------------------------------------------------------------------------
 
 const SRC_DIR = path.resolve(import.meta.dir, '..');
@@ -709,31 +665,13 @@ function hasTopLevelAgentProperty(text: string): boolean {
   return false;
 }
 
-function withAgentCallNamesAgent(text: string, start: number): boolean {
-  const withAgentIndex = text.indexOf('(', start);
-  if (withAgentIndex === -1) return false;
-  const args = extractCallArgs(text, withAgentIndex);
-  const secondArgument = splitTopLevel(args)[1]?.trim();
-  return Boolean(
-    secondArgument && !isStaticallyAbsentAgentValue(secondArgument),
-  );
-}
-
 function namesAgent(text: string): boolean {
-  const trimmed = text.trimStart();
-  if (trimmed.startsWith('withAgent')) {
-    return withAgentCallNamesAgent(text, text.indexOf('withAgent'));
-  }
-
   const body = /\bbody\s*:\s*/.exec(text);
   if (body) {
     let valueStart = body.index + body[0].length;
     while (/\s/.test(text[valueStart] ?? '')) valueStart++;
     if (text[valueStart] === '{') {
       return hasTopLevelAgentProperty(extractCallArgs(text, valueStart));
-    }
-    if (text.startsWith('withAgent', valueStart)) {
-      return withAgentCallNamesAgent(text, valueStart);
     }
   }
 
@@ -862,7 +800,7 @@ describe('agent-less prompt regression guard', () => {
     expect(
       violations,
       violations.length
-        ? `session.prompt/promptAsync bodies must pass 'agent' (use withAgent/resolveSessionAgent from src/utils/prompt-agent.ts):\n${violations.join('\n')}`
+        ? `session.prompt/promptAsync bodies must pass 'agent' (use resolveSessionAgent from src/utils/prompt-agent.ts):\n${violations.join('\n')}`
         : undefined,
     ).toEqual([]);
   });
@@ -909,17 +847,6 @@ describe('agent-less prompt regression guard', () => {
     expect(findViolations('fixture.ts', compliant)).toEqual([]);
   });
 
-  test('scanner accepts a withAgent-wrapped body', () => {
-    const source = [
-      'await client.session.prompt({',
-      '  path: { id: sessionID },',
-      '  body: withAgent({ parts: [] }, agent),',
-      '});',
-    ].join('\n');
-
-    expect(findViolations('fixture.ts', source)).toEqual([]);
-  });
-
   test('scanner rejects an agent field nested under another body field', () => {
     const source = [
       'await client.session.prompt({',
@@ -946,19 +873,6 @@ describe('agent-less prompt regression guard', () => {
     ]);
   });
 
-  test('scanner rejects withAgent when its agent argument is undefined', () => {
-    const source = [
-      'await client.session.prompt({',
-      '  path: { id: sessionID },',
-      '  body: withAgent({ parts: [] }, undefined),',
-      '});',
-    ].join('\n');
-
-    expect(findViolations('fixture.ts', source)).toEqual([
-      'fixture.ts:1 - client.session.prompt(',
-    ]);
-  });
-
   test.each(['undefined', 'null', 'void 0'])(
     'scanner rejects a statically absent agent field: %s',
     (value) => {
@@ -976,44 +890,12 @@ describe('agent-less prompt regression guard', () => {
   );
 
   test.each(['undefined', 'null', 'void 0'])(
-    'scanner rejects withAgent with a statically absent agent: %s',
-    (value) => {
-      const source = [
-        'await client.session.prompt({',
-        '  path: { id: sessionID },',
-        `  body: withAgent({ parts: [] }, ${value}),`,
-        '});',
-      ].join('\n');
-
-      expect(findViolations('fixture.ts', source)).toEqual([
-        'fixture.ts:1 - client.session.prompt(',
-      ]);
-    },
-  );
-
-  test.each(['undefined', 'null', 'void 0'])(
     'scanner rejects a conditional agent field ending in %s',
     (value) => {
       const source = [
         'await client.session.prompt({',
         '  path: { id: sessionID },',
         `  body: { agent: condition ? agentName : ${value}, parts: [] },`,
-        '});',
-      ].join('\n');
-
-      expect(findViolations('fixture.ts', source)).toEqual([
-        'fixture.ts:1 - client.session.prompt(',
-      ]);
-    },
-  );
-
-  test.each(['undefined', 'null', 'void 0'])(
-    'scanner rejects withAgent with a conditional agent ending in %s',
-    (value) => {
-      const source = [
-        'await client.session.prompt({',
-        '  path: { id: sessionID },',
-        `  body: withAgent({ parts: [] }, condition ? agentName : ${value}),`,
         '});',
       ].join('\n');
 

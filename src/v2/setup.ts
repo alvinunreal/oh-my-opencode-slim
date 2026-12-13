@@ -61,11 +61,6 @@ import {
 import { loadMergedOpenCodeConfig } from '../marketplace/preflight';
 import { skillIdsFromResponse } from '../marketplace/skills';
 import type { McpConfig } from '../mcp/types';
-import {
-  collectAgentDisplayNames,
-  recordTuiAgentDisplayNames,
-  withTuiSnapshotBatch,
-} from '../tui-state';
 import { isPluginDisabledByEnv } from '../utils/env';
 import { createEventDirectoryScope } from '../utils/event-directory-scope';
 import { isRecord } from '../utils/guards';
@@ -103,8 +98,10 @@ import { mapV2EventToV1 } from './event-adapter';
 import { buildV2EventSubscriptionTypes } from './event-subscription';
 import { appendFreshDelegationPolicy } from './fresh-delegation';
 import {
-  INTERNAL_SYNTHETIC_MESSAGE_PREFIX,
+  hasPendingSynthetic,
   isInternalAdmission,
+  isInternalSynthetic,
+  observeSyntheticHistory,
   recordInternalAdmission,
 } from './internal-admissions';
 import type { V2InterviewBridge } from './interview-bridge';
@@ -411,6 +408,26 @@ export function createSessionContextHandler(
         log('[v2] chat.message agent-discovery bridge failed', String(err));
       }
     }
+    // Share the attribution read with synthetic classification before headers.
+    let storedHistory: Array<Record<string, unknown>> | undefined;
+    if (
+      Array.isArray(event.messages) &&
+      (hasPendingSynthetic(event.sessionID) ||
+        (deps.messagesTransform &&
+          event.messages.some(
+            (message) =>
+              message.role === 'user' &&
+              (deps.isCouncilCaller || message.agent === undefined),
+          )))
+    ) {
+      try {
+        storedHistory = await deps.sessionContext?.(event.sessionID);
+        if (storedHistory)
+          observeSyntheticHistory(event.sessionID, storedHistory);
+      } catch (err) {
+        log('[v2] session.context attribution read failed', String(err));
+      }
+    }
     // chat.headers state (trailing user message identity + internal
     // initiator marker) for the model.request bridge below.
     if (deps.observeChatHeaders) {
@@ -456,21 +473,6 @@ export function createSessionContextHandler(
       // failure or map miss degrades to the event's current agent. Synthetic
       // wakes need their first text part re-flagged (host drops internal
       // part metadata). Idempotent across context events.
-      let storedHistory: Array<Record<string, unknown>> | undefined;
-      if (
-        deps.messagesTransform &&
-        event.messages.some(
-          (message) =>
-            message.role === 'user' &&
-            (deps.isCouncilCaller || message.agent === undefined),
-        )
-      ) {
-        try {
-          storedHistory = await deps.sessionContext?.(event.sessionID);
-        } catch (err) {
-          log('[v2] session.context attribution read failed', String(err));
-        }
-      }
       const attribution = attributeAgentsByHistory(storedHistory, event.agent);
       for (const message of event.messages) {
         if (message.sessionID === undefined) {
@@ -491,9 +493,9 @@ export function createSessionContextHandler(
         }
         // session.synthetic bypasses session.prompt and the host turns its
         // text into a flagless user part. Restore the v1 internal marker by
-        // the client-chosen id (not the bounded admission registry or the
-        // envelope metadata, which foreground fallback can also carry).
-        if (message.id?.startsWith(INTERNAL_SYNTHETIC_MESSAGE_PREFIX)) {
+        // stored synthetic admission. Foreground fallback can carry the
+        // same metadata on a normal prompt.
+        if (message.id && isInternalSynthetic(event.sessionID, message.id)) {
           const index = message.content.findIndex(
             (part) => part.type === 'text',
           );
@@ -1306,7 +1308,7 @@ function classifyPermissionIdentity(
  * and, for each plugin-managed child session (parentID present AND the
  * child's agent is plugin-defined — the v2-local equivalent of the
  * event-router's `shouldManageSession(parent)` gate, since session agent
- * metadata lives inside the v1 factory), installs the child agent's
+ * metadata lives inside the plugin factory), installs the child agent's
  * task-policy as ordered session-scoped rules via
  * `session.update({sessionID, permissions})` exactly once per sessionID
  * (duplicate event delivery is idempotent).
@@ -2388,9 +2390,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
     const directory = resolveV2Directory(ctx);
     // Validate the host-specific config before claiming a location or wiring
     // any registration. Unsupported positive limits must fail setup, not degrade.
-    const startupConfigSnapshot = readPluginConfigSnapshot(directory, {
-      hostFlavor: 'v2',
-    });
+    const startupConfigSnapshot = readPluginConfigSnapshot(directory);
     const preFlightConfig = startupConfigSnapshot.config;
     const featureGates = resolveFeatureGates(preFlightConfig);
     const presetRoutingEnabled = featureGates.presetRouting;
@@ -2495,6 +2495,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // interview config still supplies the bridge's own options.
       const interviewEnabled = featureGates.interview;
       const sidebarEnabled = featureGates.sidebar;
+      const sidebarState = sidebarEnabled
+        ? await import('../tui-state')
+        : undefined;
       const liveRefreshEnabled = featureGates.liveConfigRefresh;
       log('[v2] feature switches', {
         backgroundJobsMode: featureGates.backgroundJobsMode,
@@ -2504,7 +2507,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         updateChecker: featureGates.updateChecker,
       });
       const batchEvent = <T>(operation: () => Promise<T>): Promise<T> =>
-        sidebarEnabled ? withTuiSnapshotBatch(operation) : operation();
+        sidebarState
+          ? sidebarState.withTuiSnapshotBatch(operation)
+          : operation();
       let interviewBridge: V2InterviewBridge | undefined;
       if (interviewEnabled) {
         const { createV2InterviewBridge } = await import('./interview-bridge');
@@ -2707,8 +2712,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         // Finalization publishes the startup sidebar identity snapshot.
         // Refresh reads the same frozen registry identity table.
         if (sidebarEnabled) {
-          recordTuiAgentDisplayNames(
-            collectAgentDisplayNames(registry.identities),
+          sidebarState?.recordTuiAgentDisplayNames(
+            sidebarState.collectAgentDisplayNames(registry.identities),
             directory,
           );
         }
@@ -3937,7 +3942,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             disposers.push(() => reg.dispose());
           }
           // Before owns the admission captures; after must still run its
-          // cleanup when the v1 factory has no post-tool consumers. Without
+          // cleanup when the plugin factory has no post-tool consumers. Without
           // captures (`off`) an empty after hook would be pure overhead.
           if (after || (before && captures)) {
             const reg = await ctx.tool.hook('execute.after', async (event) => {

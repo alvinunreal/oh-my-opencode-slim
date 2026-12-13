@@ -88,12 +88,6 @@ export interface LoadPluginConfigOptions {
    */
   silent?: boolean;
 
-  /**
-   * Host flavor marker ('v2' on OpenCode v2 hosts; absent on v1). Rejects
-   * explicit V1 managed-lifecycle settings on v2 before schema defaults.
-   * Unmarked hosts use v1's worktree-bounded discovery.
-   */
-  hostFlavor?: string;
   /** Select a preset for this read only, without creating a runtime agent
    * override. Ancestors < child preset < root agents remains unchanged. */
   presetName?: string;
@@ -153,8 +147,13 @@ export function interpolateEnvironmentVariables(value: string): string {
   );
 }
 
-/** Escape interpolated values inside JSON strings, preserving raw JSON tokens. */
-function interpolateJsonEnvironmentVariables(source: string): string {
+/**
+ * Escape interpolated values inside JSON strings, preserving raw JSON tokens.
+ * Shared with the doctor check so it parses config text exactly like the
+ * loader: an env value containing quotes, backslashes, or newlines must not
+ * be misdiagnosed as invalid JSON.
+ */
+export function interpolateJsonEnvironmentVariables(source: string): string {
   return source.replace(/"(?:\\.|[^"\\])*"|\{env:[^}]+\}/g, (token) =>
     token.startsWith('"')
       ? token.replace(/\{env:[^}]+\}/g, (placeholder) =>
@@ -435,7 +434,7 @@ export function loadRawPluginConfigFromPath(
       if (!options?.silent) console.warn(`[oh-my-opencode-slim] ${message}`);
     };
 
-    validateExplicitHostConfig(rawConfig, options?.hostFlavor, configPath);
+    validateExplicitHostConfig(rawConfig, configPath);
     // Drop keys removed in this version before schema validation: a stale
     // removed key must not invalidate the whole file (and silently discard
     // every other user setting). Reported per key, not migrated.
@@ -610,36 +609,22 @@ function validateFinalImageRouting(
 }
 
 /** Use the host's case-insensitive boolean flag semantics. */
-export function isProjectConfigDisabled(hostFlavor?: string): boolean {
+export function isProjectConfigDisabled(): boolean {
   const flag =
-    hostFlavor === 'v2'
-      ? (process.env.OPENCODE_CONFIG_PROJECT_DISABLE ??
-        process.env.OPENCODE_DISABLE_PROJECT_CONFIG)
-      : process.env.OPENCODE_DISABLE_PROJECT_CONFIG;
+    process.env.OPENCODE_CONFIG_PROJECT_DISABLE ??
+    process.env.OPENCODE_DISABLE_PROJECT_CONFIG;
   return ['true', '1'].includes(flag?.toLowerCase() ?? '');
 }
 
-/** Project .opencode directories in host-specific, farthest-to-nearest order. */
-export function getProjectConfigDirectories(
-  directory: string,
-  hostFlavor?: string,
-): string[] {
-  if (isProjectConfigDisabled(hostFlavor)) {
+/** Project .opencode directories in farthest-to-nearest order. */
+export function getProjectConfigDirectories(directory: string): string[] {
+  if (isProjectConfigDisabled()) {
     return [];
   }
   const directories: string[] = [];
   let current = path.resolve(directory);
   for (;;) {
     directories.push(path.join(current, '.opencode'));
-    if (hostFlavor !== 'v2') {
-      try {
-        fs.lstatSync(path.join(current, '.git'));
-        break;
-      } catch {
-        // As in marketplace preflight, a Git directory or worktree file
-        // marks the inclusive v1 project boundary.
-      }
-    }
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
@@ -647,31 +632,24 @@ export function getProjectConfigDirectories(
   return directories.reverse();
 }
 
-function getProjectConfigBases(
-  directory: string,
-  hostFlavor?: string,
-): string[] {
-  return getProjectConfigDirectories(directory, hostFlavor).map(
-    (configDirectory) => path.join(configDirectory, 'oh-my-opencode-slim'),
+function getProjectConfigBases(directory: string): string[] {
+  return getProjectConfigDirectories(directory).map((configDirectory) =>
+    path.join(configDirectory, 'oh-my-opencode-slim'),
   );
 }
 
 /**
  * Find plugin config paths (user and project) for a given directory.
  * User config uses getConfigSearchDirs() for lookup.
- * Project configs follow the host's discovery boundary: the Git worktree
- * on v1 (the default), or the filesystem root on v2. The project's walk is
- * omitted when OPENCODE_DISABLE_PROJECT_CONFIG is true or 1.
+ * Project layers run from filesystem root to the working directory unless
+ * project configuration is disabled.
  *
  * @param directory - Project directory to search for .opencode config
  * @returns All project layers in merge order, plus the current directory's
  * projectConfigPath for callers that edit local configuration. The singular
  * path must not redirect writes to an inherited ancestor file.
  */
-export function findPluginConfigPaths(
-  directory: string,
-  hostFlavor?: string,
-): {
+export function findPluginConfigPaths(directory: string): {
   userConfigPath: string | null;
   projectConfigPath: string | null;
   projectConfigPaths: string[];
@@ -681,7 +659,7 @@ export function findPluginConfigPaths(
     'oh-my-opencode-slim',
   );
 
-  const projectConfigBases = getProjectConfigBases(directory, hostFlavor);
+  const projectConfigBases = getProjectConfigBases(directory);
   const projectConfigPaths = projectConfigBases
     .map(findConfigPath)
     .filter((configPath): configPath is string => configPath !== null);
@@ -702,10 +680,7 @@ export function findPluginConfigPaths(
  * the v2 watcher must observe creation/deletion/rename and that precedence
  * change, so it consumes this candidate set instead of existing files only.
  */
-export function getPluginConfigCandidates(
-  directory: string,
-  hostFlavor?: string,
-): {
+export function getPluginConfigCandidates(directory: string): {
   user: string[];
   project: string[];
 } {
@@ -716,9 +691,10 @@ export function getPluginConfigCandidates(
   }
   return {
     user,
-    project: getProjectConfigBases(directory, hostFlavor).flatMap(
-      (basePath) => [`${basePath}.jsonc`, `${basePath}.json`],
-    ),
+    project: getProjectConfigBases(directory).flatMap((basePath) => [
+      `${basePath}.jsonc`,
+      `${basePath}.json`,
+    ]),
   };
 }
 
@@ -786,10 +762,8 @@ export function loadPluginConfig(
   directory: string,
   options?: LoadPluginConfigOptions,
 ): ResolvedPluginConfig {
-  const { userConfigPath, projectConfigPaths } = findPluginConfigPaths(
-    directory,
-    options?.hostFlavor,
-  );
+  const { userConfigPath, projectConfigPaths } =
+    findPluginConfigPaths(directory);
 
   let config: RawPluginConfig = userConfigPath
     ? (loadPluginConfigFromPath(userConfigPath, options) ?? {})
@@ -1001,23 +975,19 @@ export function loadPluginConfig(
  */
 export function loadAgentPrompt(
   agentName: string,
-  optionsOrPreset?:
-    | string
-    | { preset?: string; projectDirectory?: string; hostFlavor?: string },
+  optionsOrPreset?: string | { preset?: string; projectDirectory?: string },
 ): {
   prompt?: string;
   appendPrompt?: string;
 } {
   let preset: string | undefined;
   let projectDirectory: string | undefined;
-  let hostFlavor: string | undefined;
 
   if (typeof optionsOrPreset === 'string') {
     preset = optionsOrPreset;
   } else if (optionsOrPreset && typeof optionsOrPreset === 'object') {
     preset = optionsOrPreset.preset;
     projectDirectory = optionsOrPreset.projectDirectory;
-    hostFlavor = optionsOrPreset.hostFlavor;
   }
 
   const presetDirName =
@@ -1030,7 +1000,6 @@ export function loadAgentPrompt(
   if (projectDirectory) {
     for (const configDirectory of getProjectConfigDirectories(
       projectDirectory,
-      hostFlavor,
     ).reverse()) {
       const promptsDirectory = path.join(configDirectory, PROMPTS_DIR_NAME);
       if (presetDirName) {

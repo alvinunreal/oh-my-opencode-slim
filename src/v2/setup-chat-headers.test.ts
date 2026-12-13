@@ -3,8 +3,10 @@ import { createInternalAgentTextPart } from '../utils/internal-initiator';
 import { buildPluginInput } from './client-shim';
 import {
   __resetInternalAdmissionsForTesting,
-  createInternalSyntheticMessageID,
+  admitInternalSynthetic,
+  hasPendingSynthetic,
   isInternalAdmission,
+  isInternalSynthetic,
   recordInternalAdmission,
 } from './internal-admissions';
 import {
@@ -436,68 +438,139 @@ describe('internal admission recording', () => {
     expect(isInternalAdmission('ses_hdr', 'msg_adm_2')).toBe(false);
   });
 
-  test('shim synthetic admissions pass a msg_-prefixed id and are recorded', async () => {
-    const seq: Array<{ m: string; i: unknown }> = [];
+  test('same-ms revert keeps earlier synthetic admissions, even when context precedes the response', async () => {
+    // All admissions share the host counter within one millisecond.
+    let counter = 0;
+    const mint = () =>
+      'msg_' +
+      (1780000000000n * 4096n + BigInt(++counter)).toString(16).slice(-12) +
+      'AAAAAAAAAAAAAA';
+    const first = mint();
+    const history: Record<string, unknown>[] = [{ id: first, type: 'user' }];
+    const states: ChatHeaderSessionStates = new Map();
+    const handler = createSessionContextHandler({
+      sessionContext: async () => history,
+      observeChatHeaders: (event) => observeChatHeaderState(states, event),
+      messagesTransform: async () => {},
+    });
     const input = buildPluginInput({
-      app: { name: 'opencode', version: 'test' },
-      options: {},
-      agent: {
-        transform: async () => ({ dispose() {} }),
-        reload: async () => {},
-        list: async () => [],
-      },
-      tool: {
-        transform: async () => ({ dispose() {} }),
-        hook: async () => ({ dispose() {} }),
-      },
-      command: {
-        transform: async () => ({ dispose() {} }),
-        list: async () => [],
-      },
       session: {
-        hook: async () => ({ dispose() {} }),
-        synthetic: async (i: unknown) => {
-          seq.push({ m: 'synthetic', i });
-          return { admitted: true };
+        synthetic: async (request: Record<string, unknown>) => {
+          expect(request).not.toHaveProperty('id');
+          const id = mint();
+          history.push({ ...request, id, type: 'synthetic' });
+          const event = makeContextEvent([
+            {
+              id,
+              role: 'user',
+              content: [{ type: 'text', text: request.text }],
+            },
+          ]);
+          // Already attributed messages normally skip the history read.
+          event.messages[0].agent = 'orchestrator';
+          await handler(event);
+          expect(event.messages[0].content[0]).toMatchObject({
+            synthetic: true,
+          });
+          expect(states.get('ses_hdr')).toEqual({
+            messageID: id,
+            internal: true,
+          });
+          expect(isInternalAdmission('ses_other', id)).toBe(false);
+          return {
+            id,
+            sessionID: 'ses_hdr',
+            type: 'synthetic',
+            delivery: 'queue',
+            payload: request,
+          };
         },
       },
-      event: { subscribe: () => ({}) as never },
-    } as never as V2Context);
-
+    } as unknown as V2Context);
     await (
       input.client as {
         session: {
-          promptAsync: (a: Record<string, unknown>) => Promise<unknown>;
+          promptAsync: (args: Record<string, unknown>) => Promise<unknown>;
         };
       }
     ).session.promptAsync({
-      path: { id: 'ses_syn' },
-      body: {
-        agent: 'orchestrator',
-        parts: [createInternalAgentTextPart('wake reminder')],
-      },
+      path: { id: 'ses_hdr' },
+      body: { parts: [createInternalAgentTextPart('wake reminder')] },
       delivery: 'queue',
     });
-
-    expect(seq).toHaveLength(1);
-    const admitted = seq[0].i as { id?: string };
-    expect(admitted.id).toMatch(/^msg_omos_[0-9a-f-]{36}$/);
-    expect(isInternalAdmission('ses_syn', admitted.id ?? '')).toBe(true);
+    expect(hasPendingSynthetic('ses_hdr')).toBe(false);
+    const assistant = mint();
+    const boundary = mint();
+    history.push(
+      { id: assistant, type: 'assistant' },
+      { id: boundary, type: 'user' },
+    );
+    // OpenCode's committed revert removes the first id >= to and its suffix.
+    history.splice(
+      history.findIndex((item) => (item.id as string) >= boundary),
+    );
+    expect(history.map((item) => item.id)).toEqual([
+      first,
+      states.get('ses_hdr')?.messageID,
+      assistant,
+    ]);
   });
 
-  test('synthetic admission id matches the context-event message id end to end', () => {
-    const id = createInternalSyntheticMessageID();
-    recordInternalAdmission('ses_syn', id);
-    const states: ChatHeaderSessionStates = new Map();
-
-    observeChatHeaderState(
-      states,
-      makeContextEvent(
-        [{ id, role: 'user', content: [{ type: 'text', text: 'wake' }] }],
-        'ses_syn',
-      ),
+  test('overlapping admissions release pending tracking individually on failure', async () => {
+    const input = { sessionID: 'ses_hdr', text: 'continue' };
+    const blocker = Promise.withResolvers<unknown>();
+    const pending = admitInternalSynthetic(
+      { synthetic: () => blocker.promise },
+      input,
     );
+    await expect(
+      admitInternalSynthetic(
+        {
+          synthetic: async () => {
+            throw new Error('unavailable');
+          },
+        },
+        input,
+      ),
+    ).rejects.toThrow('unavailable');
+    expect(hasPendingSynthetic('ses_hdr')).toBe(true);
+    expect(hasPendingSynthetic('ses_other')).toBe(false);
+    blocker.resolve({
+      id: 'msg_stale',
+      sessionID: 'ses_other',
+      type: 'synthetic',
+      delivery: 'steer',
+      payload: { text: 'continue', metadata: { [INTERNAL_KEY]: true } },
+    });
+    await pending;
+    expect(hasPendingSynthetic('ses_hdr')).toBe(false);
+    expect(isInternalAdmission('ses_hdr', 'msg_stale')).toBe(false);
+    expect(isInternalAdmission('ses_other', 'msg_stale')).toBe(false);
+  });
 
-    expect(states.get('ses_syn')?.internal).toBe(true);
+  test('stored synthetic metadata restores only marked synthetic rows', async () => {
+    const metadata = { [INTERNAL_KEY]: true };
+    const handler = createSessionContextHandler({
+      messagesTransform: async () => {},
+      sessionContext: async () => [
+        { id: 'msg_other', type: 'synthetic' },
+        {
+          id: 'msg_foreign',
+          type: 'synthetic',
+          sessionID: 'ses_other',
+          metadata,
+        },
+        { id: 'msg_prompt', type: 'user', metadata },
+        { id: 'msg_owned', type: 'synthetic', metadata },
+      ],
+    });
+    await handler(
+      makeContextEvent([{ id: 'msg_owned', role: 'user', content: [] }]),
+    );
+    expect(isInternalSynthetic('ses_hdr', 'msg_other')).toBe(false);
+    expect(isInternalSynthetic('ses_hdr', 'msg_foreign')).toBe(false);
+    expect(isInternalSynthetic('ses_hdr', 'msg_prompt')).toBe(false);
+    expect(isInternalSynthetic('ses_hdr', 'msg_owned')).toBe(true);
+    expect(isInternalSynthetic('ses_other', 'msg_owned')).toBe(false);
   });
 });

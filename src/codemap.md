@@ -7,7 +7,7 @@ Core plugin implementation for **oh-my-opencode-slim**, providing:
 - OpenCode v2 plugin export `{ id, setup }` (`plugin.ts`), built for the root and `./server` entries
 - Terminal User Interface (TUI) sidebar plugin for agent status display (`tui.ts`)
 - Client-side multiplexer pane lifecycle, wired only from the TUI entry (`src/multiplexer/client/`)
-- TUI state persistence and synchronization across sessions (`tui-state.ts`)
+- TUI state persistence and synchronization across sessions (`tui-state.ts`), imported lazily only when the sidebar gate is enabled
 - Three-level TUI `/preset` manager (`v2/preset-manager.ts`)
 - Emergency kill-all for running subagents (`tui-kill.ts`)
 - Installer-managed plugin-entry marker (`plugin-entry.ts`)
@@ -53,7 +53,7 @@ OpenCode Core → Plugin Initialization (index.ts)
 | `tui.ts` | TUI sidebar plugin for agent model display; wires the client-side multiplexer pane lifecycle | tui-state.ts, config constants, multiplexer/client |
 | `tui-host-sessions.ts` | In-memory projection of host session history and activity for the sidebar | tui-state.ts, v2/team-display.ts |
 | `tui-gates.ts` | Render-stack-free config gate read (`readTuiGates`/`readConfigState`); re-exported by `tui.ts`. Needed by the thin v2 entry so `tui: false` never loads OpenTUI/Solid | config/snapshot, config/schema, multiplexer/client/tui-wiring |
-| `tui-state.ts` | Persistent state management for TUI | Node.js fs/promises, os module |
+| `tui-state.ts` | Persistent TUI state; imported lazily only when the sidebar gate is enabled | Node.js fs/promises, os module |
 | `v2/preset-manager.ts` | Three-level `/preset` manager (preset list → agents → agent edit) using `ui.dialog` | tools/preset-switch.ts, config loader/constants |
 | `plugin-entry.ts` | Installer-managed plugin entry marker and `PluginEntry` type | none |
 | `health-check.ts` | Init health-check thresholds and disabled-tool-aware minimum tool count | none (kept internal, not re-exported) |
@@ -68,9 +68,9 @@ OpenCode Core → Plugin Initialization (index.ts)
 4. **Tool Registration**: Tools are created inside their feature/registration gates (task lifecycle controls incl. `task_report`, interview, webfetch, AST-grep, ACP); disabled tools never load an unavailable implementation
 5. **MCP Registration**: Built-in MCPs are created (context7, gh_grep)
 6. **Hook Initialization**: Phase reminders, skill filters, cache monitor, and tool guards.
-7. **Runtime Model Resolution**: Resolves model arrays to startup primaries; independent children leave their primary provider only when the parent's confirmed fallback has a live mark for it in `getActiveFallback().downProviders` (30-minute expiry), choosing the first healthy entry in their own chain. Inherited children follow the live parent for either error scope. v1 `task` and `task_revive` share prompt-claimed intentions, and v2 uses per-call `model#variant` overrides; internal v1 completions still follow the continuation policy
+7. **Runtime Model Resolution**: Resolves model arrays to startup primaries; independent children leave their primary provider only when the parent's confirmed fallback has a live mark for it in `getActiveFallback().downProviders` (30-minute expiry), choosing the first healthy entry in their own chain. Inherited children follow the live parent for either error scope. The host applies per-call `model#variant` overrides.
 8. **TUI State Sync**: `recordTuiAgentModels()` captures resolved models/variants for TUI display
-9. **Health Check**: Validates agent/tool/MCP counts against `HEALTH_CHECK` thresholds, adjusted for disabled baseline tools via `minimumExpectedToolCount`
+9. **Health Check**: Validates agent/tool/MCP counts against registration thresholds, adjusted for disabled baseline tools via `minimumExpectedToolCount`
 10. **Companion Management**: Ensures companion version compatibility
 
 The server entry does not initialize any multiplexer/pane subsystem: pane
@@ -128,12 +128,12 @@ lifecycle lives in the TUI entry's dependency graph (`multiplexer/client/`).
 5. **Instance Cleanup**: On shutdown, each plugin instance removes only sessions
    it marked active, preserving activity owned by other running instances
 6. **Instance Scope**: opencode loads the plugin once per location inside one
-   server process and broadcasts every event to every instance. Both the v1
-   event hook and the v2 setup event pump process only events whose directory
+   server process and broadcasts every event to every instance. The internal
+   event hook and the setup event pump process only events whose directory
    resolves to this instance's location (fail-open when the directory is
    unresolved or no live instance owns it), so per-instance state never
    absorbs another location's sessions. Every exit path of an instance —
-   normal dispose, v1 init failure, v2 factory failure — releases its
+   normal disposal or initialization failure — releases its
    live-directory claim.
 
 ### Event Handling Flow (index.ts)
@@ -186,12 +186,12 @@ Key event flows:
 - **Council** (`src/agents/council.ts`, `src/agents/council-agents.ts`): Multi-LLM council orchestration
 - **Companion** (`src/companion/`): Companion version management
 - **Utils** (`src/utils/`): Logger, environment checks, and session status
-- **V2 Adapter** (`src/v2/`): Wraps the v1 factory for the v2 host via `default.setup`
+- **V2 Adapter** (`src/v2/`): Connects the internal plugin factory to the host via `default.setup`
 
 ### Cross-Directory Flow
 
 1. **Plugin Initialization**: `src/index.ts` imports and composes the server-side subsystems; the TUI entry composes its own sidebar and pane-lifecycle wiring
-2. **State Synchronization**: TUI state in `src/tui-state.ts` is updated during plugin init and message events
+2. **State Synchronization**: TUI state in `src/tui-state.ts` is updated during plugin init and message events when the sidebar gate is enabled
 3. **UI Integration**: TUI plugin in `src/tui.ts` reads state and renders sidebar
 4. **Event Propagation**: Events flow from OpenCode → plugin handlers → subsystems → state updates
 

@@ -46,8 +46,12 @@ permission config, never by prompt text.
 After dispatching the seats, the primary calls the council agent with
 the question plus a final `Seats: <id, id>` line listing every returned
 session ID. The harness waits on those exact native child executions, then
-attaches each seat's verified final response before the synthesizer runs.
-The council agent receives the verified context directly and has no tools.
+attaches each distinct seat's verified final response once before the
+synthesizer runs.
+The council agent receives the collected replies and can inspect the codebase
+with read-only tools before synthesizing. Reply provenance is verified; the
+claims themselves are not. Writes, shell commands, Code Mode and delegation
+stay denied by default; normal per-agent permission overrides still apply.
 
 > The seat hook verifies each exact `ses_` reference against the calling
 > parent before waiting. It attaches only terminal answers from rounds older
@@ -58,7 +62,7 @@ The council agent receives the verified context directly and has no tools.
 ### Who dispatches whom
 
 The **primary agent** dispatches all councillor seats and the council
-synthesizer — the council agent itself dispatches nobody (it has no tools):
+synthesizer — the council agent itself dispatches nobody:
 
 ```text
 User / Primary agent
@@ -71,7 +75,7 @@ User / Primary agent
 subagent(agent='council', prompt=<question + 'Seats: <id, id>' line>)
         |
         v   harness resolves the returned IDs and attaches every seat response
-Council agent (no tools) synthesizes the responses
+Council agent (read-only tools) checks relevant evidence and synthesizes
         |
         v
 Structured report: Council Response / Per-Councillor Details / Council Summary
@@ -79,30 +83,19 @@ Structured report: Council Response / Per-Councillor Details / Council Summary
 
 ### Why councillors stay independent
 
-Councillors never see each other's responses. Each seat is dispatched
-with only the prompt it needs, and the council agent synthesizes all of
-them afterward. This is deliberate — the reason a council beats a single
-model is that seats on different models make *different* mistakes, not
-that they get to argue.
+Councillors never see each other's responses. The council reconciles their
+independent findings and may inspect repository evidence without feeding its
+conclusions back to the seats.
 
-Measured finding-level overlap between same-model reviewers runs 52–62%;
-across different models it drops to 37–46%. A three-seat council is
-already the mix of differently-biased reviewers that does the work.
-Adding a stage where seat B critiques seat A would trade that
-independence away for a review round with no measured accuracy gain
-behind it — and [a repeated-review study](https://arxiv.org/abs/2603.16244)
-found recall gains outweighed by precision and F1 degradation as false
-positives grew.
+Choose capable, complementary reviewers before adding seats. Different models
+do not guarantee independent errors, and three seats are a configurable
+starting point, not a proven optimum. The cited review experiment measured
+error coverage, not omos synthesis quality, and matched calls rather than
+compute.
 
-The practical corollary when you build a lineup: **seat quality outranks
-seat count.** In testing, the spread between the strongest and weakest
-reviewer model was larger than the entire spread across all same-model
-setups, and the weakest reviewer scored below baseline self-review. A seat
-that fails over to a weak model dilutes the council rather than adding
-to it.
-
-Full reasoning, evidence, and the alternatives that were ruled out:
-[ADR-002: Council seats stay independent](adr/002-council-seat-independence.md).
+A [repeated-review study](https://arxiv.org/abs/2603.16244) cautions against
+routine extra rounds; it does not test tool-enabled synthesis. See
+[ADR-002](adr/002-council-seat-independence.md) for evidence and limits.
 
 ---
 
@@ -297,7 +290,10 @@ A single-councillor preset uses the same shape with one entry.
 ---
 ## Role Prompts
 
-Each councillor can receive its own steering prompt:
+Each councillor can receive its own steering prompt. Prefer inspection scopes
+(performance, maintainability) over predetermined verdicts ("always reject").
+[Role framing can bias judgment](https://aclanthology.org/2026.findings-emnlp.243/)
+in subjective scoring; this is guidance, not a validated omos policy.
 
 ```jsonc
 {

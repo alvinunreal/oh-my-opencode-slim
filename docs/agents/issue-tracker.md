@@ -16,9 +16,28 @@ Infer the repo from `git remote -v` — `gh` does this automatically when run in
 ## Maintainer PR handling
 
 Review cleanup, bug-fix, and optimization PRs; fix worthwhile changes directly
-and merge after checks. Thank the author when merged. PRs that add features,
-including mixed feature/fix PRs, receive the `feature` label and remain open
-for Alvin's review. Classify by behavior and diff, not the title alone.
+and merge after [merge checks](#merge-checks) pass. Thank the author after merge.
+PRs that add features, including mixed feature/fix PRs, receive the `feature`
+label and remain open for Alvin's review. Classify by behavior and diff, not
+the title alone.
+
+### Merge checks
+
+1. Check GitHub's required checks for the PR. A workflow filter does not waive
+   a check that GitHub requires.
+2. Determine which workflows apply from their `pull_request` triggers, the PR's
+   base branch, and all changed paths. Do not infer applicability from a file
+   extension or an empty check list.
+3. Require passing results on the current PR revision for GitHub-required
+   checks. Also require CI's `Required` jobs and Knip when CI applies. Require
+   both Package Smoke jobs when Package Smoke applies.
+4. Report an expected check with no result as **missing**. Report it as
+   **not applicable** only if a trigger excludes its workflow and GitHub does
+   not require the check. Name the excluding trigger in the review. If you
+   cannot establish applicability, request human review.
+
+A maintainer must still review workflow changes. See
+[ADR-005](../adr/005-review-only-applicable-checks.md) for the rationale.
 
 ## Pull requests as a triage surface
 

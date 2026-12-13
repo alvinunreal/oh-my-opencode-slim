@@ -1704,51 +1704,68 @@ describe('context bridge: transcript identity enrichment', () => {
     expect(user.agent).toBeUndefined();
   });
 
-  test('synthetic continuation gets no new phase reminder', async () => {
-    const pipeline = createPipeline();
-    const wake = {
-      id: 'msg_omos_wake',
-      role: 'user',
-      content: [
-        {
-          type: 'text',
-          text: `wake\n${SLIM_INTERNAL_INITIATOR_MARKER}`,
-          metadata: { source: 'host' },
-        },
-      ],
-    };
-    const event = makeEvent(
-      [
-        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'start' }] },
-        {
-          id: 'a1',
-          role: 'assistant',
-          content: [{ type: 'text', text: 'working' }],
-        },
-        wake,
-      ],
-      { sessionID: SESSION_ID },
-    );
-    const handler = createSessionContextHandler({
-      interviewHandleContext: async () => {},
-      messagesTransform: async (_input, output) => pipeline.run(output),
-    });
+  test.each([
+    ['host-minted id from stored sessions', () => 'msg_native'],
+    ['legacy msg_omos_ id from stored sessions', () => 'msg_omos_wake'],
+  ])(
+    'synthetic continuation (%s) gets no new phase reminder',
+    async (_, makeId) => {
+      const pipeline = createPipeline();
+      const wake = {
+        id: makeId(),
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: `wake\n${SLIM_INTERNAL_INITIATOR_MARKER}`,
+            metadata: { source: 'host' },
+          },
+        ],
+      };
+      const event = makeEvent(
+        [
+          {
+            id: 'u1',
+            role: 'user',
+            content: [{ type: 'text', text: 'start' }],
+          },
+          {
+            id: 'a1',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'working' }],
+          },
+          wake,
+        ],
+        { sessionID: SESSION_ID },
+      );
+      const handler = createSessionContextHandler({
+        interviewHandleContext: async () => {},
+        sessionContext: async () => [
+          {
+            id: 'msg_native',
+            type: 'synthetic',
+            metadata: { [INTERNAL_INITIATOR_METADATA_KEY]: true },
+          },
+        ],
+        messagesTransform: async (_input, output) => pipeline.run(output),
+      });
 
-    await handler(event);
+      await handler(event);
 
-    expect(event.messages.at(-1)).toBe(wake);
-    expect(wake.content[0]).toMatchObject({
-      synthetic: true,
-      metadata: { source: 'host', [INTERNAL_INITIATOR_METADATA_KEY]: true },
-    });
-    expect(
-      wake.content.some(
-        (part) =>
-          isTaggedPart(part, PHASE_REMINDER_METADATA_KEY) ||
-          isTaggedPart(part, BACKGROUND_JOB_BOARD_METADATA_KEY),
-      ),
-    ).toBe(false);
-  });
+      expect(event.messages.at(-1)).toBe(wake);
+      expect(wake.content[0]).toMatchObject({
+        synthetic: true,
+        metadata: { source: 'host', [INTERNAL_INITIATOR_METADATA_KEY]: true },
+      });
+      expect(
+        wake.content.some(
+          (part) =>
+            isTaggedPart(part, PHASE_REMINDER_METADATA_KEY) ||
+            isTaggedPart(part, BACKGROUND_JOB_BOARD_METADATA_KEY),
+        ),
+      ).toBe(false);
+    },
+  );
 
   test('a continuation tagged by Slim gets no new phase reminder', async () => {
     const pipeline = createPipeline();
@@ -2197,7 +2214,7 @@ describe('tool execute bridge normalization', () => {
     ]);
   });
 
-  test('context continuations do not reset alternating poll detection', async () => {
+  test('context continuations do not reset task_status poll detection', async () => {
     const loopGuard = createToolLoopGuardHook();
     const handler = createSessionContextHandler({
       interviewHandleContext: async () => {},
@@ -2217,38 +2234,22 @@ describe('tool execute bridge normalization', () => {
       ],
       { sessionID: 'ses_parent' },
     );
-    const poll = async (
-      tool: string,
-      callID: string,
-      output: string,
-    ): Promise<unknown> => {
-      await loopGuard['tool.execute.before'](
-        { tool, sessionID: 'ses_parent', callID },
-        { args: { task_id: 'ses_child' } },
-      );
-      const result = { output };
-      await loopGuard['tool.execute.after'](
-        { tool, sessionID: 'ses_parent', callID },
-        result,
-      );
+    const poll = async (callID: string) => {
+      const input = { tool: 'task_status', sessionID: 'ses_parent', callID };
+      await loopGuard['tool.execute.before'](input, {
+        args: { sessionID: 'ses_child' },
+      });
+      const result = { output: 'Session ses_child\nstate: running' };
+      await loopGuard['tool.execute.after'](input, result);
       return result.output;
     };
 
     await handler(context);
-    await poll('task_status', 'poll-1', 'task_id: ses_child\nstate: busy');
+    await poll('poll-1');
     await handler(context);
-    await poll(
-      'task_status',
-      'poll-2',
-      'task_id: ses_child\nstate: running\nresult: true',
-    );
+    await poll('poll-2');
     await handler(context);
-    const third = await poll(
-      'task_status',
-      'poll-3',
-      'task_id: ses_child\nstate: busy',
-    );
-
+    const third = await poll('poll-3');
     expect(third).toContain(LOOP_GUARD_WARNING);
 
     await handler(
@@ -2263,11 +2264,7 @@ describe('tool execute bridge normalization', () => {
         { sessionID: 'ses_parent' },
       ),
     );
-    const nextTurn = await poll(
-      'task_status',
-      'poll-4',
-      'task_id: ses_child\nstate: running\nresult: true',
-    );
+    const nextTurn = await poll('poll-4');
     expect(nextTurn).not.toContain(LOOP_GUARD_WARNING);
   });
 

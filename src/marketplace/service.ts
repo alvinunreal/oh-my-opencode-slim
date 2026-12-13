@@ -42,7 +42,7 @@ export interface MarketplaceServiceOptions
   extends Omit<MarketplaceStoreOptions, 'pluginVersion'> {
   pluginVersion?: string;
   projectDir?: string;
-  hostFlavor?: string;
+
   registryClient?: MarketplaceRegistryDownloadClient;
   getLivePackages?: () => readonly MarketplaceLivePackage[] | undefined;
   getDesiredState?: (
@@ -115,7 +115,7 @@ function parseBundleFromFile(filePath: string): MarketplacePackageBundle {
 export class MarketplaceService {
   readonly store: MarketplaceStore;
   readonly projectDir: string;
-  private readonly hostFlavor?: string;
+
   readonly registryClient: MarketplaceRegistryDownloadClient;
   private readonly getLivePackages?: MarketplaceServiceOptions['getLivePackages'];
   private readonly getDesiredState?: MarketplaceServiceOptions['getDesiredState'];
@@ -125,7 +125,7 @@ export class MarketplaceService {
     const pluginVersion = options.pluginVersion ?? BUILD_VERSION;
     this.store = new MarketplaceStore({ ...options, pluginVersion });
     this.projectDir = options.projectDir ?? process.cwd();
-    this.hostFlavor = options.hostFlavor;
+
     this.getLivePackages = options.getLivePackages;
     this.getDesiredState = options.getDesiredState;
     this.getPresetOverride = options.getPresetOverride;
@@ -235,7 +235,6 @@ export class MarketplaceService {
     const presetOverride = this.getPresetOverride?.();
     return {
       directory: this.projectDir,
-      hostFlavor: this.hostFlavor,
       store: this.store,
       inspection,
       ...(presetOverride === undefined ? {} : { presetOverride }),
@@ -281,7 +280,6 @@ export class MarketplaceService {
       this.projectDir,
       normalizedId,
       (onCommitted) => this.store.remove(normalizedId, { onCommitted }),
-      this.hostFlavor,
     );
     return {
       packageId: normalizedId,
@@ -298,7 +296,6 @@ export class MarketplaceService {
       this.store,
       scope,
       this.getPresetOverride?.(),
-      this.hostFlavor,
     );
   }
 
@@ -308,7 +305,6 @@ export class MarketplaceService {
       id,
       scope,
       this.getPresetOverride?.(),
-      this.hostFlavor,
     );
   }
 

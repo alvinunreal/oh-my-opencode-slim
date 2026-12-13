@@ -34,6 +34,7 @@ import { PHASE_REMINDER_METADATA_KEY } from './hooks/phase-reminder';
 import { LOOP_GUARD_WARNING } from './hooks/tool-loop-guard/hook';
 import type { MessageWithParts } from './hooks/types';
 import { OhMyOpenCodeLite as plugin } from './index';
+import * as marketplaceServiceModule from './marketplace/service';
 import { MarketplaceStore } from './marketplace/store';
 import { createBuiltinMcps } from './mcp';
 import {
@@ -46,6 +47,51 @@ import * as compat from './utils/compat';
 import { createInternalAgentTextPart } from './utils/internal-initiator';
 import * as loggerModule from './utils/logger';
 import * as zip from './utils/zip-extractor';
+
+async function requireMarketplaceService(bridge: RegistryFactoryBridge) {
+  const service = await bridge.getMarketplaceService?.();
+  if (!service) throw new Error('Marketplace is unavailable');
+  return service;
+}
+
+function trackMarketplaceConstruction(failures = 0) {
+  const OriginalMarketplaceService =
+    marketplaceServiceModule.MarketplaceService;
+  const instances: marketplaceServiceModule.MarketplaceService[] = [];
+  // The spy invokes the original class through `new`, not as a plain function.
+  const constructorSpy = spyOn(
+    marketplaceServiceModule as unknown as {
+      MarketplaceService: (
+        options?: marketplaceServiceModule.MarketplaceServiceOptions,
+      ) => marketplaceServiceModule.MarketplaceService;
+    },
+    'MarketplaceService',
+  ).mockImplementation((options) => {
+    if (constructorSpy.mock.calls.length <= failures) {
+      throw new Error('transient marketplace initialization failure');
+    }
+    const instance = new OriginalMarketplaceService(options);
+    instances.push(instance);
+    return instance;
+  });
+  return { constructorSpy, instances };
+}
+
+async function createEmptyMarketplaceProject(prefix: string) {
+  const projectDir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  const configDir = path.join(projectDir, 'config');
+  await mkdir(configDir, { recursive: true });
+  await Bun.write(
+    path.join(configDir, 'oh-my-opencode-slim.json'),
+    JSON.stringify({
+      companion: { enabled: false },
+      tui: false,
+      preset: 'empty',
+      presets: { empty: { marketplace: { agents: [] } } },
+    }),
+  );
+  return { projectDir, configDir };
+}
 
 function createPluginClient(
   noop: () => Promise<unknown>,
@@ -145,6 +191,205 @@ describe('plugin tool registration', () => {
     }
   });
 
+  test('constructs an empty Marketplace manager only on first authorized use', async () => {
+    const originalConfigDir = process.env.OPENCODE_CONFIG_DIR;
+    const originalDataHome = process.env.XDG_DATA_HOME;
+    const { projectDir, configDir } = await createEmptyMarketplaceProject(
+      'oh-my-opencode-slim-marketplace-lazy-',
+    );
+    process.env.OPENCODE_CONFIG_DIR = configDir;
+    process.env.XDG_DATA_HOME = path.join(projectDir, 'data');
+    const { constructorSpy: serviceSpy, instances } =
+      trackMarketplaceConstruction();
+    let hooks: Awaited<ReturnType<typeof plugin>> | undefined;
+    try {
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: projectDir,
+        worktree: projectDir,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      const registryBridge = (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge;
+      const inspect = hooks.tool?.marketplace_inspect;
+      if (!inspect) throw new Error('Marketplace inspect tool is unavailable');
+      expect(hooks.tool?.marketplace_manage).toBeDefined();
+      expect(registryBridge.hasSelectedMarketplaceAgents).toBe(false);
+      expect(serviceSpy).not.toHaveBeenCalled();
+
+      await hooks.config?.({ agent: {} });
+      expect(serviceSpy).not.toHaveBeenCalled();
+      const registry = registryBridge.requireRegistry();
+      const finalizedAgents = structuredClone(registry.finalAgentConfig);
+      const finalizedLiveAgents = structuredClone(hooks.agent);
+
+      const aborted = new AbortController();
+      aborted.abort(new Error('aborted before construction'));
+      await expect(
+        inspect.execute(
+          { action: 'list' } as never,
+          { agent: 'fixer' } as never,
+        ),
+      ).rejects.toThrow('only to the orchestrator');
+      await expect(
+        inspect.execute(
+          { action: 'list' } as never,
+          { agent: 'orchestrator', abort: aborted.signal } as never,
+        ),
+      ).rejects.toThrow('aborted before construction');
+      expect(serviceSpy).not.toHaveBeenCalled();
+
+      const servicePromise = registryBridge.getMarketplaceService?.();
+      expect(registryBridge.getMarketplaceService?.()).toBe(servicePromise);
+      const [listResult, statusResult] = await Promise.all([
+        inspect.execute(
+          { action: 'list' } as never,
+          { agent: 'orchestrator' } as never,
+        ),
+        inspect.execute(
+          { action: 'status' } as never,
+          { agent: 'orchestrator' } as never,
+        ),
+      ]);
+      expect(listResult).toBe('[]');
+      expect(JSON.parse(statusResult as string)).toMatchObject({
+        desiredPackageIds: [],
+        liveAvailable: true,
+      });
+      expect(serviceSpy).toHaveBeenCalledTimes(1);
+      expect(instances).toHaveLength(1);
+      expect(await servicePromise).toBe(instances[0]);
+      expect(registryBridge.requireRegistry()).toBe(registry);
+      expect(structuredClone(registry.finalAgentConfig)).toEqual(
+        finalizedAgents,
+      );
+      expect(structuredClone(hooks.agent)).toEqual(finalizedLiveAgents);
+    } finally {
+      try {
+        await hooks?.dispose?.();
+      } finally {
+        serviceSpy.mockRestore();
+        if (originalConfigDir === undefined)
+          delete process.env.OPENCODE_CONFIG_DIR;
+        else process.env.OPENCODE_CONFIG_DIR = originalConfigDir;
+        if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME;
+        else process.env.XDG_DATA_HOME = originalDataHome;
+        await rm(projectDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('retries Marketplace initialization after a transient failure', async () => {
+    const originalConfigDir = process.env.OPENCODE_CONFIG_DIR;
+    const originalDataHome = process.env.XDG_DATA_HOME;
+    const { projectDir, configDir } = await createEmptyMarketplaceProject(
+      'oh-my-opencode-slim-marketplace-retry-',
+    );
+    process.env.OPENCODE_CONFIG_DIR = configDir;
+    process.env.XDG_DATA_HOME = path.join(projectDir, 'data');
+    const { constructorSpy: serviceSpy } = trackMarketplaceConstruction(1);
+    let hooks: Awaited<ReturnType<typeof plugin>> | undefined;
+    try {
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: projectDir,
+        worktree: projectDir,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      const registryBridge = (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge;
+      const first = registryBridge.getMarketplaceService?.();
+      if (!first) throw new Error('Marketplace getter is absent');
+      await expect(first).rejects.toThrow(
+        'transient marketplace initialization failure',
+      );
+      const second = registryBridge.getMarketplaceService?.();
+      expect(second).not.toBe(first);
+      const service = await second;
+      expect(service).toHaveProperty('store');
+      expect(service.status()).toMatchObject({ desiredPackageIds: [] });
+      expect(serviceSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      try {
+        await hooks?.dispose?.();
+      } finally {
+        serviceSpy.mockRestore();
+        if (originalConfigDir === undefined)
+          delete process.env.OPENCODE_CONFIG_DIR;
+        else process.env.OPENCODE_CONFIG_DIR = originalConfigDir;
+        if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME;
+        else process.env.XDG_DATA_HOME = originalDataHome;
+        await rm(projectDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('disposal or registry retirement fences Marketplace construction', async () => {
+    const originalConfigDir = process.env.OPENCODE_CONFIG_DIR;
+    const originalDataHome = process.env.XDG_DATA_HOME;
+    const { projectDir, configDir } = await createEmptyMarketplaceProject(
+      'oh-my-opencode-slim-marketplace-dispose-',
+    );
+    process.env.OPENCODE_CONFIG_DIR = configDir;
+    process.env.XDG_DATA_HOME = path.join(projectDir, 'data');
+    const { constructorSpy: serviceSpy } = trackMarketplaceConstruction();
+    let hooks: Awaited<ReturnType<typeof plugin>> | undefined;
+    try {
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: projectDir,
+        worktree: projectDir,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      const registryBridge = (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge;
+      const initialization = registryBridge.getMarketplaceService?.();
+      if (!initialization) throw new Error('Marketplace getter is absent');
+      const rejection = initialization.then(
+        () => {
+          throw new Error('Marketplace initialization resolved after disposal');
+        },
+        (error: unknown) => error,
+      );
+      await hooks.dispose?.();
+      expect(await rejection).toEqual(new Error('Plugin instance disposed'));
+      expect(serviceSpy).not.toHaveBeenCalled();
+      expect(() => registryBridge.getMarketplaceService?.()).toThrow(
+        'Plugin instance disposed',
+      );
+
+      hooks = await plugin({
+        client: createPluginClient(async () => ({})),
+        directory: projectDir,
+        worktree: projectDir,
+        serverUrl: new URL('http://127.0.0.1:4096'),
+      } as never);
+      const retiredBridge = (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge;
+      retiredBridge.retire();
+      expect(() => retiredBridge.getMarketplaceService?.()).toThrow(
+        'Plugin instance disposed',
+      );
+      expect(serviceSpy).not.toHaveBeenCalled();
+    } finally {
+      try {
+        await hooks?.dispose?.();
+      } finally {
+        serviceSpy.mockRestore();
+        if (originalConfigDir === undefined)
+          delete process.env.OPENCODE_CONFIG_DIR;
+        else process.env.OPENCODE_CONFIG_DIR = originalConfigDir;
+        if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME;
+        else process.env.XDG_DATA_HOME = originalDataHome;
+        await rm(projectDir, { recursive: true, force: true });
+      }
+    }
+  });
+
   test('v2 host leaves wait_for_user unregistered', async () => {
     const projectDir = await mkdtemp('/tmp/oh-my-opencode-slim-wfu-gate-');
     const noop = async () => ({});
@@ -168,7 +413,6 @@ describe('plugin tool registration', () => {
       directory: projectDir,
       worktree: projectDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
-      hostFlavor: 'v2',
     } as never;
 
     try {
@@ -316,9 +560,10 @@ describe('plugin tool registration', () => {
     } as never);
     try {
       await hooks.config?.({ agent: {} });
-      const { marketplaceService } = (
-        hooks as unknown as { registryBridge: RegistryFactoryBridge }
-      ).registryBridge;
+      const marketplaceService = await requireMarketplaceService(
+        (hooks as unknown as { registryBridge: RegistryFactoryBridge })
+          .registryBridge,
+      );
       expect(marketplaceService.status().reloadRequired).toBe(false);
       await Bun.write(
         configPath,
@@ -429,19 +674,24 @@ describe('plugin tool registration', () => {
           registryBridge: RegistryFactoryBridge;
         }
       ).registryBridge;
-      const initialStatus = registryBridge.marketplaceService.status();
+      const initialStatus = (
+        await requireMarketplaceService(registryBridge)
+      ).status();
       expect(initialStatus.liveAvailable).toBe(true);
       expect(initialStatus.reloadRequired).toBe(false);
       await hooks.config?.(hostConfig);
-      const replayStatus = registryBridge.marketplaceService.status();
+      const replayStatus = (
+        await requireMarketplaceService(registryBridge)
+      ).status();
       expect(replayStatus.reloadRequired).toBe(false);
       expect(replayStatus.diagnostics).not.toContain(
         'The current host agent snapshot is not trustworthy for desired marketplace status',
       );
       registryBridge.finalize(structuredClone(hostConfig) as never, {});
-      expect(registryBridge.marketplaceService.status().reloadRequired).toBe(
-        false,
-      );
+      expect(
+        (await requireMarketplaceService(registryBridge)).status()
+          .reloadRequired,
+      ).toBe(false);
       await expect(
         hooks.tool?.marketplace_inspect?.execute({ action: 'status' }, {
           agent: 'Lead',
@@ -494,9 +744,10 @@ describe('plugin tool registration', () => {
           },
         }),
       );
-      expect(registryBridge.marketplaceService.status().reloadRequired).toBe(
-        true,
-      );
+      expect(
+        (await requireMarketplaceService(registryBridge)).status()
+          .reloadRequired,
+      ).toBe(true);
       await hooks.config?.({
         agent: {
           explorer: { model: 'provider/inherited-model-drift' },
@@ -507,9 +758,10 @@ describe('plugin tool registration', () => {
           },
         },
       });
-      expect(registryBridge.marketplaceService.status().reloadRequired).toBe(
-        true,
-      );
+      expect(
+        (await requireMarketplaceService(registryBridge)).status()
+          .reloadRequired,
+      ).toBe(true);
       expect(hostConfig.agent).toHaveProperty('selected-agent');
       expect(hostConfig.agent).not.toHaveProperty('unselected-agent');
       expect(hostConfig.agent).not.toHaveProperty('changed_baseline');
@@ -556,7 +808,9 @@ describe('plugin tool registration', () => {
           registryBridge: RegistryFactoryBridge;
         }
       ).registryBridge;
-      expect(bridgeB.marketplaceService.status().reloadRequired).toBe(false);
+      expect(
+        (await requireMarketplaceService(bridgeB)).status().reloadRequired,
+      ).toBe(false);
       await generationB.dispose?.();
     } finally {
       await hooks.dispose?.();
@@ -642,7 +896,7 @@ describe('plugin tool registration', () => {
         }),
       );
 
-      const status = registryBridge.marketplaceService.status();
+      const status = (await requireMarketplaceService(registryBridge)).status();
       expect(status.reloadRequired).toBe(true);
       expect(status.diagnostics).toEqual([]);
     } finally {
@@ -817,7 +1071,7 @@ describe('plugin tool registration', () => {
       },
     } as Parameters<typeof RuntimeConfig.init>[1];
     RuntimeConfig.reset(root);
-    RuntimeConfig.init(root, pluginConfig, 'v2').setRuntimePreset('runtime');
+    RuntimeConfig.init(root, pluginConfig).setRuntimePreset('runtime');
     const store = new MarketplaceStore({ pluginVersion: '2.2.25' });
     store.install({
       manifest: packageManifest('team/disk-preset', 'disk-agent') as never,
@@ -840,9 +1094,10 @@ describe('plugin tool registration', () => {
     } as never);
     try {
       await hooks.config?.({ agent: {}, mcp: {} });
-      const marketplaceService = (
-        hooks as unknown as { registryBridge: RegistryFactoryBridge }
-      ).registryBridge.marketplaceService;
+      const marketplaceService = await requireMarketplaceService(
+        (hooks as unknown as { registryBridge: RegistryFactoryBridge })
+          .registryBridge,
+      );
       const status = marketplaceService.status();
       expect(status.desiredPackageIds).toEqual(['team/runtime-preset']);
       expect(status.livePackages?.map(({ id }) => id)).toEqual([
@@ -1430,7 +1685,7 @@ describe('plugin reload generation cleanup', () => {
       const patchOutput = { args: { patchText } };
       await hooks['tool.execute.before']?.(
         {
-          tool: 'apply_patch',
+          tool: 'patch',
           sessionID: 'guards-off',
           callID: 'g-1',
         } as never,
@@ -1488,7 +1743,7 @@ describe('plugin reload generation cleanup', () => {
       await expect(
         hooks['tool.execute.before']?.(
           {
-            tool: 'apply_patch',
+            tool: 'patch',
             sessionID: 'guards-on',
             callID: 'c-1',
           } as never,
@@ -1505,7 +1760,9 @@ describe('plugin reload generation cleanup', () => {
         { tool: 'read', sessionID: 'guards-on', callID: 'c-2' } as never,
         rescueOutput as never,
       );
-      expect(rescueOutput.args.filePath).toBe(`${projectDir}/src/app.ts`);
+      expect(rescueOutput.args.filePath).toBe(
+        path.resolve(projectDir, 'src/app.ts'),
+      );
 
       // search-path-guard rejects grep on a missing path.
       await expect(
@@ -1746,9 +2003,9 @@ describe('plugin reload generation cleanup', () => {
     let first: Awaited<ReturnType<typeof plugin>> | undefined;
     let current: Awaited<ReturnType<typeof plugin>> | undefined;
     try {
-      first = await createHooks({ hostFlavor: 'v2' });
+      first = await createHooks({});
       await waiting.promise;
-      current = await createHooks({ hostFlavor: 'v2' });
+      current = await createHooks({});
       await joined.promise;
       expect(attempts[1]).toBe(attempts[0]);
       const signal = delay.mock.calls[0]?.[2]?.signal;
@@ -2520,7 +2777,6 @@ describe('plugin config model inheritance', () => {
   async function loadConfiguredPlugin(
     config: Record<string, unknown>,
     existingDirectory?: string,
-    hostFlavor?: 'v2',
   ) {
     const configDir =
       existingDirectory ??
@@ -2559,7 +2815,6 @@ describe('plugin config model inheritance', () => {
       worktree: configDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
       experimental_v2: { wait: async () => {} },
-      hostFlavor,
     } as never);
   }
 
@@ -2726,7 +2981,6 @@ describe('plugin config model inheritance', () => {
         },
       },
       undefined,
-      'v2',
     );
     try {
       await selectParent(hooks, { providerID: 'provider', modelID: 'primary' });
@@ -2757,6 +3011,33 @@ describe('plugin config model inheritance', () => {
           parentSessionID: 'parent',
         }),
       ).toBe('backup/child#max');
+
+      // v2's model-discovery update can contain no parts. With timed probes
+      // unconfigured, it still clears the old provider mark so children do
+      // not stay routed away from a newly selected parent provider.
+      const selected = { providerID: 'provider', modelID: 'primary' };
+      await hooks['chat.message']?.(
+        {
+          sessionID: 'parent',
+          messageID: 'manual-model-context',
+          agent: 'orchestrator',
+          model: selected,
+        } as never,
+        {
+          message: {
+            id: 'manual-model-context',
+            sessionID: 'parent',
+            role: 'assistant',
+            model: selected,
+          },
+        } as never,
+      );
+      expect(
+        (hooks as any)['v2.resolveDelegatedModel']({
+          agentType: 'operator',
+          parentSessionID: 'parent',
+        }),
+      ).toBeUndefined();
     } finally {
       await hooks.dispose?.();
     }
@@ -3287,41 +3568,38 @@ describe('plugin config model inheritance', () => {
       presets: { runtime: { explorer: { temperature: 0.4 } } },
       agents: { explorer: { model: ['provider/first', 'provider/next'] } },
     };
-    for (const hostFlavor of [undefined, 'v2'] as const) {
-      const first = await loadConfiguredPlugin(config, undefined, hostFlavor);
-      const directory = lastConfigDir as string;
-      let second: Awaited<ReturnType<typeof loadConfiguredPlugin>> | undefined;
-      let reloaded:
-        | Awaited<ReturnType<typeof loadConfiguredPlugin>>
-        | undefined;
-      try {
-        await first.config?.({
-          agent: { explorer: { model: 'provider/selected' } },
-        });
-        const runtime = RuntimeConfig.get(directory);
-        runtime.setRuntimePreset('runtime');
-        expect(runtime.hasModelSwitched('explorer')).toBe(true);
-        second = await loadConfiguredPlugin(config, directory, hostFlavor);
-        await first.dispose?.();
-        await first.dispose?.();
-        expect(RuntimeConfig.get(directory)).toBe(runtime);
-        expect(runtime.plugin).toBeDefined();
-        await second.dispose?.();
-        const afterDispose = RuntimeConfig.get(directory);
-        expect(afterDispose).not.toBe(runtime);
-        expect(afterDispose.plugin).toBeUndefined();
-        expect(afterDispose.host()).toBeUndefined();
-        reloaded = await loadConfiguredPlugin(config, directory, hostFlavor);
-        expect(RuntimeConfig.get(directory).getRuntimePreset()).toBe('runtime');
-        expect(RuntimeConfig.get(directory).hasModelSwitched('explorer')).toBe(
-          true,
-        );
-      } finally {
-        await first.dispose?.();
-        await second?.dispose?.();
-        await reloaded?.dispose?.();
-        RuntimeConfig.reset(directory);
-      }
+
+    const first = await loadConfiguredPlugin(config, undefined);
+    const directory = lastConfigDir as string;
+    let second: Awaited<ReturnType<typeof loadConfiguredPlugin>> | undefined;
+    let reloaded: Awaited<ReturnType<typeof loadConfiguredPlugin>> | undefined;
+    try {
+      await first.config?.({
+        agent: { explorer: { model: 'provider/selected' } },
+      });
+      const runtime = RuntimeConfig.get(directory);
+      runtime.setRuntimePreset('runtime');
+      expect(runtime.hasModelSwitched('explorer')).toBe(true);
+      second = await loadConfiguredPlugin(config, directory);
+      await first.dispose?.();
+      await first.dispose?.();
+      expect(RuntimeConfig.get(directory)).toBe(runtime);
+      expect(runtime.plugin).toBeDefined();
+      await second.dispose?.();
+      const afterDispose = RuntimeConfig.get(directory);
+      expect(afterDispose).not.toBe(runtime);
+      expect(afterDispose.plugin).toBeUndefined();
+      expect(afterDispose.host()).toBeUndefined();
+      reloaded = await loadConfiguredPlugin(config, directory);
+      expect(RuntimeConfig.get(directory).getRuntimePreset()).toBe('runtime');
+      expect(RuntimeConfig.get(directory).hasModelSwitched('explorer')).toBe(
+        true,
+      );
+    } finally {
+      await first.dispose?.();
+      await second?.dispose?.();
+      await reloaded?.dispose?.();
+      RuntimeConfig.reset(directory);
     }
   });
 
@@ -3376,16 +3654,15 @@ describe('plugin foreground fallback host gating', () => {
           Reflect.get(target, key) ?? new Proxy({}, { get: () => noop }),
       },
     );
-    return { client, messages, abort, promptAsync };
+    return { client, messages, abort, promptAsync, session };
   };
 
-  const createHooks = (hostFlavor?: string) =>
+  const createHooks = () =>
     plugin({
       client: createFallbackClient().client,
       directory: projectDir,
       worktree: projectDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
-      ...(hostFlavor ? { hostFlavor } : {}),
     } as never);
 
   beforeEach(async () => {
@@ -3429,7 +3706,7 @@ describe('plugin foreground fallback host gating', () => {
         agents: { orchestrator: { model: ['openai/gpt-b', 'openai/gpt-c'] } },
       }),
     );
-    const hooks = await createHooks('v2');
+    const hooks = await createHooks();
     const switchModel = mock(async () => ({}));
     const sessionID = 'v2-retry-admission';
     const model = { providerID: 'openai', modelID: 'gpt-b' };
@@ -3463,6 +3740,108 @@ describe('plugin foreground fallback host gating', () => {
     }
   });
 
+  test('configured reprobe survives context-only redelivery and reaches internal v2 admission', async () => {
+    await Bun.write(
+      `${projectDir}/oh-my-opencode-slim.json`,
+      JSON.stringify({
+        companion: { enabled: false },
+        fallback: {
+          enabled: true,
+          maxRetries: 0,
+          reprobe: { afterHours: 5 },
+        },
+        agents: {
+          orchestrator: { model: ['openai/gpt-b', 'openai/gpt-c'] },
+        },
+      }),
+    );
+    let now = Date.now();
+    const nowSpy = spyOn(Date, 'now').mockImplementation(() => now);
+    let currentModel = { providerID: 'openai', id: 'gpt-b' };
+    const { client, session } = createFallbackClient();
+    (session as { get: unknown }).get = mock(async () => ({
+      data: { agent: 'orchestrator', model: { ...currentModel } },
+    }));
+    const switchModel = mock(
+      async (
+        _sessionID: string,
+        model: { providerID: string; id: string; variant?: string },
+      ) => {
+        currentModel = { providerID: model.providerID, id: model.id };
+        return {};
+      },
+    );
+    const hooks = await plugin({
+      client,
+      directory: projectDir,
+      worktree: projectDir,
+      serverUrl: new URL('http://127.0.0.1:4096'),
+      experimental_v2: { switchModel },
+    } as never);
+
+    try {
+      await hooks.config?.({ agent: {} });
+      const sessionID = 'configured-reprobe';
+      await hooks['v2.session.retry']?.(
+        {
+          sessionID,
+          agent: 'orchestrator',
+          model: { providerID: 'openai', id: 'gpt-b' },
+          error: { type: 'provider.rate-limit', message: 'rate limit' },
+          decision: { retry: true, delay: 10_000 },
+        } as never,
+        switchModel as never,
+      );
+      expect(currentModel.id).toBe('gpt-c');
+      expect(switchModel).toHaveBeenCalledTimes(1);
+
+      const { recordInternalAdmission } = await import(
+        './v2/internal-admissions'
+      );
+      const internalAdmission = async (
+        messageID: string,
+        modelID: string,
+        marked = true,
+      ) => {
+        if (marked) recordInternalAdmission(sessionID, messageID);
+        await hooks['chat.message']?.(
+          {
+            sessionID,
+            messageID,
+            agent: 'orchestrator',
+            model: { providerID: 'openai', modelID },
+          } as never,
+          {
+            message: {
+              id: messageID,
+              sessionID,
+              role: 'user',
+              model: { providerID: 'openai', modelID },
+            },
+          } as never,
+        );
+      };
+
+      now += 4 * 60 * 60 * 1000;
+      // The v2 bridge can replay a context-only model snapshot without the
+      // original user parts. It is not an external prompt or a manual pick.
+      await internalAdmission('unmarked-context-redelivery', 'gpt-b', false);
+      expect(currentModel.id).toBe('gpt-c');
+      expect(switchModel).toHaveBeenCalledTimes(1);
+
+      now += 60 * 60 * 1000;
+      await internalAdmission('at-reprobe', 'gpt-c');
+      expect(currentModel.id).toBe('gpt-b');
+      expect(switchModel).toHaveBeenLastCalledWith(sessionID, {
+        providerID: 'openai',
+        id: 'gpt-b',
+      });
+    } finally {
+      await hooks.dispose?.();
+      nowSpy.mockRestore();
+    }
+  });
+
   test('v2 host logs the steering notice once', async () => {
     const captured: string[] = [];
     const capture = spyOn(loggerModule, 'log').mockImplementation(
@@ -3477,7 +3856,6 @@ describe('plugin foreground fallback host gating', () => {
         directory: projectDir,
         worktree: projectDir,
         serverUrl: new URL('http://127.0.0.1:4096'),
-        hostFlavor: 'v2',
       } as never);
 
       // The startup notice is emitted exactly once.
@@ -3498,7 +3876,6 @@ describe('plugin foreground fallback host gating', () => {
       directory: projectDir,
       worktree: projectDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
-      hostFlavor: 'v2',
     } as never);
 
     try {
@@ -3592,7 +3969,6 @@ describe('plugin foreground fallback host gating', () => {
       client,
       directory: projectDir,
       worktree: projectDir,
-      hostFlavor: 'v2',
       experimental_v2: { switchModel },
     } as never);
     jest.useFakeTimers();
@@ -3667,7 +4043,7 @@ describe('plugin foreground fallback host gating', () => {
         },
       }),
     );
-    const hooks = await createHooks('v2');
+    const hooks = await createHooks();
     const switchModel = mock(async () => ({}));
     try {
       await hooks['chat.message']?.(
@@ -3741,7 +4117,6 @@ describe('plugin foreground fallback host gating', () => {
       client,
       directory: projectDir,
       worktree: projectDir,
-      hostFlavor: 'v2',
       experimental_v2: { switchModel },
     } as never);
     try {
@@ -3805,7 +4180,7 @@ describe('plugin foreground fallback host gating', () => {
         },
       }),
     );
-    const hooks = await createHooks('v2');
+    const hooks = await createHooks();
     try {
       await hooks['chat.message']?.(
         {
@@ -3871,7 +4246,7 @@ describe('plugin foreground fallback host gating', () => {
       },
     );
     try {
-      const hooks = await createHooks('v2');
+      const hooks = await createHooks();
       expect(captured.filter((message) => message === V2_NOTICE)).toHaveLength(
         0,
       );
@@ -3916,7 +4291,7 @@ describe('plugin foreground fallback host gating', () => {
       },
     );
     try {
-      const hooks = await createHooks('v2');
+      const hooks = await createHooks();
       expect(captured.filter((message) => message === V2_NOTICE)).toHaveLength(
         0,
       );

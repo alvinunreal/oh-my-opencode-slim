@@ -1,9 +1,7 @@
 import type { Server } from 'node:http';
 import path from 'node:path';
-import type { PluginInput } from '@opencode-ai/plugin';
 import type { PluginConfig } from '../config';
 import { log } from '../utils';
-import { getClient } from '../utils/opencode-client';
 import {
   type DashboardConfig,
   probeDashboard,
@@ -11,10 +9,7 @@ import {
   tryBecomeDashboard,
 } from './dashboard';
 import { interviewOwnerSessionID } from './document';
-import {
-  createV1InterviewSessionRuntime,
-  type InterviewSessionRuntime,
-} from './runtime';
+import type { InterviewSessionRuntime } from './runtime';
 import { createInterviewServer, createInterviewServerDeps } from './server';
 import { createInterviewService } from './service';
 import type {
@@ -25,17 +20,16 @@ import type {
 } from './types';
 
 export function createDashboardManager(
-  ctx: PluginInput,
+  ctx: { directory: string },
   config: PluginConfig,
   dashboardPort: number,
   outputFolder: string,
   options: {
-    runtime?: InterviewSessionRuntime;
+    runtime: InterviewSessionRuntime;
     sessionClient?: DashboardConfig['sessionClient'];
     /** Already-listening server for the dashboard role to adopt. */
     server?: Server;
-    hostFlavor?: DashboardConfig['hostFlavor'];
-  } = {},
+  },
 ): {
   service: ReturnType<typeof createInterviewService>;
   registerCommand: (
@@ -52,7 +46,7 @@ export function createDashboardManager(
   dispose: () => Promise<void>;
 } {
   const interviewConfig = config.interview;
-  const runtime = options.runtime ?? createV1InterviewSessionRuntime(ctx);
+  const runtime = options.runtime;
   const service = createInterviewService(ctx, interviewConfig, { runtime });
 
   // Async init - resolves once we know our role (dashboard or session)
@@ -291,8 +285,7 @@ export function createDashboardManager(
       dashboard = await tryBecomeDashboard({
         port: dashboardPort,
         outputFolder,
-        hostFlavor: options.hostFlavor,
-        sessionClient: options.sessionClient ?? getClient(ctx).session,
+        sessionClient: options.sessionClient,
         server: options.server,
         onQueued: (interviewId) => {
           const sessionID = dashboard?.getState(interviewId)?.sessionID;

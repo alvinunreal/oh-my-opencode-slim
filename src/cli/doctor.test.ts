@@ -108,7 +108,7 @@ describe('runDoctorCheck', () => {
     );
     fs.writeFileSync(newConfig, '{"backgroundJobs":{"mode":"native"}}');
 
-    const result = runDoctorCheck(project, 'v2');
+    const result = runDoctorCheck(project);
     expect(result.ok).toBe(false);
     expect(result.configs).toContainEqual(
       expect.objectContaining({
@@ -122,7 +122,6 @@ describe('runDoctorCheck', () => {
         },
       }),
     );
-    expect(runDoctorCheck(project, 'v1').ok).toBe(true);
   });
 
   test('removed fallback keys name the invalid layer without hiding valid disables', () => {
@@ -166,7 +165,7 @@ describe('runDoctorCheck', () => {
             disabled_tools: ['webfetch'],
           }),
         );
-        const result = runDoctorCheck(project, 'v2');
+        const result = runDoctorCheck(project);
         expect(result.ok).toBe(false);
         expect(
           JSON.parse(formatJsonDoctorResult(result)).configs,
@@ -310,6 +309,22 @@ describe('runDoctorCheck', () => {
       preset: 'work',
       ok: true,
     });
+  });
+
+  test('env values with quotes, backslashes, and newlines are not invalid JSON', () => {
+    const configDir = path.join(tempDir, 'project', '.opencode');
+    fs.mkdirSync(configDir, { recursive: true });
+    process.env.REVIEW_PROMPT = 'say "hi" from C:\\work\\proj\nsecond line';
+    fs.writeFileSync(
+      path.join(configDir, 'oh-my-opencode-slim.json'),
+      '{"agents":{"oracle":{"prompt":"{env:REVIEW_PROMPT}"}}}',
+    );
+    const result = runDoctorCheck(path.dirname(configDir));
+    expect(result.ok).toBe(true);
+    const project = result.configs.find((config) => config.scope === 'project');
+    expect(project?.config?.agents?.oracle?.prompt).toBe(
+      process.env.REVIEW_PROMPT,
+    );
   });
 
   test('reports invalid preset inheritance', () => {
