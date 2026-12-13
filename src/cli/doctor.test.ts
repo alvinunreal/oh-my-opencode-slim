@@ -311,6 +311,22 @@ describe('runDoctorCheck', () => {
     });
   });
 
+  test('env values with quotes, backslashes, and newlines are not invalid JSON', () => {
+    const configDir = path.join(tempDir, 'project', '.opencode');
+    fs.mkdirSync(configDir, { recursive: true });
+    process.env.REVIEW_PROMPT = 'say "hi" from C:\\work\\proj\nsecond line';
+    fs.writeFileSync(
+      path.join(configDir, 'oh-my-opencode-slim.json'),
+      '{"agents":{"oracle":{"prompt":"{env:REVIEW_PROMPT}"}}}',
+    );
+    const result = runDoctorCheck(path.dirname(configDir));
+    expect(result.ok).toBe(true);
+    const project = result.configs.find((config) => config.scope === 'project');
+    expect(project?.config?.agents?.oracle?.prompt).toBe(
+      process.env.REVIEW_PROMPT,
+    );
+  });
+
   test('reports invalid preset inheritance', () => {
     const configDir = path.join(tempDir, 'project', '.opencode');
     fs.mkdirSync(configDir, { recursive: true });
