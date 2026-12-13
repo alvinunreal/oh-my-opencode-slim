@@ -73,14 +73,68 @@ function isLocalPackageRootEntry(entry: string): boolean {
   }
 }
 
-function isPackagePathSegment(segment: string): boolean {
-  let decoded = segment;
+function decodePathSegment(segment: string): string {
   try {
-    decoded = decodeURIComponent(segment);
+    return decodeURIComponent(segment);
   } catch {
     // Keep the raw segment; a malformed escape cannot name the package.
+    return segment;
   }
+}
+
+function isPackagePathSegment(segment: string): boolean {
+  const decoded = decodePathSegment(segment);
   return decoded === PACKAGE_NAME || decoded.startsWith(`${PACKAGE_NAME}@`);
+}
+
+// Entry points a file:// plugin entry for this package can legitimately
+// name, relative to the package root: the root itself, the published
+// main/server entries (package.json "main"/"exports"), and the dev
+// source entries.
+const PACKAGE_ENTRY_SUFFIXES = new Set([
+  '',
+  'dist/index.js',
+  'dist/server/index.js',
+  'src/index.ts',
+  'src/plugin.ts',
+  'index.js',
+  'index.ts',
+]);
+
+function isFilePluginEntry(entry: string): boolean {
+  const rawPath = entry.slice('file://'.length).split(/[?#]/, 1)[0];
+  const segments = normalizePathForMatch(rawPath)
+    .split('/')
+    .filter((segment) => segment.length > 0);
+
+  // Structural identification: a whole segment names the package and
+  // what follows it is one of this package's entry points. An ancestor
+  // segment alone is not enough — an unrelated entry such as
+  // file:///home/me/oh-my-opencode-slim/other-plugin/index.js must
+  // survive the installer's refresh.
+  const structural = segments.some(
+    (segment, index) =>
+      isPackagePathSegment(segment) &&
+      PACKAGE_ENTRY_SUFFIXES.has(
+        segments
+          .slice(index + 1)
+          .map(decodePathSegment)
+          .join('/'),
+      ),
+  );
+  if (structural) return true;
+
+  // Filesystem identification for a checkout whose directory is not
+  // named after the package: the entry must resolve to this package's
+  // root (package.json name) plus one of its entry points.
+  const decodedPath = `/${segments.map(decodePathSegment).join('/')}`;
+  if (isLocalPackageRootEntry(decodedPath)) return true;
+  const packageRoot = findPackageRoot(decodedPath);
+  if (!packageRoot) return false;
+  const relative = normalizePathForMatch(decodedPath)
+    .slice(normalizePathForMatch(packageRoot).length)
+    .replace(/^\/+/, '');
+  return PACKAGE_ENTRY_SUFFIXES.has(relative);
 }
 
 function isPackageManagerInstall(path: string): boolean {
@@ -97,14 +151,13 @@ function isPluginEntry(entry: string): boolean {
   return (
     entry === PACKAGE_NAME ||
     entry.startsWith(`${PACKAGE_NAME}@`) ||
-    // A file entry is ours only when a whole path segment names the
-    // package; a substring match would also claim (and the installer
-    // would then delete) unrelated entries such as
-    // file:///home/me/oh-my-opencode-slim-extras/index.ts.
-    (entry.startsWith('file://') &&
-      normalizePathForMatch(entry.slice('file://'.length))
-        .split('/')
-        .some(isPackagePathSegment)) ||
+    // A file entry is ours only when it positively identifies as this
+    // package's root or entry point; a substring or ancestor-segment
+    // match would also claim (and the installer would then delete)
+    // unrelated entries such as
+    // file:///home/me/oh-my-opencode-slim-extras/index.ts or
+    // file:///home/me/oh-my-opencode-slim/other-plugin/index.js.
+    (entry.startsWith('file://') && isFilePluginEntry(entry)) ||
     isLocalPackageRootEntry(entry)
   );
 }

@@ -701,6 +701,71 @@ describe('config-io', () => {
     expect(saved.plugins).toEqual([unrelated, 'oh-my-opencode-slim']);
   });
 
+  test('addPluginToOpenCodeConfig keeps file entries under a package-named ancestor that are not this package', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    const unrelated =
+      'file:///home/me/oh-my-opencode-slim/other-plugin/index.js';
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        plugins: [
+          unrelated,
+          'file:///home/me/oh-my-opencode-slim',
+          'file:///home/me/oh-my-opencode-slim/dist/index.js',
+          'file:///home/me/node_modules/oh-my-opencode-slim@1.2.3/dist/index.js',
+          'file:///home/me/oh-my-opencode-slim/src/index.ts',
+        ],
+      }),
+    );
+    process.argv[1] = '';
+
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([unrelated, 'oh-my-opencode-slim']);
+  });
+
+  test('addPluginToOpenCodeConfig identifies file entries in a renamed local checkout by package.json', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    const checkout = join(tmpDir, 'renamed-checkout');
+    writePackageJson(checkout);
+    const ownEntry = `file://${join(checkout, 'dist', 'index.js')}`;
+    const unrelated = `file://${join(checkout, 'other-plugin', 'index.js')}`;
+    writeFileSync(
+      configPath,
+      JSON.stringify({ plugins: [unrelated, ownEntry] }),
+    );
+    process.argv[1] = '';
+
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([unrelated, 'oh-my-opencode-slim']);
+  });
+
+  test('addPluginToOpenCodeConfig stores checkout path for a local checkout under node_modules/oh-my-opencode-slim-extras', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    const packageRoot = join(
+      tmpDir,
+      'node_modules',
+      'oh-my-opencode-slim-extras',
+    );
+    paths.ensureConfigDir();
+    writeFileSync(configPath, JSON.stringify({ plugin: [] }));
+    writePackageJson(packageRoot, '1.2.3');
+    process.argv[1] = join(packageRoot, 'dist', 'cli', 'index.js');
+
+    const result = await addPluginToOpenCodeConfig();
+
+    expect(result.success).toBe(true);
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([packageRoot]);
+  });
+
   test('installation preserves JSON comments and backs up the original before enabling LSP', async () => {
     paths.ensureConfigDir();
     const configPath = join(tmpDir, 'opencode', 'opencode.json');
