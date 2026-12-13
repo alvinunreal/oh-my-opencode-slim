@@ -39,6 +39,9 @@ describe('smartfetch/utils', () => {
     expect(wordCount(japanese)).toBe(630);
     expect(wordCount('hello 世界')).toBe(3);
     expect(wordCount('hello world')).toBe(2);
+    expect(wordCount('ｶﾀｶﾅ'.repeat(30))).toBe(120);
+    expect(wordCount('𠀀'.repeat(30))).toBe(30);
+    expect(wordCount(`中${'・'.repeat(100)}`)).toBe(1);
     expect(wordCount('   ')).toBe(0);
     expect(
       detectQualitySignals({

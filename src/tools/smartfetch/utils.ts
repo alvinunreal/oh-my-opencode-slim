@@ -52,7 +52,8 @@ export function withJsdomCssParsingErrorsSuppressed<T>(
 // character counts as one word; otherwise a long Chinese or Japanese
 // article counts as a single word and trips the short-content quality
 // signals in detectQualitySignals.
-const CJK_CHARACTERS = /[぀-ヿ㐀-䶿一-鿿豈-﫿]/g;
+const CJK_CHARACTERS =
+  /[[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]&&\p{Letter}]/gv;
 
 export function wordCount(text: string): number {
   const trimmed = text.trim();
