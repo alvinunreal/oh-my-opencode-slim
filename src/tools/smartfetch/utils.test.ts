@@ -2,9 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { loadJSDOM } from '../../utils/jsdom';
 import {
   cleanFetchedMarkdown,
+  detectQualitySignals,
   extractFromHtml,
   withCssTreeWarningsSuppressed,
   withJsdomCssParsingErrorsSuppressed,
+  wordCount,
 } from './utils';
 
 // 200 段逗号分隔的 box-shadow 链 —— csstree/csstree#294 的复现案例，
@@ -28,6 +30,27 @@ const CSS_PARSING_ERROR_HTML = `<!DOCTYPE html><html><head>
 </head><body><article><h1>Hello</h1><p>World</p></article></body></html>`;
 
 describe('smartfetch/utils', () => {
+  test('counts CJK characters individually instead of as one word', () => {
+    const chinese = '这是一篇关于智能体编排的长篇文章。'.repeat(30);
+    const japanese = 'これはエージェント編成に関する長い記事です。'.repeat(30);
+
+    expect(wordCount(chinese)).toBe(480);
+    expect(wordCount(japanese)).toBe(630);
+    expect(wordCount('hello 世界')).toBe(3);
+    expect(wordCount('hello world')).toBe(2);
+    expect(wordCount('   ')).toBe(0);
+    expect(
+      detectQualitySignals({
+        text: chinese,
+        markdown: chinese,
+        rawContent: chinese,
+        wordCount: wordCount(chinese),
+        sourceKind: 'text',
+        extractedMain: false,
+      }),
+    ).not.toContain('very_short_content');
+  });
+
   test('SF-05: preserves inline whitespace separators without indenting block starts', async () => {
     const html = `<html><body><article><p> \n <strong>Hello</strong> <em>world</em> !</p><p> \n <strong>Next</strong> block</p><p>${'Useful article content with enough detail for Readability. '.repeat(12)}</p></article></body></html>`;
     const article = await extractFromHtml(html, 'https://example.com/', true);
