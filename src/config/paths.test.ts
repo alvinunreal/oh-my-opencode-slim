@@ -34,10 +34,23 @@ describe('shared config paths', () => {
     expect(getConfigDir()).toBe(expected);
   });
 
-  test('getConfigDir() trims XDG_CONFIG_HOME like OPENCODE_CONFIG_DIR', () => {
+  test('getConfigDir() preserves trailing spaces in an absolute XDG_CONFIG_HOME', () => {
+    delete process.env.OPENCODE_CONFIG_DIR;
+    process.env.XDG_CONFIG_HOME = '/tmp/xdg-config  ';
+    expect(getConfigDir()).toBe('/tmp/xdg-config  /opencode');
+  });
+
+  test('getConfigDir() strips leading padding but keeps trailing spaces', () => {
     delete process.env.OPENCODE_CONFIG_DIR;
     process.env.XDG_CONFIG_HOME = '  /tmp/xdg-config  ';
-    expect(getConfigDir()).toBe('/tmp/xdg-config/opencode');
+    expect(getConfigDir()).toBe('/tmp/xdg-config  /opencode');
+  });
+
+  test('getConfigDir() falls back when XDG_CONFIG_HOME is relative', () => {
+    delete process.env.OPENCODE_CONFIG_DIR;
+    process.env.XDG_CONFIG_HOME = 'relative/xdg-config';
+    const expected = join(homedir(), '.config', 'opencode');
+    expect(getConfigDir()).toBe(expected);
   });
 
   test('getConfigDir() falls back when XDG_CONFIG_HOME is only whitespace', () => {

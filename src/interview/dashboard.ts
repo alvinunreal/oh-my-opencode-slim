@@ -14,6 +14,7 @@ import type { PluginInput } from '@opencode-ai/plugin';
 import { loadPluginConfig } from '../config/loader';
 import { InterviewOutputFolderSchema } from '../config/schema';
 import { log } from '../utils';
+import { resolveXdgDir } from '../utils/env';
 import {
   DEFAULT_OUTPUT_FOLDER,
   extractSummarySection,
@@ -36,9 +37,10 @@ import { renderDashboardPage, renderInterviewPage } from './ui';
 // Both processes run as the same user on the same machine (localhost-only).
 
 function getAuthFilePath(port: number): string {
-  const dataHome =
-    process.env.XDG_DATA_HOME?.trim() ||
-    path.join(os.homedir(), '.local', 'share');
+  const dataHome = resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(os.homedir(), '.local', 'share'),
+  );
   return path.join(dataHome, 'opencode', `.dashboard-${port}.json`);
 }
 

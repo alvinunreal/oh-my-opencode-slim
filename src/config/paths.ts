@@ -1,11 +1,14 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { resolveXdgDir } from '../utils/env';
 import { parseJsonConfigText } from './jsonc';
 
 function getDefaultOpenCodeConfigDir(): string {
-  const userConfigDir =
-    process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
+  const userConfigDir = resolveXdgDir(
+    process.env.XDG_CONFIG_HOME,
+    join(homedir(), '.config'),
+  );
 
   return join(userConfigDir, 'opencode');
 }

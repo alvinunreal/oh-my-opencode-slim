@@ -60,6 +60,17 @@ describe('tui-state persistence', () => {
     expect(getTuiStatePath(tempDir).startsWith(expectedRoot)).toBe(true);
   });
 
+  test('relative XDG_DATA_HOME falls back to ~/.local/share', () => {
+    process.env.XDG_DATA_HOME = 'relative/share';
+    const expectedRoot = path.join(os.homedir(), '.local', 'share', 'opencode');
+    expect(getTuiStatePath(tempDir).startsWith(expectedRoot)).toBe(true);
+  });
+
+  test('trailing spaces in absolute XDG_DATA_HOME are preserved', () => {
+    process.env.XDG_DATA_HOME = '/tmp/xdg-data  ';
+    expect(getTuiStatePath(tempDir).startsWith('/tmp/xdg-data  /')).toBe(true);
+  });
+
   test('empty XDG_DATA_HOME falls back to ~/.local/share', () => {
     process.env.XDG_DATA_HOME = '';
     const expectedRoot = path.join(os.homedir(), '.local', 'share', 'opencode');

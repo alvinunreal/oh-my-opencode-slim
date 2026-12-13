@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { extractZip } from '../../utils';
 import { crossWrite } from '../../utils/compat';
+import { resolveXdgDir } from '../../utils/env';
 
 const REPO = 'ast-grep/ast-grep';
 
@@ -43,8 +44,10 @@ export function getCacheDir(): string {
     return resolve(base, 'oh-my-opencode-slim', 'bin');
   }
 
-  const xdgCache = process.env.XDG_CACHE_HOME?.trim();
-  const base = xdgCache || join(homedir(), '.cache');
+  const base = resolveXdgDir(
+    process.env.XDG_CACHE_HOME,
+    join(homedir(), '.cache'),
+  );
   return resolve(base, 'oh-my-opencode-slim', 'bin');
 }
 

@@ -12,11 +12,21 @@ describe('getCacheDir XDG_CACHE_HOME handling', () => {
   });
 
   test.skipIf(process.platform === 'win32')(
-    'trims a padded XDG_CACHE_HOME',
+    'preserves trailing spaces in an absolute XDG_CACHE_HOME',
     () => {
       process.env.XDG_CACHE_HOME = '  /tmp/xdg-cache  ';
       expect(getCacheDir()).toBe(
-        resolve('/tmp/xdg-cache', 'oh-my-opencode-slim', 'bin'),
+        resolve('/tmp/xdg-cache  ', 'oh-my-opencode-slim', 'bin'),
+      );
+    },
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'falls back to ~/.cache when XDG_CACHE_HOME is relative',
+    () => {
+      process.env.XDG_CACHE_HOME = 'relative/xdg-cache';
+      expect(getCacheDir()).toBe(
+        join(homedir(), '.cache', 'oh-my-opencode-slim', 'bin'),
       );
     },
   );
