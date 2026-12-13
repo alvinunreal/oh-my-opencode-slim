@@ -37,6 +37,15 @@ describe('resolveXdgDir', () => {
     expect(resolveXdgDir('  /tmp/xdg  ', fallback)).toBe('/tmp/xdg  ');
   });
 
+  test('allowRelative keeps a relative path, padding stripped', () => {
+    expect(
+      resolveXdgDir('  relative/xdg', fallback, { allowRelative: true }),
+    ).toBe('relative/xdg');
+    expect(resolveXdgDir('   ', fallback, { allowRelative: true })).toBe(
+      fallback,
+    );
+  });
+
   test.each([undefined, '', '   ', 'relative/xdg', '  relative/xdg'])(
     'falls back for %p',
     (value) => {

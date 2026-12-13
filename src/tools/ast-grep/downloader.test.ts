@@ -22,11 +22,11 @@ describe('getCacheDir XDG_CACHE_HOME handling', () => {
   );
 
   test.skipIf(process.platform === 'win32')(
-    'falls back to ~/.cache when XDG_CACHE_HOME is relative',
+    'resolves a relative XDG_CACHE_HOME against the cwd',
     () => {
       process.env.XDG_CACHE_HOME = 'relative/xdg-cache';
       expect(getCacheDir()).toBe(
-        join(homedir(), '.cache', 'oh-my-opencode-slim', 'bin'),
+        resolve('relative/xdg-cache', 'oh-my-opencode-slim', 'bin'),
       );
     },
   );

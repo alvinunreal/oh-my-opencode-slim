@@ -44,9 +44,13 @@ export function getCacheDir(): string {
     return resolve(base, 'oh-my-opencode-slim', 'bin');
   }
 
+  // A relative XDG_CACHE_HOME is resolved against the server cwd by
+  // resolve() below (deliberate, see cli-relative-cache.test.ts); only
+  // whitespace-only values fall back.
   const base = resolveXdgDir(
     process.env.XDG_CACHE_HOME,
     join(homedir(), '.cache'),
+    { allowRelative: true },
   );
   return resolve(base, 'oh-my-opencode-slim', 'bin');
 }
