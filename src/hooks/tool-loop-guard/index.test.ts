@@ -468,6 +468,45 @@ describe('tool-loop-guard', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('normalizes a dotdot-prefixed file name across path spellings', async () => {
+    // `..foo.ts` is a file inside the workspace, not a parent traversal:
+    // the relative and absolute spellings must canonicalize identically,
+    // or alternating them evades the loop counter forever.
+    hook = createToolLoopGuardHook({ directory: '/workspace/proj' });
+    const spellings = [
+      { path: '..foo.ts', offset: 1, limit: 100 },
+      { filePath: '/workspace/proj/..foo.ts', offset: 1, limit: 100 },
+      { path: '..foo.ts', offset: 1, limit: 100 },
+      { filePath: '/workspace/proj/..foo.ts', offset: 1, limit: 100 },
+      { path: '..foo.ts', offset: 1, limit: 100 },
+    ];
+    for (let i = 0; i < spellings.length; i++) {
+      await hook['tool.execute.before'](beforeInput({ callID: `d${i + 1}` }), {
+        args: spellings[i],
+      });
+      const out = {
+        output:
+          i % 2 === 1
+            ? 'Read file /workspace/proj/..foo.ts, lines 1-100\n[content]'
+            : 'Read file ..foo.ts, lines 1-100\n[content]',
+        metadata: {},
+      };
+      await hook['tool.execute.after'](
+        afterInput({ callID: `d${i + 1}` }),
+        out,
+      );
+      if (i >= 2) {
+        expect(out.output).toContain(LOOP_GUARD_WARNING);
+      }
+    }
+
+    await expect(
+      hook['tool.execute.before'](beforeInput({ callID: 'd6_same' }), {
+        args: { filePath: '/workspace/proj/..foo.ts', offset: 1, limit: 100 },
+      }),
+    ).rejects.toThrow('infinite loop');
+  });
+
   test('observeNewUserMessage resets read streak across external user turns but ignores internal admissions', async () => {
     for (let i = 1; i <= 5; i++) {
       await runIdenticalCall(`t1_${i}`, { filePath: 'a.ts' });
