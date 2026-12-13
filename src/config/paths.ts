@@ -4,9 +4,8 @@ import { dirname, join } from 'node:path';
 import { parseJsonConfigText } from './jsonc';
 
 function getDefaultOpenCodeConfigDir(): string {
-  const userConfigDir = process.env.XDG_CONFIG_HOME
-    ? process.env.XDG_CONFIG_HOME
-    : join(homedir(), '.config');
+  const userConfigDir =
+    process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
 
   return join(userConfigDir, 'opencode');
 }

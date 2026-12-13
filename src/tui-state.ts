@@ -97,7 +97,8 @@ interface TuiStateLock {
 
 function dataDir(): string {
   return (
-    process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share')
+    process.env.XDG_DATA_HOME?.trim() ||
+    path.join(os.homedir(), '.local', 'share')
   );
 }
 

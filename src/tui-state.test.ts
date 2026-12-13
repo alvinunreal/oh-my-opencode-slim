@@ -54,6 +54,18 @@ function recordLuna(): void {
 }
 
 describe('tui-state persistence', () => {
+  test('whitespace-only XDG_DATA_HOME falls back to ~/.local/share', () => {
+    process.env.XDG_DATA_HOME = '   ';
+    const expectedRoot = path.join(os.homedir(), '.local', 'share', 'opencode');
+    expect(getTuiStatePath(tempDir).startsWith(expectedRoot)).toBe(true);
+  });
+
+  test('empty XDG_DATA_HOME falls back to ~/.local/share', () => {
+    process.env.XDG_DATA_HOME = '';
+    const expectedRoot = path.join(os.homedir(), '.local', 'share', 'opencode');
+    expect(getTuiStatePath(tempDir).startsWith(expectedRoot)).toBe(true);
+  });
+
   test('bounds session observations while retaining active sessions', () => {
     updateSnapshot(tempDir, (snapshot) => {
       snapshot.sessionModels = Object.fromEntries(

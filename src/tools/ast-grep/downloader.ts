@@ -43,7 +43,7 @@ export function getCacheDir(): string {
     return resolve(base, 'oh-my-opencode-slim', 'bin');
   }
 
-  const xdgCache = process.env.XDG_CACHE_HOME;
+  const xdgCache = process.env.XDG_CACHE_HOME?.trim();
   const base = xdgCache || join(homedir(), '.cache');
   return resolve(base, 'oh-my-opencode-slim', 'bin');
 }
