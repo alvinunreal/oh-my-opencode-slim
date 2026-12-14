@@ -189,6 +189,43 @@ describe('reflect command hook', () => {
     expect(output.parts[0].text).toContain('Analyze the last 50 sessions');
   });
 
+  test('does not treat flag-like substrings inside words as flags', async () => {
+    const hook = createReflectCommandHook();
+    hook.registerCommand({});
+    const output = { parts: [{ type: 'text', text: 'template' }] };
+
+    await hook.handleCommandExecuteBefore(
+      {
+        command: 'reflect',
+        sessionID: 's1',
+        arguments: 'why does my--sessions-notes file mention --last20 runs',
+      },
+      output,
+    );
+
+    expect(output.parts[0].text).not.toContain('Session Reflection Mode:');
+    expect(output.parts[0].text).toContain(
+      'Focus:\nwhy does my--sessions-notes file mention --last20 runs',
+    );
+  });
+
+  test('clamps --last 0 to at least one session', async () => {
+    const hook = createReflectCommandHook();
+    hook.registerCommand({});
+    const output = { parts: [{ type: 'text', text: 'template' }] };
+
+    await hook.handleCommandExecuteBefore(
+      {
+        command: 'reflect',
+        sessionID: 's1',
+        arguments: '--sessions --last 0',
+      },
+      output,
+    );
+
+    expect(output.parts[0].text).toContain('Analyze the last 1 sessions');
+  });
+
   test('ignores other commands', async () => {
     const hook = createReflectCommandHook();
     hook.registerCommand({});
