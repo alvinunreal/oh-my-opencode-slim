@@ -224,9 +224,12 @@ make agents read it for the basic repo list.
 When the user asks to clean cloned dependencies, remove:
 
 - `.slim/clonedeps/repos/`
-- the managed clonedeps marker block from `$GIT_COMMON_DIR/info/exclude`, plus
-  any legacy managed clonedeps block from `.gitignore` or `.ignore` written by
+- any legacy managed clonedeps block from `.gitignore` or `.ignore` written by
   earlier versions
+- the shared managed clonedeps marker block from `$GIT_COMMON_DIR/info/exclude`
+  only if no other linked worktree (check `git worktree list --porcelain`) still
+  has `.slim/clonedeps/repos/`; otherwise keep the shared rule so other
+  checkouts' clones remain untracked/ignored
 
 Ask before removing `.slim/clonedeps.json` or the `AGENTS.md` section because
 they may be intentional project metadata.
