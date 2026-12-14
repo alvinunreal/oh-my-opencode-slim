@@ -226,6 +226,27 @@ describe('reflect command hook', () => {
     expect(output.parts[0].text).toContain('Analyze the last 1 sessions');
   });
 
+  test.each(['notes--last 20', '--last 20notes'])(
+    'keeps non-token --last text in focus: %s',
+    async (focus) => {
+      const hook = createReflectCommandHook();
+      hook.registerCommand({});
+      const output = { parts: [{ type: 'text', text: 'template' }] };
+
+      await hook.handleCommandExecuteBefore(
+        {
+          command: 'reflect',
+          sessionID: 's1',
+          arguments: `--sessions ${focus}`,
+        },
+        output,
+      );
+
+      expect(output.parts[0].text).toContain('Analyze the last 50 sessions');
+      expect(output.parts[0].text).toContain(`Focus:\n${focus}`);
+    },
+  );
+
   test('ignores other commands', async () => {
     const hook = createReflectCommandHook();
     hook.registerCommand({});
