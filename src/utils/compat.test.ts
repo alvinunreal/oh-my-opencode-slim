@@ -223,6 +223,15 @@ describe('buildWindowsCommandLine', () => {
     );
   });
 
+  it('keeps empty arguments instead of dropping them', () => {
+    // An unquoted empty argument vanishes into the join, shifting every
+    // following argument one position earlier for the child process.
+    expect(buildWindowsCommandLine('bun', ['run', '', 'x'])).toBe(
+      '"bun run "" x"',
+    );
+    expect(buildWindowsCommandLine('bun', [''])).toBe('"bun """');
+  });
+
   it('rejects percent signs that cmd.exe would expand even quoted', () => {
     expect(() => buildWindowsCommandLine('bun', ['100%'])).toThrow(/'%'/);
     expect(() => buildWindowsCommandLine('bun', ['a%PATH%b'])).toThrow();
