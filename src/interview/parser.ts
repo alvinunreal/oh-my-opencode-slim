@@ -7,6 +7,19 @@ import { RawInterviewStateSchema, RawQuestionSchema } from './types';
 
 const OPEN_TAG = '<interview_state>';
 const CLOSE_TAG = '</interview_state>';
+const OPEN_TAG_PATTERN = /<interview_state>/gi;
+const CLOSE_TAG_PATTERN = /<\/interview_state>/gi;
+
+/**
+ * Case-insensitive tag search on the original text. Searching a
+ * lowercased copy instead would misalign every index after a character
+ * whose lowercase form changes length (e.g. U+0130 İ → i̇).
+ */
+function indexOfTag(text: string, pattern: RegExp, from: number): number {
+  pattern.lastIndex = from;
+  const match = pattern.exec(text);
+  return match ? match.index : -1;
+}
 
 export interface InterviewStateBlock {
   start: number;
@@ -40,19 +53,18 @@ export function hasInterviewStateBlock(text: string): boolean {
 export function locateInterviewStateBlocks(
   text: string,
 ): InterviewStateBlock[] {
-  const lower = text.toLowerCase();
   const blocks: InterviewStateBlock[] = [];
   let cursor = 0;
-  while (cursor < lower.length) {
-    const start = lower.indexOf(OPEN_TAG, cursor);
+  while (cursor < text.length) {
+    const start = indexOfTag(text, OPEN_TAG_PATTERN, cursor);
     if (start < 0) {
       break;
     }
     const contentStart = start + OPEN_TAG.length;
     let closeSearch = contentStart;
     let matched = false;
-    while (closeSearch < lower.length) {
-      const close = lower.indexOf(CLOSE_TAG, closeSearch);
+    while (closeSearch < text.length) {
+      const close = indexOfTag(text, CLOSE_TAG_PATTERN, closeSearch);
       if (close < 0) {
         break;
       }
