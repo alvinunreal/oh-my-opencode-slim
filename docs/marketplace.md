@@ -3,8 +3,11 @@
 Marketplace packages add third-party specialist agents. Package data is stored
 locally and selected in the active preset; installing a package does not add it
 to the running agent registry. Registry membership and permissions are frozen
-for each plugin generation.
-On v2, a native config agent with the same ID modifies a package agent instead of being rejected.
+for each plugin generation. On v2, a native config agent with the same ID
+modifies a package agent instead of being rejected; OpenCode applies that native
+configuration after package registration. A native deny or ask is never relaxed
+by a package grant, though a package ceiling may tighten an ask to deny. A
+native allow does not relax package ceilings.
 
 ## CLI
 
@@ -158,8 +161,9 @@ optional user-selected capability does not make package activation fail.
 Manifest-declared dependencies still undergo the existing activation checks.
 
 Local skill and MCP selections do **not** expand the marketplace package's
-core-tool permissions. Effective native rules can further restrict grants,
-and ambiguous MCP namespaces are rejected.
+core-tool permissions. Effective native deny/ask rules can further restrict or
+override grants for the same action/resource, and ambiguous MCP namespaces are
+rejected.
 
 For OpenCode v2 Code Mode, a standalone package or an extension of Designer
 or Fixer can explicitly include `"execute"` in its manifest `tools`. Extensions

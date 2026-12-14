@@ -154,6 +154,25 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
     },
   };
 
+  // Simulated host final state: every agent the plugin registered through the
+  // transform draft stays in the registry, so `ctx.agent.list()` reports the
+  // real roster (id + finalized permissions) a supported host exposes after
+  // registration. Registration without that read-back is not a host.
+  const agentRegistry = new Map<string, Record<string, unknown>>();
+  const agentDraft = () => ({
+    list: () => [],
+    get: (id: string) => agentRegistry.get(id),
+    default: () => {},
+    update: (id: string, fn: (agent: unknown) => void) => {
+      const entry = agentRegistry.get(id) ?? {};
+      fn(entry);
+      agentRegistry.set(id, entry);
+    },
+    remove: (id: string) => {
+      agentRegistry.delete(id);
+    },
+  });
+
   const switchCalls: Array<{
     sessionID: string;
     model: { id: string; providerID?: string };
@@ -182,24 +201,21 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
     agent: {
       transform: async (cb: (draft: unknown) => void) => {
         agentTransformCalls += 1;
-        const draft = {
-          list: () => [],
-          get: () => undefined,
-          default: () => {},
-          update: () => {},
-          remove: () => {},
-        };
         if (deferAgentTransform) {
           deferredAgentTransform = cb;
         } else {
-          cb(draft);
+          cb(agentDraft());
         }
         return reg();
       },
       reload: async () => {
         agentReloadCalls += 1;
       },
-      list: async () => [],
+      list: async () =>
+        [...agentRegistry.values()].map((agent) => ({
+          ...agent,
+          id: String(agent.id ?? agent.name ?? ''),
+        })),
     },
     tool: {
       transform: transformWith({ add: () => {} }),
@@ -277,13 +293,7 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
     agentTransformCalls: () => agentTransformCalls,
     agentReloadCalls: () => agentReloadCalls,
     flushAgentTransform: () => {
-      deferredAgentTransform?.({
-        list: () => [],
-        get: () => undefined,
-        default: () => {},
-        update: () => {},
-        remove: () => {},
-      });
+      deferredAgentTransform?.(agentDraft());
     },
   };
 }

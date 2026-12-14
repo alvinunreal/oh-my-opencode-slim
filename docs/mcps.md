@@ -114,11 +114,53 @@ MCP availability, native core-tool permissions, and host restrictions remain
 separate. For installed packages, see
 [Marketplace customization](marketplace.md#customize-an-installed-agent).
 
-On v2, explicit per-agent MCP selections can override a global MCP namespace
-deny for child sessions. Agent restrictions, consent gates, and narrower tool
-or resource restrictions still apply. If action patterns overlap without
-containment (for example `github_*` and `*_delete_*`), Slim keeps the original
-policy instead of restoring the grant, so the global namespace deny remains.
+---
+
+## Native Permission Precedence
+
+OpenCode appends global and per-agent `permission`/`permissions` from
+`opencode.json[c]` after Slim registers its agents (last matching rule wins).
+Configure conflicting decisions there: a native deny or `ask` is never relaxed
+by Slim's `mcps` selection. In root sessions, a native allow can also override a
+Slim exclusion such as Orchestrator's default `!context7`.
+OMOS-managed children and Marketplace packages retain their compiled ceilings,
+which can be stricter than native allows. Explicit session rules and managed
+policies remain later host layers. Narrower tool/resource rules and approvals
+continue to apply.
+
+This removes the child grant replay introduced in #1990. On a managed agent's
+first successful child-policy read per setup generation, Slim logs selected
+MCP namespaces whose registered grants are overridden by native deny/ask.
+The log names the agent, MCP, effect, and native per-agent grant remedy.
+This is a namespace-level diagnostic, not a check of individual tools or
+resources. Later child reads still apply fresh native rules without repeating
+the scan. Unreadable policies block admission with a retry-after-recovery
+error rather than installing stale grants. Root sessions are not rewritten.
+
+For example, keep the Orchestrator off Context7 while granting it to Explorer
+under a native global allow:
+
+```jsonc
+{
+  "permissions": [{ "action": "*", "resource": "*", "effect": "allow" }],
+  "agents": {
+    "orchestrator": {
+      "permissions": [
+        { "action": "context7_*", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "explorer": {
+      "permissions": [
+        { "action": "context7_*", "resource": "*", "effect": "allow" }
+      ]
+    }
+  }
+}
+```
+
+OpenCode applies the per-agent rules after the global allow. A Slim `mcps`
+selection cannot reopen the Orchestrator deny. Explorer's native allow is still
+subject to applicable compiled child and package ceilings.
 
 ---
 

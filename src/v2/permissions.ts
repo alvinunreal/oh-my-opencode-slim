@@ -243,6 +243,20 @@ function compileCeilingRules(
   return output;
 }
 
+/** Preserve rule order/resources while clipping actions to a prefix ceiling. */
+export function projectPermissionRulesToNamespace(
+  rules: readonly V2PermissionRule[],
+  namespace: string,
+): V2PermissionRule[] {
+  const ceiling = normalizeCeilingPattern(namespace, 'namespace');
+  return rules.flatMap((rule) =>
+    intersectPattern(rule.action, ceiling).map((action) => ({
+      ...rule,
+      action,
+    })),
+  );
+}
+
 function intersectPattern(source: string, ceiling: string): string[] {
   const normalizedSource = normalizePattern(source);
   const normalizedCeiling = normalizePattern(ceiling);

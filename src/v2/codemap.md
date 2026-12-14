@@ -32,8 +32,15 @@ keeps no child-job ledger or secondary completion path.
   first inference via `session.update({sessionID, permissions})`, which replaces
   the session rules. Project the finalized host policy and Slim-owned ceilings;
   do not replay old allows over stricter rules or widen resource exceptions.
-  Host `experimental.policies` denies remain final. Identity/agent changes can
-  trigger reprojection; unresolved required identity or policy admission fails.
+  OpenCode appends native global/per-agent config after plugin registration, so
+  a native deny for the same action/resource is not reopened by `mcps` or a
+  compiled child payload. A native ask is never relaxed by a grant, though a
+  ceiling may tighten it to deny. A native allow can override a Slim deny at the
+  agent-config level; explicit session rules and top-level `policies` stay above
+  that layer. Identity/agent changes can trigger reprojection; unresolved
+  required identity or policy admission fails. If the finalized agent policy
+  cannot be read, admission rejects rather than installing stale registered
+  grants.
 - Prompts, permissions, registrations, and Skill/MCP grants are frozen for a
   generation. Foreign agents keep their native configuration. Startup and
   refreshed profiles share config snapshots; a failed refresh retains the last

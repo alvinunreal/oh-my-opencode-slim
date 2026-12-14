@@ -32,9 +32,12 @@ retained, or moved outside discovery to
 | `oh-my-opencode-slim` | Configure and improve this plugin | Orchestrator |
 
 The Orchestrator's default wildcard permits all registered skills subject to
-global disables and native permissions. Specialist defaults are the named grants
-above; grant other installed skills explicitly. Full workflow instructions have
-one source: the corresponding [`src/skills/*/SKILL.md`](../src/skills/) files.
+global disables and native permissions. OpenCode applies its native permission
+rules after Slim's registration, so a native deny or ask for the same skill is
+never relaxed by a Slim grant; a ceiling may still tighten an ask to deny.
+Specialist defaults are the named grants above; grant other installed skills
+explicitly. Full workflow instructions have one source: the corresponding
+[`src/skills/*/SKILL.md`](../src/skills/) files.
 
 ## Skills Assignment
 

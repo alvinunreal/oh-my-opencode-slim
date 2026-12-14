@@ -34,10 +34,12 @@ export function parseModelRef(model: unknown): ModelRef | undefined {
 }
 
 /** v1 lists only EXPLICIT permission entries; unlisted tools fall through to
- * opencode's implicit default-allow. v2 has no implicit default, so we start
- * from v2's standard permissive base ruleset (mirrors Agent.Info.default) and
- * overlay the v1 entries. Without this base, v2 would deny every v2-native tool
- * the v1 permission map never heard of (subagent, execute, read, edit, ...). */
+ * opencode's implicit default-allow. The v2 draft starts from
+ * `Agent.Info.default`, but `applyAgentToDraft` replaces the permission map,
+ * so start from the same standard permissive base ruleset (mirrors
+ * `Agent.Info.default`) and overlay the v1 entries. Without this base, v2 would
+ * deny every v2-native tool the v1 permission map never heard of (subagent,
+ * execute, read, edit, ...). */
 const V2_DEFAULT_PERMISSIONS = [
   { action: '*', resource: '*', effect: 'allow' },
   { action: 'external_directory', resource: '*', effect: 'ask' },

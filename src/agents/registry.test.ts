@@ -3744,7 +3744,7 @@ describe('child permission payload stance tail', () => {
     expect(evaluateLast(compiled, 'subagent', 'explorer')).toBe('deny');
   });
 
-  test('#1989 explicit per-agent mcps grant outranks global MCP deny while excluded agents stay denied', () => {
+  test('native global and per-agent MCP denials stay final over per-agent mcps selections', () => {
     const registry = build(
       runtimeFor({
         agents: {
@@ -3772,40 +3772,35 @@ describe('child permission payload stance tail', () => {
       { action: 'my_github-mcp_*', resource: '*', effect: 'deny' },
       { action: 'gh_grep_*', resource: '*', effect: 'deny' },
     ];
+    // OpenCode appends global and per-agent config after plugin transforms.
+    // Its final deny stays final: `mcps` can never restore the namespace.
     for (const name of ['wayfinder', 'Wayfinder']) {
       const payload = [
         ...(registry.nativePolicies[name]?.rules ?? []),
         ...globalRules,
       ];
-      const compiled = registry.compileChildPermissions(name, payload, {
-        globalRules,
-      });
+      const compiled = registry.compileChildPermissions(name, payload);
       const decide = decideOf(compiled);
-      expect(decide('github_list_issues', '*')).toBe('allow');
-      expect(decide('my_github-mcp_get_pr', '*')).toBe('allow');
+      expect(decide('github_list_issues', '*')).toBe('deny');
+      expect(decide('my_github-mcp_get_pr', '*')).toBe('deny');
       expect(decide('gh_grep_search', '*')).toBe('deny');
-      expect(
-        registry.compileChildPermissions(name, compiled, { globalRules }),
-      ).toEqual(compiled);
+      expect(registry.compileChildPermissions(name, compiled)).toEqual(
+        compiled,
+      );
     }
     for (const deniedAgent of ['explorer', 'fixer']) {
       const payload = [
         ...(registry.nativePolicies[deniedAgent]?.rules ?? []),
         ...globalRules,
       ];
-      const compiled = registry.compileChildPermissions(deniedAgent, payload, {
-        globalRules,
-      });
+      const compiled = registry.compileChildPermissions(deniedAgent, payload);
       expect(decideOf(compiled)('github_list_issues', '*')).toBe('deny');
     }
-  });
 
-  test('#1989 wildcard mcps beats catch-all global deny but respects specific global MCP deny', () => {
-    const registry = build(
+    const wildcard = build(
       runtimeFor({
         agents: {
           explorer: { mcps: ['*'] },
-          fixer: { mcps: ['*', '!github'] },
         },
       }),
       {
@@ -3815,212 +3810,242 @@ describe('child permission payload stance tail', () => {
         },
       },
     );
-
-    const catchAllGlobal: V2PermissionRule[] = [
+    const catchAll: V2PermissionRule[] = [
       { action: '*', resource: '*', effect: 'deny' },
     ];
-    const explorerCatchAll = registry.compileChildPermissions(
-      'explorer',
-      [...(registry.nativePolicies.explorer?.rules ?? []), ...catchAllGlobal],
-      { globalRules: catchAllGlobal },
-    );
-    expect(decideOf(explorerCatchAll)('github_list_issues', '*')).toBe('allow');
-    expect(decideOf(explorerCatchAll)('context7_query', '*')).toBe('allow');
+    const catchAllCompiled = wildcard.compileChildPermissions('explorer', [
+      ...(wildcard.nativePolicies.explorer?.rules ?? []),
+      ...catchAll,
+    ]);
+    expect(decideOf(catchAllCompiled)('github_list_issues', '*')).toBe('deny');
+    expect(decideOf(catchAllCompiled)('context7_query', '*')).toBe('deny');
 
-    const fixerCatchAll = registry.compileChildPermissions(
-      'fixer',
-      [...(registry.nativePolicies.fixer?.rules ?? []), ...catchAllGlobal],
-      { globalRules: catchAllGlobal },
-    );
-    expect(decideOf(fixerCatchAll)('github_list_issues', '*')).toBe('deny');
-    expect(decideOf(fixerCatchAll)('context7_query', '*')).toBe('allow');
-
-    const specificGlobal: V2PermissionRule[] = [
+    const specific: V2PermissionRule[] = [
       { action: 'github_*', resource: '*', effect: 'deny' },
     ];
-    const explorerSpecific = registry.compileChildPermissions(
-      'explorer',
-      [...(registry.nativePolicies.explorer?.rules ?? []), ...specificGlobal],
-      { globalRules: specificGlobal },
-    );
-    // Specific global `github_*` deny outranks wildcard-only `mcps: ['*']`.
-    expect(decideOf(explorerSpecific)('github_list_issues', '*')).toBe('deny');
-    expect(decideOf(explorerSpecific)('context7_query', '*')).toBe('allow');
+    const specificCompiled = wildcard.compileChildPermissions('explorer', [
+      ...(wildcard.nativePolicies.explorer?.rules ?? []),
+      ...specific,
+    ]);
+    expect(decideOf(specificCompiled)('github_list_issues', '*')).toBe('deny');
+    // A native allow that OMOS never declared still governs the namespace.
+    const allowed = wildcard.compileChildPermissions('explorer', [
+      ...(wildcard.nativePolicies.explorer?.rules ?? []),
+      { action: 'github_*', resource: '*', effect: 'allow' },
+    ]);
+    expect(decideOf(allowed)('github_list_issues', '*')).toBe('allow');
   });
 
-  test('#1989 preserves per-agent restrictions, consent gates, narrower tool rules, and prefix-overlapping MCPs', () => {
+  test('a leading read-only floor permits selected MCPs without relaxing other denials', () => {
+    const selection = { mcps: ['github_admin'] };
+    const registry = build(
+      runtimeFor({
+        disabled_agents: [],
+        council: CouncilConfigSchema.parse({
+          presets: { default: { alpha: { model: 'provider/test' } } },
+        }),
+        agents: {
+          observer: selection,
+          council: selection,
+          councillor: selection,
+        },
+      }),
+      { mcp: { github: {}, github_admin: {} } },
+    );
+    for (const agent of ['observer', 'council', 'councillor-alpha']) {
+      const registered = registry.nativePolicies[agent];
+      expect(registered.decide('github_admin_list_issues', '*')).toBe('allow');
+      const child = decideOf(
+        registry.compileChildPermissions(agent, [
+          ...registered.rules,
+          USER_GLOBAL_ALLOW,
+        ]),
+      );
+      expect(child('github_admin_list_issues', '*')).toBe('allow');
+      for (const action of [
+        'github_list_issues',
+        'edit',
+        'write',
+        'execute',
+        'shell',
+        'subagent',
+      ]) {
+        expect(child(action, '*'), `${agent} ${action}`).toBe('deny');
+      }
+    }
+  });
+
+  test('generated namespaces preserve explicit tool denials and authored order', () => {
     const registry = build(
       runtimeFor({
         agents: {
-          wayfinder: {
-            model: 'provider/test',
-            description: 'GitHub specialist',
-            prompt: 'Use GitHub tools.',
-            mcps: ['github'],
-          },
-          admin: {
-            model: 'provider/test',
-            description: 'GitHub admin specialist',
-            prompt: 'Use admin GitHub tools.',
+          explorer: {
+            displayName: 'Scout',
             mcps: ['github_admin'],
+            permission: { github_admin_delete_repo: 'deny' },
           },
-          gated: {
-            model: 'provider/test',
-            description: 'Consent-gated GitHub specialist',
-            prompt: 'Ask before GitHub tools.',
-            mcps: ['github'],
-            permission: { 'github_*': 'ask' },
+          fixer: {
+            mcps: ['github_admin'],
+            permission: { github_admin_list_issues: 'allow', '*': 'deny' },
+          },
+          oracle: {
+            displayName: 'Guard',
+            mcps: ['github_admin'],
+            permission: { github_admin_delete_repo: 'allow' },
           },
         },
       }),
       {
-        mcp: {
-          github: { type: 'local' },
-          github_admin: { type: 'local' },
+        mcp: { github: {}, github_admin: {} },
+        agent: {
+          oracle: {},
+          Guard: { permission: { 'github_admin_*': 'deny' } },
         },
       },
     );
-
-    const globalRules: V2PermissionRule[] = [
-      { action: 'github_*', resource: '*', effect: 'deny' },
-      { action: 'github_admin_*', resource: '*', effect: 'deny' },
-    ];
-
-    // 1. Explicit per-agent host deny/ask is never reopened.
-    for (const effect of ['deny', 'ask'] as const) {
-      const perAgentRules: V2PermissionRule[] = [
-        { action: 'github_*', resource: '*', effect },
-      ];
-      const compiled = registry.compileChildPermissions(
-        'wayfinder',
-        [
-          ...(registry.nativePolicies.wayfinder?.rules ?? []),
-          ...globalRules,
-          ...perAgentRules,
-        ],
-        { globalRules, perAgentRules },
+    for (const agent of ['explorer', 'Scout']) {
+      const registered = registry.nativePolicies[agent];
+      expect(registered.decide('github_admin_delete_repo', '*')).toBe('deny');
+      const child = decideOf(
+        registry.compileChildPermissions(agent, [
+          ...registered.rules,
+          USER_GLOBAL_ALLOW,
+        ]),
       );
-      expect(decideOf(compiled)('github_list_issues', '*')).toBe(effect);
+      expect(child('github_admin_delete_repo', '*')).toBe('deny');
+      expect(child('github_admin_list_issues', '*')).toBe('allow');
     }
-
-    // 2. Narrower per-tool & per-resource denies stay denied, and non-granted
-    //    prefix-overlapping `github_admin_*` stays denied while `github_*` is allowed.
-    const narrowerHostRules: V2PermissionRule[] = [
-      { action: 'github_delete_repo', resource: '*', effect: 'deny' },
-      { action: 'github_*', resource: 'private/*', effect: 'deny' },
-    ];
-    const wayfinderCompiled = registry.compileChildPermissions(
-      'wayfinder',
-      [
-        ...(registry.nativePolicies.wayfinder?.rules ?? []),
-        ...globalRules,
-        ...narrowerHostRules,
-      ],
-      { globalRules, perAgentRules: narrowerHostRules },
-    );
-    const decideWayfinder = decideOf(wayfinderCompiled);
-    expect(decideWayfinder('github_list_issues', 'public/repo')).toBe('allow');
-    expect(decideWayfinder('github_list_issues', 'private/repo')).toBe('deny');
-    expect(decideWayfinder('github_delete_repo', 'public/repo')).toBe('deny');
-    expect(decideWayfinder('github_admin_delete', '*')).toBe('deny');
     expect(
-      registry.compileChildPermissions('wayfinder', wayfinderCompiled, {
-        globalRules,
-        perAgentRules: narrowerHostRules,
+      registry.nativePolicies.fixer.decide('github_admin_list_issues', '*'),
+    ).toBe('deny');
+    expect(
+      registry.nativePolicies.oracle.decide('github_admin_delete_repo', '*'),
+    ).toBe('allow');
+    expect(
+      registry.nativePolicies.Guard.decide('github_admin_delete_repo', '*'),
+    ).toBe('deny');
+  });
+
+  test('resource-scoped globs cannot reuse an allow for the bare command', () => {
+    const registry = build(
+      runtimeFor({
+        agents: {
+          explorer: {
+            permission: {
+              'research_*': 'deny',
+              'research_read_*': { 'export *': 'allow' },
+            },
+          },
+        },
       }),
-    ).toEqual(wayfinderCompiled);
-
-    // 3. Reverse prefix overlap: `github_admin` allowed while `github` denied.
-    const adminCompiled = registry.compileChildPermissions(
-      'admin',
-      [...(registry.nativePolicies.admin?.rules ?? []), ...globalRules],
-      { globalRules },
+      {},
     );
-    expect(decideOf(adminCompiled)('github_admin_delete', '*')).toBe('allow');
-    expect(decideOf(adminCompiled)('github_list_issues', '*')).toBe('deny');
-    expect(
-      registry.compileChildPermissions('admin', adminCompiled, { globalRules }),
-    ).toEqual(adminCompiled);
-
-    // 4. Agent-authored `permission: { 'github_*': 'ask' }` and global `ask`
-    //    are never escalated to `allow`.
-    const gatedCompiled = registry.compileChildPermissions(
-      'gated',
-      [...(registry.nativePolicies.gated?.rules ?? []), ...globalRules],
-      { globalRules },
-    );
-    expect(decideOf(gatedCompiled)('github_list_issues', '*')).toBe('deny');
-
-    const globalAsk: V2PermissionRule[] = [
-      { action: 'github_*', resource: '*', effect: 'ask' },
-    ];
-    const askedCompiled = registry.compileChildPermissions(
-      'wayfinder',
-      [...(registry.nativePolicies.wayfinder?.rules ?? []), ...globalAsk],
-      { globalRules: globalAsk },
-    );
-    expect(decideOf(askedCompiled)('github_list_issues', '*')).toBe('ask');
-
-    // Incomparable action globs cannot be clipped safely to the MCP grant.
-    // Keep the original policy, including consent and resource restrictions.
-    for (const effect of ['ask', 'deny'] as const) {
-      for (const resource of ['*', 'private/*']) {
-        const overlapping: V2PermissionRule[] = [
-          { action: 'github_*', resource: '*', effect: 'deny' },
-          { action: '*_delete_*', resource, effect },
-        ];
-        const compiled = registry.compileChildPermissions(
-          'wayfinder',
-          [...(registry.nativePolicies.wayfinder?.rules ?? []), ...overlapping],
-          { globalRules: overlapping },
-        );
-        const decide = decideOf(compiled);
-        expect(decide('github_delete_repo', 'private/repo')).toBe(effect);
-        expect(decide('github_list_issues', 'public/repo')).toBe('deny');
-        expect(decide('gitlab_delete_repo', 'private/repo')).toBe(effect);
-        expect(
-          registry.compileChildPermissions('wayfinder', compiled, {
-            globalRules: overlapping,
-          }),
-        ).toEqual(compiled);
-      }
-    }
-
-    // 5. Broader-action resource restrictions (e.g. `* / private/*: ask|deny`,
-    //    `git* / secrets/*: deny`) remain enforced on restored MCP grants
-    //    without leaking onto unrelated tools, and later narrower exceptions
-    //    preserve original precedence.
-    for (const protectedEffect of ['ask', 'deny'] as const) {
-      const globalProtected: V2PermissionRule[] = [
-        { action: 'github_*', resource: '*', effect: 'deny' },
-        { action: '*', resource: 'private/*', effect: protectedEffect },
-        { action: 'git*', resource: 'secrets/*', effect: 'deny' },
-        { action: 'github_*', resource: 'private/allowed', effect: 'allow' },
+    for (const effect of ['deny', 'ask'] as const) {
+      const finalized: V2PermissionRule[] = [
+        ...registry.nativePolicies.explorer.rules,
+        { action: 'research_*', resource: '*', effect },
+        { action: 'research_read_*', resource: 'export', effect: 'allow' },
       ];
-      const protectedCompiled = registry.compileChildPermissions(
-        'wayfinder',
+      expect(decideOf(finalized)('research_read_file', 'export doc')).toBe(
+        effect,
+      );
+      const child = decideOf(
+        registry.compileChildPermissions('explorer', finalized),
+      );
+      expect(child('research_read_file', 'export doc')).toBe('deny');
+    }
+  });
+
+  test('nested MCP exceptions respect both the declared ceiling and finalized native order', () => {
+    const rule = (
+      action: string,
+      effect: V2PermissionRule['effect'],
+      resource = '*',
+    ): V2PermissionRule => ({ action, resource, effect });
+    const deny = rule('github_*', 'deny');
+    const grant = rule('github_admin_*', 'allow');
+    const list = rule('github_admin_list_*', 'allow');
+    const remove = rule('*_delete_*', 'allow');
+    const cases: V2PermissionRule[][] = [
+      [],
+      [deny],
+      [deny, grant],
+      [deny, remove],
+      [remove, deny],
+      [deny, grant, rule('github_admin_delete_*', 'deny')],
+      [deny, grant, rule('github_*', 'allow', 'public/*')],
+      [
+        deny,
+        rule(grant.action, 'allow', 'public/*'),
+        rule(grant.action, 'deny', 'private/*'),
+        rule(grant.action, 'allow', 'private/allowed'),
+      ],
+    ];
+    for (const effect of ['deny', 'ask'] as const) {
+      const gate = rule('*_admin_list_*', effect);
+      const restriction = rule('*_delete_*', effect);
+      cases.push(
+        [deny, grant, rule(grant.action, effect)],
+        [deny, grant, gate],
+        [deny, gate, grant],
+        [deny, grant, list, restriction],
+        [deny, grant, restriction, list],
         [
-          ...(registry.nativePolicies.wayfinder?.rules ?? []),
-          ...globalProtected,
+          deny,
+          grant,
+          rule('*', effect, 'private/*'),
+          rule('git*', 'deny', 'secrets/*'),
+          rule(grant.action, 'allow', 'private/allowed'),
         ],
-        { globalRules: globalProtected },
       );
-      const decideProtected = decideOf(protectedCompiled);
-      expect(decideProtected('github_list_issues', '*')).toBe('allow');
-      expect(decideProtected('github_list_issues', 'private/repo')).toBe(
-        protectedEffect,
-      );
-      expect(decideProtected('github_list_issues', 'secrets/token')).toBe(
-        'deny',
-      );
-      expect(decideProtected('github_list_issues', 'private/allowed')).toBe(
-        'allow',
-      );
-      expect(
-        registry.compileChildPermissions('wayfinder', protectedCompiled, {
-          globalRules: globalProtected,
+    }
+    for (const effect of ['deny', 'allow'] as const) {
+      cases.push([
+        deny,
+        grant,
+        rule('github_*', 'ask', 'public/*'),
+        rule('github_list_issues', effect, 'public/*'),
+      ]);
+    }
+    for (const action of ['github_*list_*', '*admin*list*']) {
+      cases.push([deny, list, rule(action, 'ask', 'public/*')]);
+    }
+    for (const names of [
+      ['github', 'github_admin', 'github2'],
+      ['github_admin', 'github2', 'github'],
+    ]) {
+      const registry = build(
+        runtimeFor({
+          agents: { explorer: { mcps: ['github_admin', 'github2'] } },
         }),
-      ).toEqual(protectedCompiled);
+        { mcp: Object.fromEntries(names.map((name) => [name, {}])) },
+      );
+      const registered = registry.nativePolicies.explorer;
+      expect(registered.decide('github_admin_list_issues', '*')).toBe('allow');
+      expect(registered.decide('github2_list_issues', '*')).toBe('allow');
+      expect(registered.decide('github_list_issues', '*')).toBe('deny');
+      for (const rules of cases) {
+        const finalized = [...registered.rules, ...rules];
+        const child = registry.compileChildPermissions('explorer', finalized);
+        for (const action of [
+          'github_admin_delete_repo',
+          'github_admin_nodelete',
+          'github_admin_list_issues',
+          'github_admin_list_delete_repo',
+          'github_admin_get_repo',
+          'github2_list_issues',
+          'github_list_issues',
+          'github_delete_repo',
+        ]) {
+          expectHostMeetCeiling(finalized, child, registered.rules, action, [
+            '*',
+            'public/repo',
+            'private/repo',
+            'private/allowed',
+            'secrets/token',
+          ]);
+        }
+      }
     }
   });
 
