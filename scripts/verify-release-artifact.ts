@@ -12,6 +12,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyPackagedImportClosure } from './package-imports';
+import {
+  THIRD_PARTY_NOTICES_FILE,
+  verifyThirdPartyNotices,
+} from './third-party-notices';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -27,6 +31,7 @@ const packagedRequiredFiles = [
   'package.json',
   'README.md',
   'LICENSE',
+  THIRD_PARTY_NOTICES_FILE,
   'dist/index.js',
   'dist/plugin.d.ts',
   'dist/server/index.js',
@@ -167,6 +172,7 @@ function packArtifact() {
   }
 
   verifyPackagedImportClosure(repoRoot, packagedFiles);
+  verifyThirdPartyNotices(repoRoot, packagedFiles);
   return path.join(repoRoot, tarball);
 }
 
