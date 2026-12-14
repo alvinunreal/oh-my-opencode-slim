@@ -1773,7 +1773,7 @@
           },
           "wrapperModel": {
             "type": "string",
-            "pattern": "^[^/\\s]+\\/.+$"
+            "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
           },
           "timeoutMs": {
             "default": 0,
