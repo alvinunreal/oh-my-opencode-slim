@@ -76,6 +76,8 @@ describe('ProviderModelIdSchema', () => {
       'model',
       '/model',
       'provider/',
+      'provider/ ',
+      'provider/\t',
       ' provider/model',
       'provider name/model',
     ]) {
