@@ -93,7 +93,15 @@ function normalizeReadTarget(rawPath: string, directory?: string): string {
     const rel = path
       .relative(directory, path.resolve(rawPath))
       .replace(/\\/g, '/');
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    // Segment-aware parent check (same shape as apply-patch's
+    // execution-context confinement): `..foo.ts` is a file inside the
+    // workspace, only `..` itself or a leading `../` escapes it.
+    if (
+      rel &&
+      rel !== '..' &&
+      !rel.startsWith('../') &&
+      !path.isAbsolute(rel)
+    ) {
       return rel;
     }
   }

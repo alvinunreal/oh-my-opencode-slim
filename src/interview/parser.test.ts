@@ -64,6 +64,17 @@ describe('parseAssistantState', () => {
     expect(result.state?.questions[0].id).toBe('q-1');
   });
 
+  test('parses state after text whose lowercase form changes length', () => {
+    // U+0130 (İ) lowercases to two code units, so indices taken from a
+    // lowercased copy do not line up with the original text.
+    const text =
+      'İstanbul notes.\n<interview_state>\n{"summary":"Test app","questions":[]}\n</interview_state>';
+    const result = parseStateFromAssistantText(text);
+
+    expect(result.latestAssistantError).toBeUndefined();
+    expect(result.state?.summary).toBe('Test app');
+  });
+
   test('returns null when no interview_state block', () => {
     const result = parseStateFromAssistantText('No state block here.');
     expect(result.state).toBeNull();

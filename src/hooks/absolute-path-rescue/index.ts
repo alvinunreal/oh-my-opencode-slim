@@ -106,7 +106,17 @@ export function findRescuedSuffix(
   const sep = pathOperations.sep;
   const root = pathOperations.resolve(workspace);
   const resolvedRaw = pathOperations.resolve(raw);
-  if (resolvedRaw === root || resolvedRaw.startsWith(`${root}${sep}`)) {
+  // Windows paths are case-insensitive: a guess may spell the drive and
+  // directory segments in a different case than the workspace (the same
+  // reason config-watch case-normalizes its Windows keys). Fold case for
+  // every comparison on win32; POSIX stays case-sensitive. The candidate
+  // is still built from the workspace's own spelling plus the guess tail.
+  const fold = (value: string): string =>
+    sep === '\\' ? value.toLowerCase() : value;
+  if (
+    fold(resolvedRaw) === fold(root) ||
+    fold(resolvedRaw).startsWith(`${fold(root)}${sep}`)
+  ) {
     return null;
   }
 
@@ -120,7 +130,7 @@ export function findRescuedSuffix(
     const anchor = rootSegments.slice(rootSegments.length - anchorLen);
     const occurrences: number[] = [];
     for (let i = 0; i + anchorLen <= guessSegments.length; i += 1) {
-      if (anchor.every((seg, j) => guessSegments[i + j] === seg)) {
+      if (anchor.every((seg, j) => fold(guessSegments[i + j]) === fold(seg))) {
         occurrences.push(i);
       }
     }
