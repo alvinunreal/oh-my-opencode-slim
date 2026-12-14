@@ -231,8 +231,9 @@ The sidebar shows the current session's saved team models and variants;
 `/preset` marks its bound preset separately from the global default. In Web
 and Desktop, bare `/preset` displays the session binding and configured defaults.
 V2 defaults to `backgroundJobs.mode: "native"`: OpenCode owns the child Job
-lifecycle, and Slim keeps exact-ID status, cancellation, permission reply, and
-child progress reporting. V2 applies the old `"managed"` mode as `"native"`
+lifecycle. Slim adds [child lookup by title](docs/tools.md#background-task-control),
+exact-ID status, cancellation, permission replies and child progress reports.
+V2 applies the old `"managed"` mode as `"native"`
 with a warning.
 With `backgroundJobs.mode: "off"`, V2 delegation stays fully native: session
 bindings and all OMOS task tools are disabled by default, while the configured

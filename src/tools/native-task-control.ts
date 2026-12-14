@@ -1,11 +1,10 @@
 /**
  * Thin host-read task controls for `backgroundJobs.mode: "native"`.
  *
- * No board, no ledger, no lease: both lifecycle controls verify ownership with
- * one bounded `session.get` and reuse the untracked-task evidence reader. The
- * optional v2 permission bridge is also host-owned: status reads pending
- * permissions on demand and task_reply verifies the child/request pair before
- * replying. No native control creates or persists lifecycle state.
+ * Search reads one parent-scoped `session.list` page without probing children.
+ * Exact-ID controls verify ownership with one bounded `session.get`. Only
+ * exact status reads task evidence and pending permissions; task_reply verifies
+ * the child/request pair before replying. No control persists lifecycle state.
  */
 import {
   type PluginInput,
@@ -18,9 +17,11 @@ import { isRecord } from '../utils/guards';
 import { getClient } from '../utils/opencode-client';
 import {
   SESSION_ABORT_TIMEOUT_MS,
+  SESSION_ID_PATTERN,
   sessionAbortFailure,
   withTimeout,
 } from '../utils/session';
+import type { ExperimentalV2 } from '../v2/client-shim';
 import { delegationWording } from '../v2/delegation';
 import {
   readUntrackedEvidence,
@@ -33,6 +34,7 @@ const z = tool.schema;
 const RESULT_MAX_BYTES = 4_096;
 /** The complete status result, including pending-permission lines. */
 const STATUS_OUTPUT_MAX_BYTES = 4_096;
+const CHILD_SEARCH_LIMIT = 50;
 const PENDING_PERMISSION_LIMIT = 5;
 const PENDING_PERMISSION_RESOURCE_LIMIT = 3;
 const PENDING_PERMISSION_TEXT_LIMIT = 120;
@@ -251,11 +253,10 @@ function permissionRequestOf(
 function shorten(value: string, max = PENDING_PERMISSION_TEXT_LIMIT): string {
   // Slice before normalizing so an unbounded host string cannot cost an
   // unbounded allocation just to print a bounded tail.
-  const text = value
-    .slice(0, max + 1)
-    .replace(/\s+/g, ' ')
-    .trim();
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  const limit = 2 * max;
+  const text = value.slice(0, limit).replace(/\s+/g, ' ').trim();
+  if (!text || (text.length <= max && value.length <= limit)) return text;
+  return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/u, '')}…`;
 }
 
 /** One permission line keeps the exact request ID; only resources shrink. */
@@ -357,10 +358,13 @@ function utf8Prefix(value: string, maxBytes: number): string {
   return output;
 }
 
-/** Keep permission details bounded while preserving their truncation marker. */
-function boundedPermissionLines(lines: string[], maxBytes: number): string[] {
+/** Keep complete lines and reserve space for the truncation marker. */
+function boundedLines(
+  lines: string[],
+  maxBytes: number,
+  marker: string,
+): string[] {
   if (utf8Bytes(lines.join('\n')) <= maxBytes) return lines;
-  const marker = '- … permission details truncated';
   if (maxBytes < utf8Bytes(marker)) return [];
   const output: string[] = [];
   let used = 0;
@@ -386,7 +390,11 @@ function boundedStatusOutput(
     PENDING_PERMISSION_OUTPUT_MAX_BYTES,
     Math.max(0, STATUS_OUTPUT_MAX_BYTES - utf8Bytes(state) - utf8Bytes('\n\n')),
   );
-  const permissions = boundedPermissionLines(permissionLines, permissionBudget);
+  const permissions = boundedLines(
+    permissionLines,
+    permissionBudget,
+    '- … permission details truncated',
+  );
   const prefix = [state, ...permissions].filter(Boolean).join('\n');
   if (!resultText) return utf8Prefix(prefix, STATUS_OUTPUT_MAX_BYTES);
   const separator = '\n\n';
@@ -399,6 +407,73 @@ function boundedStatusOutput(
   )}`;
 }
 
+async function searchChildren(
+  options: NativeTaskControlOptions,
+  parentID: string,
+  search: string,
+): Promise<string> {
+  const list = (
+    options.input as PluginInput & { experimental_v2?: ExperimentalV2 }
+  ).experimental_v2?.listSessions;
+  if (!list) throw new Error('Host client has no session.list API');
+  const page = await withTimeout(
+    list({ parentID, archived: false, search, limit: CHILD_SEARCH_LIMIT }),
+    5_000,
+    'session.list timed out',
+  );
+  if (options.isDisposed?.()) throw new Error('Plugin instance disposed');
+  const failure = responseFailure(page);
+  if (failure !== undefined) throw failure;
+  if (
+    !isRecord(page) ||
+    !Array.isArray(page.data) ||
+    page.data.length > CHILD_SEARCH_LIMIT
+  ) {
+    throw new Error('session.list returned an invalid page');
+  }
+
+  const lines: string[] = [];
+  for (const child of page.data) {
+    if (
+      !isRecord(child) ||
+      typeof child.id !== 'string' ||
+      !isRecord(child.time)
+    ) {
+      throw new Error('session.list returned an invalid session');
+    }
+    if (child.parentID !== parentID || child.time.archived !== undefined) {
+      continue;
+    }
+    // Host automation and Code Mode workers are not ordinary subagents.
+    // A marker inherited from another session does not identify this child.
+    const marker = isRecord(child.metadata)
+      ? child.metadata.codemodeAgent
+      : undefined;
+    if (
+      !SESSION_ID_PATTERN.test(child.id) ||
+      child.id.startsWith('ses_aut_') ||
+      (isRecord(marker) &&
+        marker.childID === child.id &&
+        typeof marker.structured === 'boolean')
+    ) {
+      continue;
+    }
+    const agent = typeof child.agent === 'string' ? shorten(child.agent) : '';
+    const title = typeof child.title === 'string' ? shorten(child.title) : '';
+    lines.push(`${child.id} ${agent || '?'} ${title || '(untitled)'}`);
+  }
+  // Even a final nonempty page can carry a next cursor.
+  if (page.data.length === CHILD_SEARCH_LIMIT) {
+    lines.push('… More may match; narrow search.');
+  }
+  if (!lines.length) return 'No matching child sessions.';
+  return boundedLines(
+    lines,
+    STATUS_OUTPUT_MAX_BYTES,
+    '… Results truncated; narrow search.',
+  ).join('\n');
+}
+
 export function createNativeTaskControlTools(
   options: NativeTaskControlOptions,
 ): NativeTaskControlTools {
@@ -407,13 +482,23 @@ export function createNativeTaskControlTools(
 
   const task_status = tool({
     description:
-      "Read a child session's state and latest result from the host. Use after a missing completion notice; do not poll.",
-    args: nativeTaskArgs(idDescription),
+      'Lost follow-up ID? Search child titles ("" lists). Missed notice? Read state/result by sessionID. Never poll.',
+    args: {
+      sessionID: z.string().optional(),
+      search: z.string().optional(),
+    },
     async execute(args, toolContext) {
       const parentSessionID = toolContext?.sessionID;
-      if (!parentSessionID) throw new Error('task_status requires sessionID');
-      const requested = nativeTaskID(args as Record<string, unknown>);
-      if (!requested) throw new Error('task_status requires sessionID');
+      if (!parentSessionID) {
+        throw new Error('task_status requires a calling session');
+      }
+      if (typeof args.search === 'string' && args.sessionID === undefined) {
+        return searchChildren(options, parentSessionID, args.search.trim());
+      }
+      const requested = nativeTaskID(args);
+      if (!requested || args.search !== undefined) {
+        throw new Error('task_status requires sessionID or search, not both');
+      }
       const child = await ownedChild(options, requested, parentSessionID);
       if (!child.ok) throw new Error(child.error);
       const evidence = await readUntrackedEvidence(

@@ -995,12 +995,26 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
         host.notices(main.id, childID).length === 1 ? true : undefined,
       );
       const firstNotices = host.notices(main.id, childID).length;
+      let resumeID = childID;
+      if (native) {
+        // Recover the ID from the delegation title, not the launch receipt.
+        const lookup = await host.runTools(
+          main.id,
+          [{ tool: 'task_status', input: { search: 'lifecycle' } }],
+          'CHILD_LOOKUP_FINISHED',
+        );
+        const result = toolParts(lookup, 'task_status').at(-1)?.state;
+        assert.equal(result?.status, 'completed');
+        const ids = JSON.stringify(result.content).match(/ses_[\w-]+/g);
+        assert.deepEqual(ids, [childID]);
+        resumeID = ids[0];
+      }
       const second = model.plan('child', [
         { text: 'ROUND_TWO_LATEST_NATIVE_TEXT', hold: `${mode}:second` },
       ]);
       const messages = await host.runTools(
         main.id,
-        [subagent(second, { sessionID: childID })],
+        [subagent(second, { sessionID: resumeID })],
         'CONTINUATION_ADMITTED',
       );
       await model.wait(`${mode}:second`);

@@ -347,6 +347,8 @@ export interface V2Context {
     list?(input: {
       directory?: string;
       parentID?: string | null;
+      archived?: boolean;
+      search?: string;
       limit?: number;
       cursor?: string;
     }): Promise<unknown>;
