@@ -165,6 +165,45 @@ describe('absolute-path-rescue hook', () => {
     expect(rescued).toBe(target);
   });
 
+  test('a differently-cased Windows guess still anchors on the workspace', () => {
+    // Windows paths are case-insensitive, so a guess spelled in lower
+    // case names the same directories as the workspace. Simulated with
+    // the win32 path flavor and an injected `exists`, like above.
+    const win32Path = path.win32;
+    const target = 'C:\\Users\\dev\\Work\\Parent\\Project\\src\\app.ts';
+    const rescued = findRescuedSuffix(
+      'c:/users/dev/work/project/src/app.ts', // Parent dropped, lower case
+      'C:\\Users\\dev\\Work\\Parent\\Project',
+      win32Path,
+      (p) => p === target,
+    );
+    expect(rescued).toBe(target);
+  });
+
+  test('a differently-cased path inside the Windows workspace is not rescued', () => {
+    // The anchored-under-workspace guard must fold case too: this guess
+    // is inside the workspace, so its absence is legitimate and must
+    // surface even though the candidate would exist.
+    const win32Path = path.win32;
+    const rescued = findRescuedSuffix(
+      'c:\\users\\dev\\work\\parent\\project\\src\\missing.ts',
+      'C:\\Users\\dev\\Work\\Parent\\Project',
+      win32Path,
+      () => true,
+    );
+    expect(rescued).toBeNull();
+  });
+
+  test('POSIX segment matching stays case-sensitive', () => {
+    const rescued = findRescuedSuffix(
+      '/home/dev/work/project/src/app.ts',
+      '/home/dev/Work/Parent/Project',
+      path.posix,
+      () => true,
+    );
+    expect(rescued).toBeNull();
+  });
+
   test('rejects candidates whose stat fails for non-ENOENT reasons', () => {
     // /src/app.ts/extra crosses a FILE component: stat yields ENOTDIR,
     // which must NOT count as an existing candidate.
