@@ -354,3 +354,29 @@ describe('removeLegacySkillSyncState', () => {
     );
   });
 });
+
+describe('bundled skill ignore-file contracts', () => {
+  const skillsRoot = path.join(import.meta.dir, '..', 'skills');
+
+  test.each([
+    ['worktrees', '.slim/worktrees/', '.slim/worktrees.json'],
+    ['clonedeps', '.slim/clonedeps/repos/'],
+    ['deepwork', '.slim/deepwork/'],
+  ])(
+    '%s uses $GIT_COMMON_DIR/info/exclude instead of modifying tracked .gitignore',
+    (skillName, ...expectedEntries) => {
+      const content = fs.readFileSync(
+        path.join(skillsRoot, skillName, 'SKILL.md'),
+        'utf-8',
+      );
+      expect(content).toContain('git rev-parse --git-common-dir');
+      expect(content).toContain('<common-dir>/info/exclude');
+      expect(content).not.toContain('inspect `.gitignore`');
+      expect(content).not.toContain('ensure `.gitignore` contains');
+      expect(content).not.toContain('Update `.gitignore`');
+      for (const entry of expectedEntries) {
+        expect(content).toContain(entry);
+      }
+    },
+  );
+});

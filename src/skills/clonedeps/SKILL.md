@@ -100,12 +100,16 @@ The orchestrator owns final approval. Before cloning:
 5. Ask for confirmation before network cloning unless the user explicitly asked
    to clone immediately.
 
-### Step 4: Update `.gitignore`
+### Step 4: Update Local Git Exclude
 
-Before cloning artifacts, inspect `.gitignore`. Update the managed block in
+Before cloning artifacts in a Git repository, resolve the repository's local
+exclude file via `git rev-parse --git-common-dir` and edit
+`<common-dir>/info/exclude` (creating `info/` if missing). Using
+`$GIT_COMMON_DIR/info/exclude` applies to both the main repository and linked
+worktrees without modifying tracked `.gitignore`. Update the managed block in
 place when present; otherwise append it. Add only the missing exact lines below,
 never duplicate entries or modify unrelated rules. This keeps cloned artifacts
-out of git.
+out of git. Skip this step if the workspace is not a Git repository.
 
 ```gitignore
 # BEGIN oh-my-opencode-slim clonedeps
@@ -184,9 +188,10 @@ Write `.slim/clonedeps.json` so future agents know what exists:
 If a clone fails after earlier clones succeeded, still write state for the
 successful clones so future inspection is not misleading.
 
-Do not add `.slim/clonedeps.json` to `.gitignore`. It is small, reviewable
-project metadata that can be committed. Only the cloned repository contents
-under `.slim/clonedeps/repos/` should be ignored.
+Do not add `.slim/clonedeps.json` to `$GIT_COMMON_DIR/info/exclude` or
+`.gitignore`. It is small, reviewable project metadata that can be committed.
+Only the cloned repository contents under `.slim/clonedeps/repos/` should be
+ignored.
 
 ### Step 7: Register Dependency Source in AGENTS.md
 
@@ -219,8 +224,9 @@ make agents read it for the basic repo list.
 When the user asks to clean cloned dependencies, remove:
 
 - `.slim/clonedeps/repos/`
-- the managed clonedeps marker block from `.gitignore`, plus any from `.ignore`
-  written by earlier versions
+- the managed clonedeps marker block from `$GIT_COMMON_DIR/info/exclude`, plus
+  any legacy managed clonedeps block from `.gitignore` or `.ignore` written by
+  earlier versions
 
 Ask before removing `.slim/clonedeps.json` or the `AGENTS.md` section because
 they may be intentional project metadata.
