@@ -112,7 +112,7 @@ function isFilePluginEntry(entry: string): boolean {
   // segment alone is not enough — an unrelated entry such as
   // file:///home/me/oh-my-opencode-slim/other-plugin/index.js must
   // survive the installer's refresh.
-  const structural = segments.some(
+  const structuralIndex = segments.findIndex(
     (segment, index) =>
       isPackagePathSegment(segment) &&
       PACKAGE_ENTRY_SUFFIXES.has(
@@ -122,7 +122,33 @@ function isFilePluginEntry(entry: string): boolean {
           .join('/'),
       ),
   );
-  if (structural) return true;
+  if (structuralIndex >= 0) {
+    // A directory can carry this package's name while containing a
+    // different package. When the candidate root is on disk and its
+    // package.json names another package, filesystem identification
+    // vetoes the structural claim. When the path is unavailable
+    // (moved/deleted install, config synced from another machine) or
+    // carries no readable package name, the structural claim stands so
+    // stale entries are still refreshed.
+    const candidateRoot = `/${segments
+      .slice(0, structuralIndex + 1)
+      .map(decodePathSegment)
+      .join('/')}`;
+    try {
+      const packageJson = JSON.parse(
+        readFileSync(join(candidateRoot, 'package.json'), 'utf-8'),
+      ) as { name?: unknown };
+      if (
+        typeof packageJson.name === 'string' &&
+        packageJson.name !== PACKAGE_NAME
+      ) {
+        return false;
+      }
+    } catch {
+      // Unavailable or unreadable: keep the structural claim.
+    }
+    return true;
+  }
 
   // Filesystem identification for a checkout whose directory is not
   // named after the package: the entry must resolve to this package's
