@@ -183,7 +183,7 @@ export function normalizeAgentSkillDirectives(
       override.skills,
       additions,
       override.skills_remove,
-      defaultSkills[name],
+      Object.hasOwn(defaultSkills, name) ? defaultSkills[name] : undefined,
     );
     const {
       skills: _skills,
