@@ -1,7 +1,7 @@
 # Third-party notices
 
 The bundled files in `dist/` include code from the packages below. Each
-section reproduces the license and copyright notice that the package ships.
+section reproduces the license and copyright notice of that package.
 
 ## @mixmark-io/domino
 

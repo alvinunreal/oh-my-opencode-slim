@@ -12,10 +12,12 @@ on:
       - 'tsconfig.json'
       - 'oh-my-opencode-slim.schema.json'
       - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
       - 'README*.md'
       - 'scripts/generate-schema.ts'
       - 'scripts/verify-v2-native-lifecycle.ts'
       - 'scripts/verify-release-artifact.ts'
+      - 'scripts/third-party-notices.ts'
       - 'src/**'
   push:
     tags: ['v*']
