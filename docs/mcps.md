@@ -128,14 +128,16 @@ which can be stricter than native allows. Explicit session rules and managed
 policies remain later host layers. Narrower tool/resource rules and approvals
 continue to apply.
 
-This removes the child grant replay introduced in #1990. On a managed agent's
-first successful child-policy read per setup generation, Slim logs selected
-MCP namespaces whose registered grants are overridden by native deny/ask.
-The log names the agent, MCP, effect, and native per-agent grant remedy.
-This is a namespace-level diagnostic, not a check of individual tools or
-resources. Later child reads still apply fresh native rules without repeating
-the scan. Unreadable policies block admission with a retry-after-recovery
-error rather than installing stale grants. Root sessions are not rewritten.
+This removes the child grant replay introduced in #1990. For each managed
+agent, Slim checks once per setup generation for selected MCP namespaces
+restricted by native `deny` or `ask`. The log names the agent, namespace,
+effect and native per-agent grant remedy. If the check fails, permissions
+still apply and Slim retries the check on the next child policy read.
+
+Managed children require `ctx.agent.list`. If the host lacks it, Slim reports
+the missing capability. If the host cannot return a valid policy, retry after
+recovery. Both cases block admission without installing stale grants. Root
+sessions are unchanged.
 
 For example, keep the Orchestrator off Context7 while granting it to Explorer
 under a native global allow:

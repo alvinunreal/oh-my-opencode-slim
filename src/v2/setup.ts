@@ -3966,14 +3966,19 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             // (session.update's `permissions` REPLACES the session-scoped
             // list). Event observation logs failures without blocking the v1
             // dispatch below; managed child prompt admission rejects unavailable
-            // policies. Capability-absent hosts warn once.
+            // policies. Hosts without session.update warn once.
             if (permissionRulesBridgeEnabled) {
-              // One diagnostic scan per native agent ID in this generation.
+              // One successful MCP check per native agent ID per generation.
               const checkedMcps = new Set<string>();
               permissionRulesBridge = createPermissionRulesBridge(ctx.session, {
                 permissionForAgent: async (agent) => {
                   const registry = finalizedRegistry;
                   if (!registry?.nativePolicies[agent]) return undefined;
+                  if (typeof ctx.agent?.list !== 'function') {
+                    throw new Error(
+                      `Managed child admission for agent '${agent}' requires ctx.agent.list. Use a host that provides it.`,
+                    );
+                  }
                   // Session rules run after native config (#1374). A stale
                   // registration snapshot would override the user's restrictions.
                   let finalized: V2PermissionRule[];
@@ -3991,20 +3996,28 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     throw finalizedPolicyUnreadableError(agent, err);
                   }
                   if (!checkedMcps.has(agent)) {
-                    checkedMcps.add(agent);
-                    for (const conflict of registry.overriddenMcpNamespaceGrants(
-                      agent,
-                      finalized,
-                    )) {
-                      log(
-                        '[v2][permission-rules] finalized host policy overrides registered MCP namespace grant',
-                        {
-                          agent,
-                          ...conflict,
-                          remedy:
-                            'Add a native per-agent grant in opencode.json[c] if intended.',
-                        },
+                    try {
+                      const conflicts = registry.overriddenMcpNamespaceGrants(
+                        agent,
+                        finalized,
                       );
+                      checkedMcps.add(agent);
+                      for (const conflict of conflicts) {
+                        log(
+                          '[v2][permission-rules] finalized host policy overrides registered MCP namespace grant',
+                          {
+                            agent,
+                            ...conflict,
+                            remedy:
+                              'Add a native per-agent grant in opencode.json[c] if intended.',
+                          },
+                        );
+                      }
+                    } catch (err) {
+                      log('[v2][permission-rules] MCP migration check failed', {
+                        agent,
+                        err: String(err),
+                      });
                     }
                   }
                   return registry.compileChildPermissions(agent, finalized);

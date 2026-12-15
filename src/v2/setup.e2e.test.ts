@@ -38,6 +38,7 @@ import * as path from 'node:path';
 import type { BundledSkillInfo } from '../cli/custom-skills';
 import { withTuiAttachment } from '../companion/attachment-test-helper';
 import { stateFilePath } from '../companion/manager';
+import * as agentMcps from '../config/agent-mcps';
 import { RuntimeConfig } from '../config/runtime';
 import { acquireMarketplaceLease } from '../marketplace/lease';
 import { MarketplaceStore } from '../marketplace/store';
@@ -491,7 +492,8 @@ describe('createV2Setup e2e', () => {
     globalRules?: V2PermissionRule[];
     perAgentRules?: V2PermissionRule[];
     extraRules?: Record<string, readonly V2PermissionRule[]>;
-    readFailure?: 'throw' | 'missing' | 'malformed';
+    readFailure?: 'absent' | 'throw' | 'missing' | 'malformed';
+    failFirstScan?: boolean;
     sessions: ReadonlyArray<readonly [sessionID: string, agent: string]>;
   }) {
     await Bun.write(
@@ -533,8 +535,16 @@ describe('createV2Setup e2e', () => {
       return {};
     };
     ctx.session.switchModel = async () => ({});
-    const cleanup = await createV2Setup()(ctx);
     const hostList = ctx.agent.list;
+    if (options.readFailure === 'absent')
+      Reflect.deleteProperty(ctx.agent, 'list');
+    const cleanup = await createV2Setup()(ctx);
+    // Inject only after registration so the failure is confined to diagnostics.
+    const scan = options.failFirstScan
+      ? spyOn(agentMcps, 'parseList').mockImplementationOnce(() => {
+          throw new Error('MCP diagnostic unavailable');
+        })
+      : undefined;
     const append = (
       list: readonly V2PermissionRule[] = [],
       onlyWayfinder = false,
@@ -563,7 +573,7 @@ describe('createV2Setup e2e', () => {
       append(options.perAgentRules, true);
       for (const [sessionID, agent] of options.sessions) {
         append(options.extraRules?.[sessionID]);
-        if (options.readFailure) {
+        if (options.readFailure && options.readFailure !== 'absent') {
           ctx.agent.list = async () => {
             if (options.readFailure === 'throw')
               throw new Error('native agent list unavailable');
@@ -582,6 +592,8 @@ describe('createV2Setup e2e', () => {
                 : item,
             );
           };
+        }
+        if (options.readFailure) {
           failure = await prompt(sessionID).then(
             () => undefined,
             (error: Error) => error,
@@ -592,8 +604,10 @@ describe('createV2Setup e2e', () => {
         await prompt(sessionID);
       }
       await flushLoggerForTesting();
+      if (scan) expect(scan).toHaveBeenCalledTimes(2);
       return { rules, writes, failure };
     } finally {
+      scan?.mockRestore();
       ctx.agent.list = hostList;
       await cleanup();
     }
@@ -3676,6 +3690,24 @@ describe('createV2Setup e2e', () => {
       },
     },
     {
+      name: 'a failed migration scan leaves permissions intact and retries once successfully',
+      input: {
+        failFirstScan: true,
+        perAgentRules: [githubDeny],
+        sessions: [
+          ['first', 'wayfinder'],
+          ['second', 'wayfinder'],
+          ['third', 'wayfinder'],
+        ],
+        extraRules: { second: [personalAsk] },
+      },
+      warnings: [
+        ['wayfinder', 'github', 'deny'],
+        ['wayfinder', 'personal_github', 'ask'],
+      ],
+      decisions: [['github_list_issues', '*', 'deny']],
+    },
+    {
       name: 'owner denials are not native override warnings',
       input: {
         wayfinder: { permission: { 'github_*': 'deny' } },
@@ -3715,6 +3747,15 @@ describe('createV2Setup e2e', () => {
         ['github_get_repo', '*', 'allow'],
       ],
     },
+    {
+      name: 'a host without agent.list reports the missing capability',
+      input: {
+        readFailure: 'absent',
+        sessions: [['child-no-list', 'explorer']],
+        globalRules: [contextDeny],
+      },
+      decisions: [['context7_query_docs', '*', 'deny']],
+    },
     ...(['throw', 'missing', 'malformed'] as const).map((readFailure) => ({
       name: `unreadable finalized policy (${readFailure}) blocks then retries`,
       input: {
@@ -3743,7 +3784,10 @@ describe('createV2Setup e2e', () => {
       const sessions = input.sessions ?? ALIAS_SESSIONS;
       const result = await runPermissionSetup({ ...input, sessions });
       expect(result.writes).toBe(sessions.length);
-      if (input.readFailure) {
+      if (input.readFailure === 'absent') {
+        expect(result.failure?.message).toContain('requires ctx.agent.list');
+        expect(result.failure?.message).not.toContain('retry');
+      } else if (input.readFailure) {
         if (!result.failure)
           throw new Error('child admitted without a readable policy');
         expect(result.failure.message).toBe(
