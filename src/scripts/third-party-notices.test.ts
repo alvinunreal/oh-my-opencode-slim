@@ -99,6 +99,54 @@ describe('third-party notices', () => {
     );
   });
 
+  test('collects packages inlined into .mjs and .cjs bundles', () => {
+    const { root, packaged } = createFixture({
+      'dist/esm/index.mjs': '// node_modules/turndown/lib/turndown.js\nvar t;',
+      'dist/cjs/index.cjs': '// node_modules/@scope/pkg/index.js\nvar p;',
+      'dist/index.d.ts': '// node_modules/types-only/index.d.ts',
+    });
+
+    expect(collectBundledPackages(root, packaged)).toEqual([
+      '@scope/pkg',
+      'turndown',
+    ]);
+  });
+
+  test('fails when a bundled package has an empty notice section', () => {
+    const { root, packaged } = createFixture({
+      'dist/index.js':
+        '// node_modules/zod/index.js\n// node_modules/semver/index.js',
+      [THIRD_PARTY_NOTICES_FILE]:
+        '# Third-party notices\n\n## zod\n\n## semver\n',
+    });
+
+    expect(() => verifyThirdPartyNotices(root, packaged)).toThrow(
+      'no license text for bundled package(s): semver, zod',
+    );
+  });
+
+  test('fails when a section has a license line but no license text', () => {
+    const { root, packaged } = createFixture({
+      'dist/index.js':
+        '// node_modules/zod/index.js\n// node_modules/semver/index.js',
+      [THIRD_PARTY_NOTICES_FILE]: [
+        notices(['semver']),
+        '## zod',
+        '',
+        'License: MIT',
+        '',
+        '```text',
+        '',
+        '```',
+        '',
+      ].join('\n'),
+    });
+
+    expect(() => verifyThirdPartyNotices(root, packaged)).toThrow(
+      'no license text for bundled package(s): zod',
+    );
+  });
+
   test('fails when the notices file is not packaged', () => {
     const { root, packaged } = createFixture({
       'dist/index.js': bundle,

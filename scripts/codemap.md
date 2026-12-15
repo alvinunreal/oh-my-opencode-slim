@@ -15,8 +15,9 @@ Maintain repository-level build, packaging, and release validation automation. G
   - Focused fixture tests live in `package-imports.test.ts`.
 - `third-party-notices.ts`
   - Reads Bun's `// node_modules/<package>/...` markers from packed `dist/`
-    files and requires a `## <package>` section in THIRD_PARTY_NOTICES.md for
-    every inlined package. Fixture tests live in
+    files and requires a `## <package>` section with license text (a
+    non-empty fenced block) in THIRD_PARTY_NOTICES.md for every inlined
+    package. Fixture tests live in
     `src/scripts/third-party-notices.test.ts`.
 - `verify-release-artifact.ts`
   - Uses spawnSync + npm pack --json --ignore-scripts.
