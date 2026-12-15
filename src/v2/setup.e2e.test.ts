@@ -761,7 +761,7 @@ describe('createV2Setup e2e', () => {
       '.opencode',
       'oh-my-opencode-slim.json',
     );
-    const config = JSON.stringify({
+    const validConfig = {
       companion: { enabled: false },
       preset: 'A',
       agents: {
@@ -837,6 +837,12 @@ describe('createV2Setup e2e', () => {
           },
         },
         C: { 'market-session': { model: 'override/static' } },
+      },
+    };
+    const config = JSON.stringify({
+      ...validConfig,
+      presets: {
+        ...validConfig.presets,
         bad: { extends: 'missing', agents: { explorer: { temperature: 0.2 } } },
         cycleA: {
           extends: 'cycleB',
@@ -1982,9 +1988,23 @@ describe('createV2Setup e2e', () => {
       expect(
         stored.get(`session-preset/v1/${staticOverride}`).inheritedProviderID,
       ).toBeUndefined();
+      const child = await launch('before-restart', 'other-root', {});
+      resumableChildren.add(child);
+      expect(nativeInputs.at(-1)?.model).toBe('test/a#high');
       // A malformed project layer must still fail even if a lower layer has
       // the requested valid selection (unlike an unrelated extends failure).
-      await Bun.write(path.join(configDir, 'oh-my-opencode-slim.json'), config);
+      const { A, B } = validConfig.presets;
+      await Bun.write(
+        path.join(configDir, 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          ...validConfig,
+          preset: 'afterRestart',
+          presets: {
+            ...validConfig.presets,
+            afterRestart: { ...A, explorer: B.agents.explorer },
+          },
+        }),
+      );
       await Bun.write(
         configPath,
         JSON.stringify({ agents: { explorer: { temperature: 'invalid' } } }),
@@ -1995,11 +2015,33 @@ describe('createV2Setup e2e', () => {
           { signal: new AbortController().signal },
         ),
       ).rejects.toThrow('config load failed');
-      await Bun.write(configPath, config);
       await cleanup();
+      await Bun.write(configPath, '{}');
       native.execute = nativeExecute;
       cleanup = await createV2Setup()(ctx);
       await calls.activatePlugins();
+      // The new default uses B's explorer but keeps A's marketplace override.
+      identities.set('fresh-root', {
+        ...identities.get('other-root'),
+        id: 'fresh-root',
+      });
+      await launch('fresh-default', 'fresh-root', {});
+      expect(nativeInputs.at(-1)?.model).toBe('test/b#low');
+      // The same child ID keeps A's explorer until its parent applies the preset.
+      await launch('resume-default', 'other-root', { sessionID: child });
+      expect(nativeInputs.at(-1)?.model).toBeUndefined();
+      expect(identities.get(child).model).toEqual({
+        providerID: 'test',
+        id: 'a',
+        variant: 'high',
+      });
+      await rpc.apply(
+        { sessionID: 'other-root', presetName: 'afterRestart' },
+        { signal: new AbortController().signal },
+      );
+      await launch('resume-applied', 'other-root', { sessionID: child });
+      expect(nativeInputs.at(-1)?.model).toBe('test/b#low');
+      // The saved B child still uses the manifest, not A's override.
       await calls.promptHookCb?.({
         sessionID: restoredMarket,
         messageID: 'restored-market',
@@ -5717,7 +5759,7 @@ describe('createV2Setup e2e', () => {
   }, 20_000);
 
   test.each(['off', 'native'] as const)(
-    'an unknown continuation session in lifecycle %s reaches the host refusal with a readable message',
+    'unknown and unrelated continuation targets in lifecycle %s reach native refusal without binding',
     async (mode) => {
       // Mirrors the failing deployment: the PARENT exists and the model
       // invented a child id. The preset executor wrapper reads that child
@@ -5743,7 +5785,7 @@ describe('createV2Setup e2e', () => {
         );
       session.get = async ({ sessionID }: { sessionID: string }) => {
         sessionReads.push(sessionID);
-        return sessionID === 'ses_parent'
+        return sessionID === 'ses_parent' || sessionID === 'ses_other_root'
           ? {
               id: sessionID,
               directory: projectDir,
@@ -5773,6 +5815,10 @@ describe('createV2Setup e2e', () => {
         ): Promise<unknown> => {
           nativeCalls++;
           nativeInputs.push({ ...input });
+          if (input.sessionID === 'ses_other_root')
+            throw new Error(
+              'Session ses_other_root is not a child of the current session',
+            );
           throw new Error(
             `Subagent session not found: ${String(input?.sessionID)}`,
           );
@@ -5829,6 +5875,32 @@ describe('createV2Setup e2e', () => {
         expect(nativeCalls).toBe(1);
         expect(nativeInputs[0]?.sessionID).toBe('ses_unused');
         expect(setKeys).not.toContain('session-preset/v1/ses_unused');
+        // Neither agent inference nor an explicit re-pin is a first turn for
+        // another root in the same directory.
+        for (const selection of [
+          {},
+          { agent: 'explorer', model: 'manual/chosen' },
+        ]) {
+          const id = `call_other_${nativeCalls}`;
+          const input = {
+            sessionID: 'ses_other_root',
+            prompt: 'resume',
+            ...selection,
+          };
+          const otherEvent = { ...event, id, input };
+          await beforeHook(otherEvent);
+          await expect(
+            native.execute(otherEvent.input, {
+              sessionID: event.sessionID,
+              id,
+              signal: new AbortController().signal,
+              progress: async () => {},
+            }),
+          ).rejects.toThrow(
+            'Session ses_other_root is not a child of the current session',
+          );
+          expect(setKeys).not.toContain('session-preset/v1/ses_other_root');
+        }
         if (mode === 'off') {
           // Off never reads a child or writes a preset before/around native.
           expect(sessionReads).toEqual([]);
