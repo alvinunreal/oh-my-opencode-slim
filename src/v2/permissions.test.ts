@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { compilePermissionPolicy } from './permissions';
+import {
+  compilePermissionPolicy,
+  projectPermissionRulesToNamespace,
+} from './permissions';
 import type { V2PermissionRule } from './types';
 
 const allowAll: V2PermissionRule[] = [
@@ -16,6 +19,37 @@ function emittedDecision(
     hostRules: [],
   }).decide(action, resource);
 }
+
+test('namespace projection preserves resource scopes and source order', () => {
+  const source: V2PermissionRule[] = [
+    { action: '*', resource: '*', effect: 'deny' },
+    { action: '*_delete_*', resource: 'public/*', effect: 'allow' },
+    { action: '*_admin_list_*', resource: '*', effect: 'ask' },
+  ];
+  const projected = projectPermissionRulesToNamespace(source, 'github_admin_*');
+  const host = compilePermissionPolicy({
+    baselineRules: [],
+    hostRules: source,
+  });
+  for (const action of [
+    'github_admin_delete_repo',
+    'github_admin_nodelete',
+    'github_admin_list_issues',
+  ]) {
+    for (const resource of ['public/repo', 'private/repo']) {
+      expect(emittedDecision(projected, action, resource)).toBe(
+        host.decide(action, resource),
+      );
+    }
+  }
+  expect(projected[0]).toEqual({ ...source[0], action: 'github_admin_*' });
+  expect(projected.filter((rule) => rule.effect === 'allow')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ resource: 'public/*' })]),
+  );
+  expect(() => projectPermissionRulesToNamespace(source, '*_admin_*')).toThrow(
+    'Unsupported permission namespace ceiling pattern',
+  );
+});
 
 describe('compilePermissionPolicy', () => {
   test('uses last matching baseline and host rules in either order', () => {

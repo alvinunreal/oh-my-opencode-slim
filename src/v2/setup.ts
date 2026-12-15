@@ -1118,25 +1118,30 @@ type PermissionSessionIdentity = {
   state: PermissionIdentityState;
 };
 
+function finalizedPolicyUnreadableError(agent: string, cause: unknown): Error {
+  return new Error(
+    `Finalized host permission policy unreadable for agent '${agent}'; retry after host recovery`,
+    { cause },
+  );
+}
+
 /**
  * Read one agent's ordered permission rules from the host's finalized agent
- * registry (after every transform, including host config rules). Returns
- * undefined when the host does not list the agent; throws on malformed rules
- * so a partial policy is never installed.
+ * registry (after every transform, including host config rules). Throws when
+ * the host does not list the agent or exposes malformed rules, so a partial
+ * policy is never installed.
  */
 async function readFinalizedAgentPermissions(
   agentApi: Partial<Pick<V2Context['agent'], 'list'>> | undefined,
   agent: string,
-): Promise<V2PermissionRule[] | undefined> {
-  if (typeof agentApi?.list !== 'function') return undefined;
-  const response = await agentApi.list();
-  const listed =
-    isRecord(response) && Array.isArray(response.data)
-      ? response.data
-      : response;
-  if (!Array.isArray(listed)) return undefined;
-  const native = listed.find((entry) => isRecord(entry) && entry.id === agent);
-  if (!isRecord(native)) return undefined;
+): Promise<V2PermissionRule[]> {
+  const native = (await listHostAgents(agentApi)).find(
+    ({ id }) => id === agent,
+  );
+  if (!native)
+    throw new Error(
+      `host no longer lists a finalized policy for agent '${agent}'`,
+    );
   const permission = native.permissions;
   if (!Array.isArray(permission)) {
     throw new Error(
@@ -1162,100 +1167,6 @@ async function readFinalizedAgentPermissions(
       effect: rule.effect,
     };
   });
-}
-
-function isPermissionEffect(
-  value: unknown,
-): value is V2PermissionRule['effect'] {
-  return value === 'allow' || value === 'ask' || value === 'deny';
-}
-
-function parseOpenCodePermissionRules(raw: unknown): V2PermissionRule[] {
-  if (isPermissionEffect(raw)) {
-    return [{ action: '*', resource: '*', effect: raw }];
-  }
-  if (Array.isArray(raw)) {
-    return raw.flatMap((entry) =>
-      isRecord(entry) &&
-      typeof entry.action === 'string' &&
-      typeof entry.resource === 'string' &&
-      isPermissionEffect(entry.effect)
-        ? [
-            {
-              action: entry.action,
-              resource: entry.resource,
-              effect: entry.effect,
-            },
-          ]
-        : [],
-    );
-  }
-  if (!isRecord(raw)) return [];
-  const rules: V2PermissionRule[] = [];
-  for (const [tool, value] of Object.entries(raw)) {
-    if (isPermissionEffect(value)) {
-      for (const target of v1PermKeyToV2(tool)) {
-        rules.push({ ...target, effect: value });
-      }
-    } else if (isRecord(value)) {
-      for (const [resource, effect] of Object.entries(value)) {
-        if (!isPermissionEffect(effect)) continue;
-        for (const target of v1PermKeyToV2(tool)) {
-          rules.push({ action: target.action, resource, effect });
-        }
-      }
-    }
-  }
-  return rules;
-}
-
-function readHostConfigPermissionContext(
-  directory: string,
-  agent: string,
-  identities: Readonly<Record<string, string>>,
-): {
-  globalRules: V2PermissionRule[];
-  perAgentRules: V2PermissionRule[];
-} {
-  try {
-    const merged = loadMergedOpenCodeConfig(directory);
-    const globalRules = [
-      ...parseOpenCodePermissionRules(merged.permission),
-      ...parseOpenCodePermissionRules(merged.permissions),
-    ];
-    if (globalRules.length === 0) {
-      return { globalRules: [], perAgentRules: [] };
-    }
-    // Canonical agent rules come before display-alias rules so the visible
-    // agent's own override wins under last-match-wins without leaking back
-    // onto the canonical identity.
-    const candidateNames: string[] = [];
-    for (const [canonical, display] of Object.entries(identities)) {
-      if (
-        display === agent &&
-        canonical !== agent &&
-        !candidateNames.includes(canonical)
-      ) {
-        candidateNames.push(canonical);
-      }
-    }
-    if (!candidateNames.includes(agent)) candidateNames.push(agent);
-    const perAgentRules: V2PermissionRule[] = [];
-    for (const section of [merged.agent, merged.agents]) {
-      if (!isRecord(section)) continue;
-      for (const name of candidateNames) {
-        const entry = section[name];
-        if (!isRecord(entry)) continue;
-        perAgentRules.push(
-          ...parseOpenCodePermissionRules(entry.permission),
-          ...parseOpenCodePermissionRules(entry.permissions),
-        );
-      }
-    }
-    return { globalRules, perAgentRules };
-  } catch {
-    return { globalRules: [], perAgentRules: [] };
-  }
 }
 
 /** Finalized host agent inventory, in native default-first order. */
@@ -1535,7 +1446,10 @@ export function createPermissionRulesBridge(
     }
     const permission = await options.permissionForAgent(agent);
     if (permission === undefined) {
-      throw new Error(`permission policy unavailable for agent '${agent}'`);
+      throw finalizedPolicyUnreadableError(
+        agent,
+        new Error('permission callback resolved no policy'),
+      );
     }
     const rules = Array.isArray(permission)
       ? permission.filter(
@@ -4050,47 +3964,63 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             // Plugin-managed child sessions get their agent's task-policy
             // installed as ordered session-scoped rules at creation
             // (session.update's `permissions` REPLACES the session-scoped
-            // list). Fail-soft inside the bridge; the v1 event dispatch
-            // below never depends on it (capability-absent hosts degrade
-            // with a one-time deterministic warning).
+            // list). Event observation logs failures without blocking the v1
+            // dispatch below; managed child prompt admission rejects unavailable
+            // policies. Hosts without session.update warn once.
             if (permissionRulesBridgeEnabled) {
+              // One successful MCP check per native agent ID per generation.
+              const checkedMcps = new Set<string>();
               permissionRulesBridge = createPermissionRulesBridge(ctx.session, {
                 permissionForAgent: async (agent) => {
                   const registry = finalizedRegistry;
-                  const registered = registry?.nativePolicies[agent]?.rules;
-                  if (!registry || !registered) return registered;
-                  // The host appends global and per-agent config rules AFTER
-                  // plugin agent transforms (#1374), so the registered policy
-                  // lacks them. Session rules are evaluated after agent rules:
-                  // installing the registered policy would override the
-                  // user's globals. Project the finalized agent instead and
-                  // re-apply only plugin-owned ceilings.
+                  if (!registry?.nativePolicies[agent]) return undefined;
+                  if (typeof ctx.agent?.list !== 'function') {
+                    throw new Error(
+                      `Managed child admission for agent '${agent}' requires ctx.agent.list. Use a host that provides it.`,
+                    );
+                  }
+                  // Session rules run after native config (#1374). A stale
+                  // registration snapshot would override the user's restrictions.
+                  let finalized: V2PermissionRule[];
                   try {
                     if (agentRebuild) await agentRebuild;
-                    const finalized = await readFinalizedAgentPermissions(
+                    finalized = await readFinalizedAgentPermissions(
                       ctx.agent,
                       agent,
                     );
-                    if (finalized) {
-                      const hostPermissionContext =
-                        readHostConfigPermissionContext(
-                          directory,
-                          agent,
-                          registry.identities,
-                        );
-                      return registry.compileChildPermissions(
-                        agent,
-                        finalized,
-                        hostPermissionContext,
-                      );
-                    }
                   } catch (err) {
                     log(
-                      '[v2][permission-rules] finalized agent policy unavailable; using registered policy',
+                      '[v2][permission-rules] finalized agent policy unavailable; child session not admitted',
                       { agent, err: String(err) },
                     );
+                    throw finalizedPolicyUnreadableError(agent, err);
                   }
-                  return registered;
+                  if (!checkedMcps.has(agent)) {
+                    try {
+                      const conflicts = registry.overriddenMcpNamespaceGrants(
+                        agent,
+                        finalized,
+                      );
+                      checkedMcps.add(agent);
+                      for (const conflict of conflicts) {
+                        log(
+                          '[v2][permission-rules] finalized host policy overrides registered MCP namespace grant',
+                          {
+                            agent,
+                            ...conflict,
+                            remedy:
+                              'Add a native per-agent grant in opencode.json[c] if intended.',
+                          },
+                        );
+                      }
+                    } catch (err) {
+                      log('[v2][permission-rules] MCP migration check failed', {
+                        agent,
+                        err: String(err),
+                      });
+                    }
+                  }
+                  return registry.compileChildPermissions(agent, finalized);
                 },
                 pluginAgents,
                 requireKnownIdentity: () =>

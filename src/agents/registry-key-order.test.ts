@@ -165,7 +165,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'orchestrator-agent',
     ],
-    sha256: '353fd9b9b3bcf9253fd7466ee4e6417711d290f2c9460fcdcabfa4667cd4c538',
+    sha256: 'e25cd360214848dd3501b9f5046bbfc36fbdea0f3cb48ae4b9dbeb5d2cd9c541',
   },
   'marketplace builtin': {
     keys: [
@@ -177,7 +177,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'writer-agent',
     ],
-    sha256: '94c47a3cfdb8df7aac02a5847611472eddb9632a3efbbae34cf4691c3fb86b82',
+    sha256: '215703c91e3f7529c9c65698a2cc7b99fa3eafdbde699318d97e6279c9241571',
   },
   'orchestrator display alias': {
     keys: [
@@ -189,7 +189,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'orchestrator-agent',
       'Lead',
     ],
-    sha256: 'e6bddaad7f54a0fb832b267fafc56aa651fb2fb8a321aacaf55e3c4b53d99ecf',
+    sha256: 'ea2d7e91c56008bbfbdcc4d4f34231f2ab5fd36fba823a123509ce51aadca1c0',
   },
   'session follow': {
     keys: [
@@ -200,7 +200,7 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'follows-session',
     ],
-    sha256: '547a1bf7f5a53674ee7a268f3bcea0bbcbf784e0a129e6024a4ea5450eb92be8',
+    sha256: 'a9982b323beeb0a2887ad92adee872ecff62d319085cc5a980851a51b3eb89e2',
   },
   'aliased council': {
     keys: [

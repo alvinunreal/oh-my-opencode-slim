@@ -38,6 +38,7 @@ import * as path from 'node:path';
 import type { BundledSkillInfo } from '../cli/custom-skills';
 import { withTuiAttachment } from '../companion/attachment-test-helper';
 import { stateFilePath } from '../companion/manager';
+import * as agentMcps from '../config/agent-mcps';
 import { RuntimeConfig } from '../config/runtime';
 import { acquireMarketplaceLease } from '../marketplace/lease';
 import { MarketplaceStore } from '../marketplace/store';
@@ -278,7 +279,11 @@ function makeMockV2Context(
       reload: async () => {
         for (const cb of agentCallbacks) runAgentTransform(cb);
       },
-      list: async () => [],
+      list: async () =>
+        [...calls.agentDrafts.values()].map((agent) => ({
+          ...structuredClone(agent),
+          id: String(agent.id ?? agent.name ?? ''),
+        })),
     },
     tool: {
       transform: async (cb: (draft: unknown) => void) => {
@@ -454,6 +459,159 @@ describe('createV2Setup e2e', () => {
     await new Promise((resolve) => setTimeout(resolve, ms));
     await flushLoggerForTesting();
   };
+
+  const GITHUB_INVENTORY: ReadonlyArray<
+    readonly [string, Record<string, unknown>]
+  > = [
+    ['github', { type: 'local', codemode: true }],
+    ['github_admin', { type: 'local', codemode: true }],
+    ['personal_github', { type: 'local' }],
+    ['gh_grep', { type: 'remote' }],
+    ['context7', { type: 'remote' }],
+  ];
+  const nativeRule = (
+    action: string,
+    effect: V2PermissionRule['effect'],
+    resource = '*',
+  ): V2PermissionRule => ({ action, resource, effect });
+  const mcpNamespaceWarnings = (): Array<Record<string, unknown>> => {
+    const marker = 'overrides registered MCP namespace grant';
+    return readPluginLog()
+      .split('\n')
+      .filter((line) => line.includes(marker))
+      .map((line) =>
+        JSON.parse(line.slice(line.indexOf(marker) + marker.length)),
+      );
+  };
+
+  /** Exercise finalized native rules through the real setup prompt admission. */
+  async function runPermissionSetup(options: {
+    wayfinder?: Record<string, unknown>;
+    disabledMcps?: string[];
+    inventory?: typeof GITHUB_INVENTORY;
+    globalRules?: V2PermissionRule[];
+    perAgentRules?: V2PermissionRule[];
+    extraRules?: Record<string, readonly V2PermissionRule[]>;
+    readFailure?: 'absent' | 'throw' | 'missing' | 'malformed';
+    failFirstScan?: boolean;
+    sessions: ReadonlyArray<readonly [sessionID: string, agent: string]>;
+  }) {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        companion: { enabled: false },
+        disabled_mcps: options.disabledMcps,
+        agents: {
+          wayfinder: {
+            displayName: 'Wayfinder',
+            model: 'opencode-go/deepseek-v4.1-flash',
+            description: 'GitHub specialist',
+            prompt: 'You are Wayfinder.',
+            mcps: ['github', 'personal_github', 'context7'],
+            skills: [],
+            ...options.wayfinder,
+          },
+          explorer: { mcps: [] },
+        },
+      }),
+    );
+    const { ctx, calls } = makeMockV2Context(projectDir, true, {
+      mcpInventory: options.inventory ?? GITHUB_INVENTORY,
+    });
+    const rules = new Map<string, V2PermissionRule[]>();
+    const agents = new Map(options.sessions);
+    let writes = 0;
+    ctx.session.get = async ({ sessionID }) => ({
+      id: sessionID,
+      parentID: 'ses_parent',
+      agent: agents.get(sessionID),
+      location: { directory: projectDir },
+    });
+    ctx.session.update = async (input) => {
+      if (input.permissions) {
+        writes++;
+        rules.set(input.sessionID, input.permissions);
+      }
+      return {};
+    };
+    ctx.session.switchModel = async () => ({});
+    const hostList = ctx.agent.list;
+    if (options.readFailure === 'absent')
+      Reflect.deleteProperty(ctx.agent, 'list');
+    const cleanup = await createV2Setup()(ctx);
+    // Inject only after registration so the failure is confined to diagnostics.
+    const scan = options.failFirstScan
+      ? spyOn(agentMcps, 'parseList').mockImplementationOnce(() => {
+          throw new Error('MCP diagnostic unavailable');
+        })
+      : undefined;
+    const append = (
+      list: readonly V2PermissionRule[] = [],
+      onlyWayfinder = false,
+    ) => {
+      for (const [id, draft] of calls.agentDrafts) {
+        if (!onlyWayfinder || ['wayfinder', 'Wayfinder'].includes(id)) {
+          draft.permissions = [
+            ...(draft.permissions as V2PermissionRule[]),
+            ...list,
+          ];
+        }
+      }
+    };
+    const prompt = (sessionID: string) => {
+      if (!calls.promptHookCb)
+        throw new Error('session:prompt hook not captured');
+      return calls.promptHookCb({
+        sessionID,
+        messageID: `msg-${sessionID}-${writes}`,
+        prompt: { text: 'list github tools' },
+      });
+    };
+    let failure: Error | undefined;
+    try {
+      append(options.globalRules);
+      append(options.perAgentRules, true);
+      for (const [sessionID, agent] of options.sessions) {
+        append(options.extraRules?.[sessionID]);
+        if (options.readFailure && options.readFailure !== 'absent') {
+          ctx.agent.list = async () => {
+            if (options.readFailure === 'throw')
+              throw new Error('native agent list unavailable');
+            const listed = (await hostList()) as Array<Record<string, unknown>>;
+            if (options.readFailure === 'missing')
+              return listed.filter((item) => item.id !== agent);
+            return listed.map((item) =>
+              item.id === agent
+                ? {
+                    ...item,
+                    permissions: [
+                      ...(item.permissions as V2PermissionRule[]),
+                      { action: 'read', resource: '*', effect: 'sometimes' },
+                    ],
+                  }
+                : item,
+            );
+          };
+        }
+        if (options.readFailure) {
+          failure = await prompt(sessionID).then(
+            () => undefined,
+            (error: Error) => error,
+          );
+          expect(writes).toBe(0); // No stale or partial rules before recovery.
+          ctx.agent.list = hostList;
+        }
+        await prompt(sessionID);
+      }
+      await flushLoggerForTesting();
+      if (scan) expect(scan).toHaveBeenCalledTimes(2);
+      return { rules, writes, failure };
+    } finally {
+      scan?.mockRestore();
+      ctx.agent.list = hostList;
+      await cleanup();
+    }
+  }
 
   beforeEach(async () => {
     originalEnv = { ...process.env };
@@ -3418,200 +3576,246 @@ describe('createV2Setup e2e', () => {
     20_000,
   );
 
-  test.each([
+  const ALIAS_SESSIONS = [
+    ['child-display', 'Wayfinder'],
+    ['child-canonical', 'wayfinder'],
+  ] as const;
+  type Decision = readonly [
+    action: string,
+    resource: string,
+    effect: V2PermissionRule['effect'],
+  ];
+  const githubDeny = nativeRule('github_*', 'deny');
+  const personalDeny = nativeRule('personal_github_*', 'deny');
+  const personalAsk = nativeRule('personal_github_*', 'ask');
+  const contextDeny = nativeRule('context7_*', 'deny');
+  const permissionCases: Array<{
+    name: string;
+    input: Omit<Parameters<typeof runPermissionSetup>[0], 'sessions'> & {
+      sessions?:
+        | typeof ALIAS_SESSIONS
+        | ReadonlyArray<readonly [string, string]>;
+    };
+    warnings?: ReadonlyArray<readonly [string, string, string]>;
+    decisions?: readonly Decision[];
+    perSessionDecisions?: Record<string, readonly Decision[]>;
+    failureCause?: string;
+  }> = [
     {
-      name: 'array global deny preserves per-agent mcps grants across display and canonical identities',
-      opencodeConfig: {
-        permission: [
-          { action: 'github_*', resource: '*', effect: 'deny' },
-          { action: 'gh_grep_*', resource: '*', effect: 'deny' },
-          { action: 'personal_github_*', resource: '*', effect: 'deny' },
+      name: 'global denies stay final across canonical and display identities',
+      input: {
+        globalRules: [
+          githubDeny,
+          personalDeny,
+          nativeRule('gh_grep_*', 'deny'),
         ],
       },
-      expectedWayfinderPersonal: 'allow' as const,
-      overlapping: false,
+      warnings: ['Wayfinder', 'wayfinder'].flatMap((agent) =>
+        ['github', 'personal_github'].map(
+          (mcp) => [agent, mcp, 'deny'] as const,
+        ),
+      ),
+      decisions: [
+        ['github_list_issues', '*', 'deny'],
+        ['personal_github_get_repo', '*', 'deny'],
+        ['gh_grep_search', '*', 'deny'],
+      ],
     },
     {
-      name: 'object global deny preserves granted mcps while explicit per-agent deny still restricts',
-      opencodeConfig: {
-        permission: {
-          'github_*': 'deny',
-          'gh_grep_*': 'deny',
-          'personal_github_*': 'deny',
-        },
-        agents: {
-          wayfinder: {
-            permissions: [
-              { action: 'personal_github_*', resource: '*', effect: 'deny' },
-            ],
-          },
-        },
+      name: 'per-agent deny and ask survive a native global allow',
+      input: {
+        globalRules: [nativeRule('*', 'allow')],
+        perAgentRules: [personalDeny, nativeRule('context7_*', 'ask')],
       },
-      expectedWayfinderPersonal: 'deny' as const,
-      overlapping: false,
+      decisions: [
+        ['github_list_issues', '*', 'allow'],
+        ['personal_github_get_repo', '*', 'deny'],
+        ['context7_query', '*', 'ask'],
+      ],
     },
     {
-      name: 'overlapping action consent survives restored MCP grants on child admission',
-      opencodeConfig: {
-        permission: [
-          { action: 'github_*', resource: '*', effect: 'deny' },
-          { action: 'gh_grep_*', resource: '*', effect: 'deny' },
-          { action: 'personal_github_*', resource: '*', effect: 'deny' },
-          { action: '*_delete_*', resource: 'private/*', effect: 'ask' },
+      name: 'overlapping native resource approvals survive child admission',
+      input: {
+        globalRules: [githubDeny, nativeRule('*_delete_*', 'ask', 'private/*')],
+      },
+      decisions: [
+        ['github_list_issues', '*', 'deny'],
+        ['github_delete_repo', 'private/repo', 'ask'],
+      ],
+    },
+    {
+      name: 'a native per-agent allow preserves the selected nested namespace',
+      input: {
+        wayfinder: { mcps: ['github_admin'] },
+        globalRules: [githubDeny],
+        perAgentRules: [nativeRule('github_admin_*', 'allow')],
+      },
+      warnings: [],
+      decisions: [
+        ['github_list_issues', '*', 'deny'],
+        ['github_admin_list_issues', '*', 'allow'],
+        ['personal_github_get_repo', '*', 'deny'],
+      ],
+    },
+    {
+      name: 'migration warns once per agent but new rules still reach later children',
+      input: {
+        perAgentRules: [
+          githubDeny,
+          personalAsk,
+          nativeRule('context7_*', 'allow'),
         ],
-      },
-      expectedWayfinderPersonal: 'deny' as const,
-      overlapping: true,
-    },
-  ])(
-    '#1989 $name',
-    async ({ opencodeConfig, expectedWayfinderPersonal, overlapping }) => {
-      await mkdir(path.join(projectDir, '.opencode'), { recursive: true });
-      await Bun.write(
-        path.join(projectDir, '.opencode', 'opencode.jsonc'),
-        JSON.stringify(opencodeConfig),
-      );
-      await Bun.write(
-        path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
-        JSON.stringify({
-          companion: { enabled: false },
-          agents: {
-            wayfinder: {
-              displayName: 'Wayfinder',
-              model: 'opencode-go/deepseek-v4.1-flash',
-              description: 'GitHub specialist',
-              prompt: 'You are Wayfinder.',
-              mcps: ['github', 'personal_github'],
-              skills: [],
-            },
-            explorer: { mcps: [] },
-          },
-        }),
-      );
-
-      const globalRules: V2PermissionRule[] = [
-        { action: 'github_*', resource: '*', effect: 'deny' },
-        { action: 'gh_grep_*', resource: '*', effect: 'deny' },
-        { action: 'personal_github_*', resource: '*', effect: 'deny' },
-      ];
-      if (overlapping)
-        globalRules.push({
-          action: '*_delete_*',
-          resource: 'private/*',
-          effect: 'ask',
-        });
-      const { ctx, calls, events } = makeMockV2Context(projectDir);
-      const registered = new Map<string, Record<string, unknown>>();
-      const childUpdates = new Map<string, V2PermissionRule[]>();
-      (
-        ctx.mcp as unknown as {
-          transform: (callback: (draft: unknown) => void) => Promise<{
-            dispose: () => void;
-          }>;
-        }
-      ).transform = async (callback) => {
-        callback({
-          list: () => [
-            ['github', { type: 'local', codemode: true }],
-            ['personal_github', { type: 'local', codemode: true }],
-            ['gh_grep', { type: 'remote' }],
-            ['context7', { type: 'remote' }],
-          ],
-          get: () => undefined,
-          set: () => {},
-          update: () => {},
-          remove: () => {},
-        });
-        return { dispose: () => {} };
-      };
-      ctx.agent.transform = async (callback) => {
-        callback({
-          list: () => [{ id: 'build' }],
-          get: (id: string) =>
-            id === 'build' ? { id, mode: 'primary' } : undefined,
-          update: (
-            id: string,
-            mutate: (draft: Record<string, unknown>) => void,
-          ) => {
-            const draft: Record<string, unknown> = {};
-            mutate(draft);
-            registered.set(id, draft);
-          },
-          default: () => {},
-          remove: () => {},
-        });
-        return { dispose: () => {} };
-      };
-      ctx.session.update = async (input) => {
-        if (input.permissions) {
-          childUpdates.set(input.sessionID, input.permissions);
-        }
-        return {};
-      };
-
-      const cleanup = await createV2Setup()(ctx);
-      try {
-        for (const agent of registered.values()) {
-          const pluginRules = (agent.permissions ?? []) as V2PermissionRule[];
-          agent.permissions = [...pluginRules, ...globalRules];
-        }
-        ctx.agent.list = async () => [...registered.values()] as never;
-
-        for (const [sessionID, agentName] of [
-          ['child-wayfinder-display', 'Wayfinder'],
-          ['child-wayfinder-canonical', 'wayfinder'],
+        extraRules: { 'child-2': [contextDeny] },
+        sessions: [
+          ['child-1', 'wayfinder'],
+          ['child-2', 'wayfinder'],
           ['child-explorer', 'explorer'],
-        ] as const) {
-          events.push({
-            type: 'session.created',
-            data: { sessionID, parentID: 'parent-1989', agent: agentName },
-          });
-          await settlePump();
-          await calls.promptHookCb?.({
-            sessionID,
-            messageID: `msg-${sessionID}`,
-            prompt: { text: 'list github tools' },
-          });
-        }
-
-        for (const [sessionID, agentName] of [
-          ['child-wayfinder-display', 'Wayfinder'],
-          ['child-wayfinder-canonical', 'wayfinder'],
-        ] as const) {
-          const sessionRules = childUpdates.get(sessionID);
-          expect(sessionRules).toBeDefined();
-          const policy = compilePermissionPolicy({
-            baselineRules: (registered.get(agentName)?.permissions ??
-              []) as V2PermissionRule[],
-            hostRules: sessionRules ?? [],
-          });
-          expect(policy.decide('github_list_issues', '*')).toBe(
-            overlapping ? 'deny' : 'allow',
-          );
-          expect(policy.decide('github_delete_repo', 'private/repo')).toBe(
-            overlapping ? 'ask' : 'allow',
-          );
-          expect(policy.decide('personal_github_get_repo', '*')).toBe(
-            expectedWayfinderPersonal,
-          );
-          expect(policy.decide('gh_grep_search', '*')).toBe('deny');
-          expect(policy.decide('context7_query', '*')).toBe('deny');
-        }
-
-        const explorerSessionRules = childUpdates.get('child-explorer');
-        expect(explorerSessionRules).toBeDefined();
-        const explorerPolicy = compilePermissionPolicy({
-          baselineRules: (registered.get('explorer')?.permissions ??
-            []) as V2PermissionRule[],
-          hostRules: explorerSessionRules ?? [],
-        });
-        expect(explorerPolicy.decide('github_list_issues', '*')).toBe('deny');
-        expect(explorerPolicy.decide('personal_github_get_repo', '*')).toBe(
-          'deny',
+        ],
+      },
+      warnings: [
+        ['wayfinder', 'github', 'deny'],
+        ['wayfinder', 'personal_github', 'ask'],
+      ],
+      perSessionDecisions: {
+        'child-1': [
+          ['github_list_issues', '*', 'deny'],
+          ['personal_github_get_repo', '*', 'ask'],
+          ['context7_query', '*', 'allow'],
+        ],
+        'child-2': [['context7_query', '*', 'deny']],
+        'child-explorer': [
+          ['github_list_issues', '*', 'deny'],
+          ['personal_github_get_repo', '*', 'deny'],
+        ],
+      },
+    },
+    {
+      name: 'a failed migration scan leaves permissions intact and retries once successfully',
+      input: {
+        failFirstScan: true,
+        perAgentRules: [githubDeny],
+        sessions: [
+          ['first', 'wayfinder'],
+          ['second', 'wayfinder'],
+          ['third', 'wayfinder'],
+        ],
+        extraRules: { second: [personalAsk] },
+      },
+      warnings: [
+        ['wayfinder', 'github', 'deny'],
+        ['wayfinder', 'personal_github', 'ask'],
+      ],
+      decisions: [['github_list_issues', '*', 'deny']],
+    },
+    {
+      name: 'owner denials are not native override warnings',
+      input: {
+        wayfinder: { permission: { 'github_*': 'deny' } },
+        perAgentRules: [githubDeny, personalDeny],
+        sessions: [['child-owner', 'wayfinder']],
+      },
+      warnings: [['wayfinder', 'personal_github', 'deny']],
+      decisions: [['github_list_issues', '*', 'deny']],
+    },
+    {
+      name: 'disabled or excluded namespaces do not warn',
+      input: {
+        disabledMcps: ['github'],
+        inventory: [
+          ['github', {}],
+          ['personal_github', { disabled: true }],
+          ['context7', {}],
+        ],
+        perAgentRules: [githubDeny, personalAsk],
+        sessions: [['child-disabled', 'wayfinder']],
+      },
+      warnings: [],
+    },
+    {
+      name: 'single-tool and resource restrictions are not namespace warnings',
+      input: {
+        globalRules: [
+          nativeRule('github_delete_repo', 'ask', 'private/*'),
+          nativeRule('github_list_issues', 'deny'),
+        ],
+        sessions: [['child-narrow', 'wayfinder']],
+      },
+      warnings: [],
+      decisions: [
+        ['github_list_issues', '*', 'deny'],
+        ['github_delete_repo', 'private/repo', 'ask'],
+        ['github_get_repo', '*', 'allow'],
+      ],
+    },
+    {
+      name: 'a host without agent.list reports the missing capability',
+      input: {
+        readFailure: 'absent',
+        sessions: [['child-no-list', 'explorer']],
+        globalRules: [contextDeny],
+      },
+      decisions: [['context7_query_docs', '*', 'deny']],
+    },
+    ...(['throw', 'missing', 'malformed'] as const).map((readFailure) => ({
+      name: `unreadable finalized policy (${readFailure}) blocks then retries`,
+      input: {
+        readFailure,
+        sessions: [['ses_permission_retry', 'explorer']] as const,
+        extraRules: { ses_permission_retry: [contextDeny] },
+      },
+      failureCause:
+        readFailure === 'throw'
+          ? 'native agent list unavailable'
+          : readFailure === 'missing'
+            ? "host no longer lists a finalized policy for agent 'explorer'"
+            : "native agent 'explorer' exposed a malformed permission rule",
+      decisions: [['context7_query_docs', '*', 'deny']] as const,
+    })),
+  ];
+  test.each(permissionCases)(
+    'child permission admission: $name',
+    async ({
+      input,
+      warnings,
+      decisions = [],
+      perSessionDecisions = {},
+      failureCause,
+    }) => {
+      const sessions = input.sessions ?? ALIAS_SESSIONS;
+      const result = await runPermissionSetup({ ...input, sessions });
+      expect(result.writes).toBe(sessions.length);
+      if (input.readFailure === 'absent') {
+        expect(result.failure?.message).toContain('requires ctx.agent.list');
+        expect(result.failure?.message).not.toContain('retry');
+      } else if (input.readFailure) {
+        if (!result.failure)
+          throw new Error('child admitted without a readable policy');
+        expect(result.failure.message).toBe(
+          "Finalized host permission policy unreadable for agent 'explorer'; retry after host recovery",
         );
-        expect(explorerPolicy.decide('gh_grep_search', '*')).toBe('deny');
-      } finally {
-        await cleanup();
+        expect((result.failure.cause as Error).message).toBe(failureCause);
+      }
+      if (warnings) {
+        const diagnostics = mcpNamespaceWarnings();
+        expect(
+          diagnostics.map(({ agent, mcp, effect }) => [agent, mcp, effect]),
+        ).toEqual(warnings);
+        for (const diagnostic of diagnostics)
+          expect(diagnostic.remedy).toContain('opencode.json[c]');
+      }
+      for (const [sessionID] of sessions) {
+        const rules = result.rules.get(sessionID);
+        expect(rules).toBeDefined();
+        const policy = compilePermissionPolicy({
+          baselineRules: rules ?? [],
+          hostRules: [],
+        });
+        for (const [action, resource, effect] of [
+          ...decisions,
+          ...(perSessionDecisions[sessionID] ?? []),
+        ]) {
+          expect(policy.decide(action, resource)).toBe(effect);
+        }
       }
     },
     20_000,
@@ -4512,6 +4716,9 @@ describe('createV2Setup e2e', () => {
     };
 
     const cleanup = await createV2Setup()(ctx);
+    ctx.agent.list = async () => [
+      { id: 'explorer', permissions: registeredRules },
+    ];
     try {
       events.push({
         type: 'session.created',
@@ -4530,7 +4737,28 @@ describe('createV2Setup e2e', () => {
         expect.objectContaining({ action: 'host-only_*', effect: 'deny' }),
       );
       expect(childUpdates).toHaveLength(1);
-      expect(childUpdates[0]?.permissions).toEqual(registeredRules);
+      const registeredPolicy = compilePermissionPolicy({
+        baselineRules: registeredRules as V2PermissionRule[],
+        hostRules: [],
+      });
+      const childPolicy = compilePermissionPolicy({
+        baselineRules: registeredRules as V2PermissionRule[],
+        hostRules: childUpdates[0]?.permissions as V2PermissionRule[],
+      });
+      for (const action of [
+        'host-only_search',
+        'context7_query',
+        'gh_grep_search',
+        'read',
+        'subagent',
+      ]) {
+        for (const resource of ['*', 'src/index.ts', 'explorer']) {
+          expect(childPolicy.decide(action, resource)).toBe(
+            registeredPolicy.decide(action, resource),
+          );
+        }
+      }
+      expect(childPolicy.decide('host-only_search', '*')).toBe('deny');
     } finally {
       await cleanup();
     }
@@ -5001,6 +5229,12 @@ describe('createV2Setup e2e', () => {
     setupCtx.session.update = async (input) => {
       childUpdates.push(input);
     };
+    ctx.agent.list = async () => [
+      {
+        ...structuredClone(packageAgent ?? {}),
+        id: 'v2-marketplace-agent',
+      },
+    ];
 
     const cleanup = await createV2Setup()(ctx);
     try {
@@ -5079,7 +5313,26 @@ describe('createV2Setup e2e', () => {
         await Bun.sleep(10);
       }
       expect(childUpdates).toHaveLength(1);
-      expect(childUpdates[0]?.permissions).toEqual(packageRules);
+      const packagePolicy = compilePermissionPolicy({
+        baselineRules: packageRules as V2PermissionRule[],
+        hostRules: [],
+      });
+      const initialChildPolicy = compilePermissionPolicy({
+        baselineRules: packageRules as V2PermissionRule[],
+        hostRules: childUpdates[0]?.permissions as V2PermissionRule[],
+      });
+      for (const [action, resource] of [
+        ['read', 'src/index.ts'],
+        ['edit', 'src/index.ts'],
+        ['subagent', 'explorer'],
+        ['package-mcp_search', '*'],
+        ['host-only-mcp_search', '*'],
+        ['explicit-typo_search', '*'],
+      ] as const) {
+        expect(initialChildPolicy.decide(action, resource)).toBe(
+          packagePolicy.decide(action, resource),
+        );
+      }
       expect(childUpdates[0]?.permissions).toContainEqual(
         expect.objectContaining({ action: '*', resource: '*', effect: 'deny' }),
       );
@@ -5260,6 +5513,8 @@ describe('createV2Setup e2e', () => {
     let deferredMcpTransform: ((draft: unknown) => void) | undefined;
     let deferredAgentTransform: ((draft: unknown) => void) | undefined;
     const childUpdates: Array<Record<string, unknown>> = [];
+    const finalizedAgents = new Map<string, Record<string, unknown>>();
+    let hostFinalized = false;
     mcp.transform = async (callback) => {
       deferredMcpTransform = callback;
       return { dispose: () => calls.disposed.push('mcp.transform') };
@@ -5269,7 +5524,10 @@ describe('createV2Setup e2e', () => {
       return { dispose: () => calls.disposed.push('agent.transform') };
     };
     agent.list = async () => {
-      throw new Error('setup must not materialize the agent registry');
+      if (!hostFinalized) {
+        throw new Error('setup must not materialize the agent registry');
+      }
+      return [...finalizedAgents.values()];
     };
     (
       ctx.session as unknown as {
@@ -5322,6 +5580,7 @@ describe('createV2Setup e2e', () => {
         ) => {
           const draft: Record<string, unknown> = {};
           project(draft);
+          finalizedAgents.set(name, draft);
           if (name === 'explorer') {
             calls.agentUpdates.push({ id: name });
             (calls as unknown as { explorerRules?: unknown }).explorerRules =
@@ -5351,6 +5610,7 @@ describe('createV2Setup e2e', () => {
       ).toContainEqual(
         expect.objectContaining({ action: 'host-only_*', effect: 'deny' }),
       );
+      hostFinalized = true;
       await flushLoggerForTesting();
       expect(readPluginLog()).toContain('[v2] agents registered {"count":5}');
       expect(await earlyPrompt).toMatchObject({

@@ -410,6 +410,15 @@ to those values or pattern maps. On V2, Slim maps `bash` to native `shell` and
 `task` to native `subagent`; `execute` is the separate Code Mode dispatcher.
 Allowing it does not grant its inner tools. Unknown/MCP action keys pass through.
 
+OpenCode appends native global and per-agent `permission`/`permissions` from
+`opencode.json[c]` after Slim registers its agents (last matching rule wins).
+Configure conflicting decisions there rather than duplicating them in Slim:
+a native deny or `ask` is never relaxed by a Slim grant or `mcps` selection;
+a native allow can override a Slim deny at the agent-config level.
+OMOS-managed children and Marketplace packages also apply compiled ceilings,
+which may be stricter, including tightening an ask to deny. Explicit session
+rules and managed policies remain later host layers.
+
 **Key order is precedence: last matching rule wins.** Put the wildcard base
 first and specific exceptions after it:
 
@@ -431,6 +440,8 @@ lift an inherited deny, name the action explicitly. Such inherited pattern
 maps retain their order, with looser entries raised to the later wildcard's
 restriction. Nested maps use the same rule against their own `*`; the base's
 wildcard stays its fallback. This is not a blanket permission-widening merge.
+These rules order Slim's own config layers only; OpenCode's native config is
+applied after agent registration as described above.
 
 `read`, `edit`, `glob`, `grep`, `list`, `bash`, `task`, `external_directory`,
 `lsp` and `skill` support patterns. `todowrite`, `question`, `webfetch`,
@@ -443,9 +454,10 @@ apply at their own execution seams.
 
 1. Explicit `permission` supplies the base.
 2. Resolved `skills` grants own `permission.skill`; global disables still win.
-3. MCP selections fill only missing `<mcp>_*` keys; explicit action entries win.
-4. Native host rules and role/package capability ceilings can further restrict
-   the resulting grants.
+3. MCP selections fill missing `<mcp>_*` defaults after a leading `*` base,
+   before named rules. Explicit entries retain their order and precedence.
+4. OpenCode appends native rules after registration; compiled child/package
+   ceilings may further restrict them. See the native precedence above.
 
 Use Skills/MCP arrays for those selections and permission rules for file,
 shell, delegation and other actions. See [MCPs](mcps.md) and

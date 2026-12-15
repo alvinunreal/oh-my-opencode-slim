@@ -40,6 +40,11 @@ function makeCtx(
 ) {
   const commandAdds: Array<{ name: string }> = [];
   const removedAgents: string[] = [];
+  // Simulated host final state: agents registered through the transform draft
+  // stay in the registry, so `ctx.agent.list()` reports the real roster
+  // (id + finalized permissions) a supported host exposes after registration.
+  // Registration without that read-back is not a host.
+  const agentDrafts = new Map<string, Record<string, unknown>>();
   const toolUpdates: Array<{ id: string; description?: unknown }> = [];
   const beforeHooks: Array<(event: never) => Promise<void>> = [];
   const subagentTools: Array<Record<string, unknown>> = [];
@@ -96,20 +101,26 @@ function makeCtx(
       transform: async (cb: (draft: unknown) => void) => {
         cb({
           list: () => [],
-          get: () => undefined,
+          get: (id: string) => agentDrafts.get(id),
           default: () => {},
-          update: (_id: string, fn: (agent: unknown) => void) => {
-            commandAdds.length;
-            fn({});
+          update: (id: string, fn: (agent: unknown) => void) => {
+            const agent: Record<string, unknown> = agentDrafts.get(id) ?? {};
+            fn(agent);
+            agentDrafts.set(id, agent);
           },
           remove: (id: string) => {
             removedAgents.push(id);
+            agentDrafts.delete(id);
           },
         });
         return reg('agent.transform');
       },
       reload: async () => ({}),
-      list: async () => [],
+      list: async () =>
+        [...agentDrafts.values()].map((agent) => ({
+          ...agent,
+          id: String(agent.id ?? agent.name ?? ''),
+        })),
     },
     tool: {
       transform: async (cb: (draft: unknown) => void) => {

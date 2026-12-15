@@ -1541,7 +1541,7 @@ describe('createPermissionRulesBridge', () => {
     );
     await expect(
       bridge.ensurePromptPermission('ses_child_missing_policy'),
-    ).rejects.toThrow('permission policy unavailable');
+    ).rejects.toThrow('Finalized host permission policy unreadable');
     await bridge.observeSessionCreated(
       makeChildCreatedEvent({ sessionID: 'ses_child_missing_policy' }),
     );
