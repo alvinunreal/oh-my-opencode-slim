@@ -695,6 +695,38 @@ describe('tui-state persistence', () => {
     expect(snapshot.reusableByAgent).toEqual({});
   });
 
+  test('parseSnapshot drops malformed model/session records', () => {
+    const filePath = getTuiStatePath(tempDir);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        updatedAt: Date.now(),
+        agentModels: 'not-an-object',
+        agentVariants: { oracle: 42, fixer: 'high' },
+        activeSessions: 'not-an-object',
+      }),
+    );
+
+    const snapshot = readTuiSnapshot(tempDir);
+    expect(snapshot.agentModels).toEqual({});
+    expect(snapshot.agentVariants).toEqual({ fixer: 'high' });
+    expect(snapshot.activeSessions).toEqual({});
+
+    // A malformed activeSessions section must not crash later activity
+    // recording (assigning into a string primitive throws).
+    expect(() =>
+      recordTuiAgentActivity(
+        { sessionID: 'ses_1', agentName: 'oracle', active: true },
+        tempDir,
+      ),
+    ).not.toThrow();
+    expect(readTuiSnapshot(tempDir).activeSessions).toEqual({
+      ses_1: 'oracle',
+    });
+  });
+
   test('snapshotSectionsEqual includes reusableByAgent', () => {
     const base = readTuiSnapshot(tempDir);
     const sameAgentModels = readTuiSnapshot(tempDir);
