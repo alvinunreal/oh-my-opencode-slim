@@ -51,7 +51,12 @@ export function findOwnedPackageJson(
     const manifestPath = path.join(directory, 'package.json');
     if (fs.existsSync(manifestPath)) {
       try {
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+        // Strip a UTF-8 BOM (RFC 8259 permits one) so JSON.parse does not
+        // choke on a manifest saved by a Windows editor, matching the
+        // config readers in src/config/jsonc.ts and loader.ts.
+        const manifest = JSON.parse(
+          fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''),
+        ) as {
           name?: unknown;
           version?: unknown;
         };
