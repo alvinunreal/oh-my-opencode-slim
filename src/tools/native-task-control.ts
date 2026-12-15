@@ -251,11 +251,14 @@ function permissionRequestOf(
 }
 
 function shorten(value: string, max = PENDING_PERMISSION_TEXT_LIMIT): string {
-  // Slice before normalizing so an unbounded host string cannot cost an
-  // unbounded allocation just to print a bounded tail.
-  const limit = 2 * max;
-  const text = value.slice(0, limit).replace(/\s+/g, ' ').trim();
-  if (!text || (text.length <= max && value.length <= limit)) return text;
+  // Skip leading whitespace without allocating an unbounded trimmed string.
+  const nonSpace = /\S/g;
+  const start = value.search(nonSpace);
+  if (start < 0) return '';
+  const end = start + 2 * max;
+  const text = value.slice(start, end).replace(/\s+/g, ' ').trim();
+  nonSpace.lastIndex = end;
+  if (text.length <= max && !nonSpace.test(value)) return text;
   return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/u, '')}…`;
 }
 
@@ -433,13 +436,18 @@ async function searchChildren(
   }
 
   const lines: string[] = [];
+  let skippedInvalid = false;
   for (const child of page.data) {
+    // Host IDs require only ^ses; Slim filters usable IDs more strictly below.
     if (
       !isRecord(child) ||
       typeof child.id !== 'string' ||
-      !isRecord(child.time)
+      !child.id.startsWith('ses') ||
+      !isRecord(child.time) ||
+      Array.isArray(child.time)
     ) {
-      throw new Error('session.list returned an invalid session');
+      skippedInvalid = true;
+      continue;
     }
     if (child.parentID !== parentID || child.time.archived !== undefined) {
       continue;
@@ -461,6 +469,12 @@ async function searchChildren(
     const agent = typeof child.agent === 'string' ? shorten(child.agent) : '';
     const title = typeof child.title === 'string' ? shorten(child.title) : '';
     lines.push(`${child.id} ${agent || '?'} ${title || '(untitled)'}`);
+  }
+  if (skippedInvalid) {
+    if (!lines.length) {
+      throw new Error('session.list returned an invalid session');
+    }
+    lines.unshift('Warning: Results incomplete; invalid sessions skipped.');
   }
   // Even a final nonempty page can carry a next cursor.
   if (page.data.length === CHILD_SEARCH_LIMIT) {

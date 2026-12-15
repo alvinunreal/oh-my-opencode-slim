@@ -439,7 +439,11 @@ describe('native task controls', () => {
       String(await task_status.execute({ search }, v2Context));
     data[0].title = `${'a'.repeat(118)}😀x`;
     data[1].title = `${'a'.repeat(112)}${' '.repeat(15)}follow-up`;
-    data[2].title = ' '.repeat(10_000);
+    const padding = ' \t\n'.repeat(10_000);
+    data[2].title = padding;
+    const exactTitle = `${'a'.repeat(118)}😀`;
+    data[3].agent = `${padding}fixer${padding}`;
+    data[3].title = `${padding}${exactTitle}${padding}`;
     const short = await browse();
     expect(list.mock.calls).toEqual([
       [{ parentID: 'ses_parent', archived: false, search: '', limit: 50 }],
@@ -447,6 +451,7 @@ describe('native task controls', () => {
     expect(short).toContain(`${data[0].id} fixer ${'a'.repeat(118)}…`);
     expect(short).toContain(`${data[1].id} fixer ${'a'.repeat(112)} follow…`);
     expect(short).toContain(`${data[2].id} fixer (untitled)`);
+    expect(short.split('\n')[3]).toBe(`${data[3].id} fixer ${exactTitle}`);
     expect(short).toContain(data[49].id);
     expect(short).toContain('may');
     expect(short).not.toContain('truncated');
@@ -462,6 +467,42 @@ describe('native task controls', () => {
     for (const [i, row] of rows.entries()) {
       expect(row).toStartWith(`${data[i].id} fixer 界`);
       expect(row).toEndWith('…');
+    }
+
+    // The warning must displace a row rather than exceed the byte cap.
+    data[0].agent = 'a'.repeat(40);
+    list.mockResolvedValueOnce({ data: [...data.slice(0, 49), null] });
+    const partial = await browse();
+    expect(partial).toStartWith('Warning: Results incomplete;');
+    expect(partial).toEndWith('… Results truncated; narrow search.');
+    expect(Buffer.byteLength(partial)).toBeLessThanOrEqual(4096);
+  });
+
+  test('search skips invalid sessions only when it can return children', async () => {
+    const child = { id: 'ses_b', parentID: 'ses_parent', time: {} };
+    let data: unknown[] = [
+      null,
+      child,
+      { id: 'ses_bad' },
+      { ...child, id: 'ses_a' },
+    ];
+    const list = async () => ({ data });
+    const { task_status } = createNativeTaskControlTools({
+      input: buildPluginInput({ session: { list } } as never) as never,
+    });
+    const search = () => task_status.execute({ search: '' }, v2Context);
+    expect((await search()).split('\n')).toEqual([
+      'Warning: Results incomplete; invalid sessions skipped.',
+      'ses_b ? (untitled)',
+      'ses_a ? (untitled)',
+    ]);
+
+    const filtered = Array(49).fill({ ...child, parentID: 'ses_other' });
+    for (const bad of [null, { ...child, id: '' }, { ...child, time: [] }]) {
+      data = [bad, ...filtered];
+      await expect(search()).rejects.toThrow(
+        'session.list returned an invalid session',
+      );
     }
   });
 

@@ -104,10 +104,14 @@ child-only `task_report`. `mode: "off"` registers no OMOS task tools.
 
 If compaction dropped the ID for a follow-up, use `task_status({search: "webhook"})`
 to search child titles or `task_status({search: ""})` to browse recent children.
-The host filters by title and parent before returning up to 50 unarchived
-direct children. Slim omits automation and Code Mode workers and returns at
-most 4 KiB of IDs, agents and titles. Narrow the search if the list is cut
-short. A match neither selects nor resumes a child.
+The host filters unarchived direct children by title before applying the
+50-row limit. Slim then hides automation and Code Mode workers without fetching
+another page. If all 50 are internal workers, browsing shows only a prompt to
+narrow the search. Search by part of the title to reach older children.
+
+The candidate list fits in 4 KiB and shows IDs, agents and titles. If a page
+contains malformed records, Slim returns the usable matches with one warning
+or reports an error if none remain. A match neither selects nor resumes a child.
 
 When you know the ID, skip the search. Pass `sessionID` **instead of** `search`.
 Status, cancellation and permission replies verify ownership by exact ID.
