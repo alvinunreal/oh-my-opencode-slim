@@ -49,6 +49,15 @@ Inherited models retain their saved variant, and each agent appears once
 under its display name. In root sessions, the main-agent model row follows
 the native model picker.
 
+An explicit `model` on a native `subagent` call takes precedence. If an
+active child uses a different provider or model from the one shown on its
+row, the sidebar adds a `! live` line with the observed model. This can
+also happen during fallback. The line disappears when the child is idle.
+For a named preset, the plugin logs `subagent model override` after a
+successful submission with a different explicit model. The entry includes
+the call ID, preset model and requested model. Changing only the variant
+does not trigger a warning.
+
 The sidebar's single `Preset` row shows the preset the displayed session
 uses. When the session is bound to a different preset than the global
 default, the default follows in muted text: `Preset cheap · default

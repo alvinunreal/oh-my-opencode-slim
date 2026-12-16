@@ -3890,14 +3890,17 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                           : {}),
                       };
                   }
-                  const model = explicitModel
-                    ? undefined
-                    : resolveDelegatedModel?.({
-                        agentType,
-                        parentSessionID,
-                        bundle,
-                        ...(parentModel ? { parentModel } : {}),
-                      });
+                  // Keep the preset choice for comparison even when the caller
+                  // supplies the model. Only implicit calls receive it below.
+                  const model =
+                    explicitModel && !bundle?.presetName
+                      ? undefined
+                      : resolveDelegatedModel?.({
+                          agentType,
+                          parentSessionID,
+                          bundle,
+                          ...(parentModel ? { parentModel } : {}),
+                        });
                   rememberCapture(key, {
                     bundle,
                     explicitModel,
