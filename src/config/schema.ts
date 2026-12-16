@@ -979,7 +979,7 @@ const RawPluginConfigSchema = z
       .array(z.string())
       .optional()
       .describe(
-        'Skill names to disable completely. Disabled skills are not granted to agents, even when referenced by presets or agent overrides.',
+        'Bundled skill names to omit from registration. To deny a skill ID from every source, including user and plugin skills, add an OpenCode policy: { action: "skill.use", resource: "<id>", effect: "deny" }.',
       ),
     autoinvoke_skills: z
       .union([
@@ -1005,7 +1005,7 @@ const RawPluginConfigSchema = z
       .describe(
         'Slash-command names to disable completely. Valid values: ' +
           DISABLED_COMMANDS_VALUES.join(', ') +
-          '. Disabled commands are neither registered nor intercepted at execution time, so a user-defined command with the same name is left untouched. The /reflect command is also disabled when "reflect" is listed in disabled_skills. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
+          ". Disabled commands are neither registered nor intercepted at execution time, so a user-defined command with the same name is left untouched. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer's list still applies.",
       ),
     // Multiplexer config
     multiplexer: MultiplexerConfigSchema.optional(),

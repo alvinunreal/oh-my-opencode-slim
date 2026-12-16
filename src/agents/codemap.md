@@ -66,7 +66,7 @@ const protoSubAgents = Object.entries(SUBAGENT_FACTORIES)
 const builtInSubAgents = protoSubAgents.map((agent) => {
   const override = getOverrideFromAgents(config, agent.name);
   if (override) applyOverrides(agent, override);
-  applyDefaultPermissions(agent, registeredTools, override?.skills, runtime);
+  applyDefaultPermissions(agent, registeredTools, override?.skills);
   return agent;
 });
 
@@ -76,7 +76,7 @@ const orchestrator = createOrchestratorAgent(
   orchestratorPrompts.prompt,
   orchestratorPrompts.appendPrompt,
 );
-applyDefaultPermissions(orchestrator, orchestratorOverride?.skills, config?.disabled_skills);
+applyDefaultPermissions(orchestrator, registeredTools, orchestratorOverride?.skills, true);
 
 // 4. Collect display names and inject into orchestrator prompt
 const displayNameMap = new Map<string, string>();

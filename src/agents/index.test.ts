@@ -1171,6 +1171,29 @@ describe('skill permissions', () => {
     expect(skillPerm?.clonedeps).toBe('allow');
   });
 
+  test('disabled_skills does not add per-agent skill denies', () => {
+    const agents = createAgents(
+      runtimeFor({
+        disabled_skills: ['codemap', 'external-skill'],
+        agents: { fixer: { skills: ['codemap'] } },
+      }),
+    );
+    const orchestrator = permissionsOf(agents, 'orchestrator').skill as Record<
+      string,
+      string
+    >;
+    const fixer = permissionsOf(agents, 'fixer').skill as Record<
+      string,
+      string
+    >;
+
+    expect(orchestrator['*']).toBe('allow');
+    expect(orchestrator.codemap).toBe('allow');
+    expect(orchestrator['external-skill']).toBeUndefined();
+    expect(fixer.codemap).toBe('allow');
+    expect(fixer['external-skill']).toBeUndefined();
+  });
+
   test('fixer does not get codemap skill allowed by default', () => {
     const agents = createAgents(runtimeFor());
     const fixer = agents.find((a) => a.name === 'fixer');

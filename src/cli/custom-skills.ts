@@ -2,10 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
 } from 'node:fs';
 import { basename, join, relative } from 'node:path';
@@ -116,10 +114,8 @@ export function buildBundledSkillInfos(
 }
 
 export interface LegacySkillCleanupResult {
-  /** Customized/conflict copies kept — they shadow the in-process registration. */
+  /** Customized/conflict copies kept in place. */
   kept: string[];
-  /** Disabled customized/conflict copies moved outside the host skill scan. */
-  backedUp: string[];
   /** Legacy state dir existed but the manifest was unreadable. */
   manifestUnreadable: boolean;
 }
@@ -179,17 +175,14 @@ function legacySkillHash(dir: string): string {
  * its staging dirs, and the managed skill copies it tracked). The host loads
  * skills straight from the skills directory, so stale managed copies would
  * keep loading and shadow the in-process registrations. User-authored skills
- * are not tracked in the manifest and are never touched. Customized copies of
- * ENABLED skills are kept (user edits win); customized copies of DISABLED
- * skills are renamed aside so they stop shadowing while the data survives.
+ * are not tracked in the manifest and are never touched. Customized or
+ * conflict copies are kept so user edits win.
  */
 export function removeLegacySkillSyncState(
   configDir = getConfigDir(),
-  disabled: readonly string[] = [],
 ): LegacySkillCleanupResult {
   const result: LegacySkillCleanupResult = {
     kept: [],
-    backedUp: [],
     manifestUnreadable: false,
   };
   const legacyDir = legacySkillSyncDirectory(configDir);
@@ -207,7 +200,6 @@ export function removeLegacySkillSyncState(
     return result;
   }
   const skillsDir = join(configDir, 'skills');
-  const disabledSet = new Set(disabled);
   for (const [name, entry] of Object.entries(entries)) {
     // Reject directory aliases as well as path traversal from JSON names.
     if (!name || name === '.' || name === '..' || basename(name) !== name) {
@@ -224,19 +216,6 @@ export function removeLegacySkillSyncState(
         legacySkillHash(dir) !== entry.lastManagedHash;
     } catch {
       // Never remove a skill whose contents cannot be verified.
-    }
-    if (customized && disabledSet.has(name)) {
-      try {
-        const backupDir = join(configDir, '.oh-my-opencode-slim-skill-backups');
-        const backup = join(backupDir, name);
-        mkdirSync(backupDir, { recursive: true });
-        if (existsSync(backup)) throw new Error('Skill backup already exists');
-        renameSync(dir, backup);
-        result.backedUp.push(name);
-      } catch {
-        result.kept.push(name);
-      }
-      continue;
     }
     if (customized) {
       result.kept.push(name);

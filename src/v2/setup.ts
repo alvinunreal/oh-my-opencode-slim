@@ -2580,7 +2580,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           'Marketplace agents require session model request hooks',
         );
       }
-      registryBridge.setMarketplaceSkillReader(async () => {
+      registryBridge.setNativeSkillReader(async () => {
         if (typeof ctx.skill?.list !== 'function') {
           throw new Error('Native skill inventory unavailable');
         }
@@ -3247,19 +3247,15 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 });
                 if (!legacyMigrated) {
                   try {
-                    const legacy = removeLegacySkillSyncState(
-                      undefined,
-                      disabled,
-                    );
+                    const legacy = removeLegacySkillSyncState();
                     // Latch only on success: a throwing cleanup is transient and
                     // must be retried by a later rebuild. An unreadable manifest
                     // returns normally, so it still latches and is not retried.
                     legacyMigrated = true;
-                    if (legacy.kept.length > 0 || legacy.backedUp.length > 0) {
-                      log(
-                        '[v2] legacy skill copies: kept customized (shadow the in-process registration), backed up disabled',
-                        { kept: legacy.kept, backedUp: legacy.backedUp },
-                      );
+                    if (legacy.kept.length > 0) {
+                      log('[v2] legacy skill copies: kept customized', {
+                        kept: legacy.kept,
+                      });
                     }
                     if (legacy.manifestUnreadable) {
                       log(

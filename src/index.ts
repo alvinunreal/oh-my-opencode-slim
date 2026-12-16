@@ -705,10 +705,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     const delegation = delegationWording();
     // Slash-command hooks are lifecycle-independent, but disabled commands
     // need neither a handler nor its captured state.
-    const commandOptions = {
-      disabledCommands: runtime.disabledCommands,
-      disabledSkills: runtime.disabledSkills,
-    };
+    const commandOptions = { disabledCommands: runtime.disabledCommands };
     if (isCommandEnabled('deepwork', commandOptions)) {
       // Dynamically loaded: the command bundles the deepwork SKILL.md text,
       // so a disabled command must not pay for it.
@@ -717,7 +714,13 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
     if (isCommandEnabled('reflect', commandOptions)) {
       const { createReflectCommandHook } = await import('./hooks/reflect');
-      reflectCommandHook = createReflectCommandHook();
+      reflectCommandHook = createReflectCommandHook(async () => {
+        try {
+          return (await readNativeSkillIds()).includes('reflect');
+        } catch {
+          return false;
+        }
+      });
     }
     agentDefs = createAgents(runtime, {
       projectDirectory: ctx.directory,
@@ -1045,13 +1048,13 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   // package IDs are ignored. An empty per-preset activation list instead
   // keeps management tools registered and resolves their service on use.
   const marketplaceEnabled = runtime.marketplaceEnabled;
-  let marketplaceSkillReader = async (): Promise<readonly string[]> => {
+  let nativeSkillReader = async (): Promise<readonly string[]> => {
     throw new Error('Native skill inventory unavailable');
   };
-  const readMarketplaceSkillIds = async (): Promise<readonly string[]> => {
+  const readNativeSkillIds = async (): Promise<readonly string[]> => {
     try {
       return await withTimeout(
-        marketplaceSkillReader(),
+        nativeSkillReader(),
         5_000,
         'Skill inventory timed out',
       );
@@ -1217,8 +1220,8 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   };
   registryBridge = {
     hasSelectedMarketplaceAgents: selectedMarketplacePackageIds.length > 0,
-    setMarketplaceSkillReader(reader) {
-      marketplaceSkillReader = reader;
+    setNativeSkillReader(reader) {
+      nativeSkillReader = reader;
     },
     async verifyMarketplaceSkills() {
       if (selectedMarketplacePackageIds.length === 0) return;
@@ -1227,7 +1230,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       if (!requirements.some(({ skills }) => skills.length > 0)) return;
       const missing = missingMarketplaceSkills(
         requirements,
-        await readMarketplaceSkillIds(),
+        await readNativeSkillIds(),
       );
       if (missing.length)
         throw new Error(
@@ -1292,10 +1295,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       return resolvedAgentRegistry;
     },
     prepareCommands(opencodeConfig) {
-      const commandGate = {
-        disabledCommands: runtime.disabledCommands,
-        disabledSkills: runtime.disabledSkills,
-      };
+      const commandGate = { disabledCommands: runtime.disabledCommands };
       if (isCommandEnabled('deepwork', commandGate)) {
         deepworkCommandHook?.registerCommand(opencodeConfig);
       }
@@ -1322,7 +1322,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       await import('./tools/marketplace');
     const marketplaceTools = createMarketplaceTools({
       service: getMarketplaceService,
-      readSkillIds: readMarketplaceSkillIds,
+      readSkillIds: readNativeSkillIds,
       cwd: ctx.directory,
       getOrchestratorIdentities: () => {
         const registry = registryBridge.requireRegistry();

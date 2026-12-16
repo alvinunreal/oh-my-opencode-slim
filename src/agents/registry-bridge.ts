@@ -5,7 +5,7 @@ import type { RegistryHostSnapshot, ResolvedAgentRegistry } from './registry';
 /** Private lifecycle seam shared by the plugin factory and the host adapter. */
 export interface RegistryFactoryBridge {
   readonly hasSelectedMarketplaceAgents: boolean;
-  setMarketplaceSkillReader(reader: () => Promise<readonly string[]>): void;
+  setNativeSkillReader(reader: () => Promise<readonly string[]>): void;
   verifyMarketplaceSkills(): Promise<void>;
   /** Resolve management state on demand; absent when Marketplace is disabled. */
   readonly getMarketplaceService?: () => Promise<

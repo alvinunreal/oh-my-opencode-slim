@@ -1282,7 +1282,6 @@ export function buildResolvedAgentRegistry(
         pluginVersion: options.marketplace.pluginVersion,
         availableSkillNames: options.marketplace.availableSkillNames,
         availableMcpNames: [...mcpNames],
-        disabledSkillNames: runtime.disabledSkills,
         disabledMcpNames: runtime.disabledMcps,
         reservedAgentNames,
       });
@@ -1739,11 +1738,8 @@ export function buildResolvedAgentRegistry(
       packageTools = packageMetadata.capabilities.tools.filter(
         (tool) => requestedTools?.[tool] !== false,
       );
-      packageSkills = [
-        ...(configuredAgents[name]?.skills ??
-          packageMetadata.capabilities.skills),
-        ...runtime.disabledSkills.map((skill) => `!${skill}`),
-      ];
+      packageSkills =
+        configuredAgents[name]?.skills ?? packageMetadata.capabilities.skills;
       const requestedMcps =
         configuredAgents[name]?.mcps ?? packageMetadata.capabilities.mcps;
       const selectableMcpSet = new Set(selectableMcpNames);

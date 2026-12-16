@@ -67,7 +67,6 @@ export interface ResolveMarketplaceActivationOptions {
   readonly pluginVersion: string;
   readonly availableSkillNames?: readonly string[];
   readonly availableMcpNames: readonly string[];
-  readonly disabledSkillNames?: readonly string[];
   readonly disabledMcpNames?: readonly string[];
   /**
    * Complete pre-mutation runtime identity set: builtins, aliases, custom/ACP,
@@ -198,11 +197,7 @@ export function resolveMarketplaceActivation(
       );
     }
   }
-  const skills = new Set(
-    (options.availableSkillNames ?? []).filter(
-      (name) => !options.disabledSkillNames?.includes(name),
-    ),
-  );
+  const skills = new Set(options.availableSkillNames ?? []);
   const mcps = new Set(
     options.availableMcpNames.filter(
       (name) => !options.disabledMcpNames?.includes(name),
@@ -275,9 +270,7 @@ export function resolveMarketplaceActivation(
     const requiredMcps = [...new Set([...inheritedMcps, ...manifest.mcps])];
     const inheritedMcpSet = new Set(inheritedMcps);
     const missingSkills = manifest.skills.filter(
-      (name) =>
-        options.disabledSkillNames?.includes(name) ||
-        (options.availableSkillNames !== undefined && !skills.has(name)),
+      (name) => options.availableSkillNames !== undefined && !skills.has(name),
     );
     const missingMcps = requiredMcps.filter((name) => !mcps.has(name));
     if (missingSkills.length || missingMcps.length) {

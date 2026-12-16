@@ -6,14 +6,29 @@ permissions and registers bundled skills in-process; it does not maintain a
 second skill catalog or copy new skills into the user directory.
 
 Plugin changes apply after restart/reload. `disabled_skills` omits selected
-bundled registrations and grants. `autoinvoke_skills` controls whether
+bundled registrations. `autoinvoke_skills` controls whether
 registered bundled skills appear in OpenCode's `<available_skills>` system
 prompt list (`false`, a `"*"` / `"!name"` filter list such as
 `["*", "!deepwork"]`, or a `{ "<skill>": boolean }` map) while keeping them
 registered for manual invocation. A same-named user skill directory overrides
 the bundled version. Legacy unedited copies are cleaned up; edited copies are
-retained, or moved outside discovery to
-`<user-config>/.oh-my-opencode-slim-skill-backups/` when disabled.
+retained regardless of `disabled_skills`.
+
+To deny a Skill ID from every source, including user and plugin Skills, add an
+OpenCode `skill.use` policy to `opencode.json[c]`:
+
+```jsonc
+{
+  "policies": [
+    { "action": "skill.use", "resource": "simplify", "effect": "deny" }
+  ]
+}
+```
+
+OpenCode applies this policy to the final Skill registry. Slim's Marketplace
+dependency checks use that same native inventory, so a policy-denied required
+Skill still prevents package use. `disabled_skills` does not add per-agent
+denies or override explicit agent grants.
 
 ## Available Skills
 
@@ -32,9 +47,9 @@ retained, or moved outside discovery to
 | `oh-my-opencode-slim` | Configure and improve this plugin | Orchestrator |
 
 The Orchestrator's default wildcard permits all registered skills subject to
-global disables and native permissions. Specialist defaults are the named grants
-above; grant other installed skills explicitly. Full workflow instructions have
-one source: the corresponding [`src/skills/*/SKILL.md`](../src/skills/) files.
+native `skill.use` policies and permissions. Specialist defaults are the named
+grants above; grant other installed skills explicitly. Full workflow instructions
+have one source: the corresponding [`src/skills/*/SKILL.md`](../src/skills/) files.
 
 ## Skills Assignment
 
@@ -42,7 +57,7 @@ Configure `agents.<agent>.skills`, including agent entries in a preset:
 
 | Syntax | Grant |
 |---|---|
-| `["*"]` | Registered skills, subject to global disables/native permissions |
+| `["*"]` | Registered skills, subject to native `skill.use` policies and permissions |
 | `["*", "!codemap"]` | All except the named skill |
 | `["simplify"]` | Only that skill |
 | `[]` or `["!*"]` | None |
@@ -164,7 +179,7 @@ risk-triggered Oracle review. Small or routine changes do not need this workflow
 
 The resident skill is independently optional. `/deepwork <task>` is
 self-contained and injects the bundled body even when `deepwork` is in
-`disabled_skills`; use `disabled_commands` to remove the command too.
+`disabled_skills`; use `disabled_commands` to remove the command.
 
 Resume state stays small:
 
@@ -186,7 +201,10 @@ nothing. `/reflect --sessions --last N` selects recent-session reflection.
 Evidence beats one-off failures or speculative self-improvement. Ask before
 changing user-owned configuration unless the exact edit was requested.
 
-Disabling the `reflect` skill also removes its command. See
+Use `disabled_commands: ["reflect"]` to remove the command independently of
+the bundled Skill. The command requires a `reflect` Skill in the native
+registry; a same-named user Skill satisfies this dependency. If none is
+available, the command reports the missing dependency. See
 [Session reflection ADR](adr/001-session-reflection-mode.md) for the design
 reasoning and [Reflect skill](../src/skills/reflect/SKILL.md) for the workflow.
 

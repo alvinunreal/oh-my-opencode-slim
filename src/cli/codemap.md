@@ -108,7 +108,6 @@ the plugin itself (#1582); the installer no longer writes config entries.
 1. Resolve agent skill permissions based on:
    - Default granted skills per agent type (getDefaultGrantedSkillNames)
    - User-configured skill lists (skillList parameter)
-   - Disabled skills (disabledSkillNames parameter)
 2. Build effective permissions using skill directives:
    - Base skills + added skills - removed skills (resolveEffectiveSkills)
 3. Return permission grants as 'allow' | 'ask' | 'deny' for each skill

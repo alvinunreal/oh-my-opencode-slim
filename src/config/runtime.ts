@@ -355,11 +355,6 @@ export class RuntimeConfig {
     return Array.isArray(value) ? value : [];
   }
 
-  get disabledSkills(): readonly string[] {
-    const value = this.pluginConfig?.disabled_skills;
-    return Array.isArray(value) ? value : [];
-  }
-
   /** Hook names disabled via config; empty when none are configured. */
   get disabledHooks(): ReadonlySet<string> {
     if (this.disabledHooksCache === undefined) {

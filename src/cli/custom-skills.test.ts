@@ -181,7 +181,6 @@ describe('removeLegacySkillSyncState', () => {
 
     expect(result).toEqual({
       kept: [],
-      backedUp: [],
       manifestUnreadable: false,
     });
     expect(fs.existsSync(path.join(configDir, 'skills', 'deepwork'))).toBe(
@@ -280,39 +279,6 @@ describe('removeLegacySkillSyncState', () => {
     );
   });
 
-  test('backs up disabled customized copies aside instead of keeping them', () => {
-    const configDir = tmpDir();
-    fs.mkdirSync(path.join(configDir, '.oh-my-opencode-slim'), {
-      recursive: true,
-    });
-    fs.writeFileSync(
-      path.join(configDir, '.oh-my-opencode-slim', 'skills-manifest.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        skills: { reflect: { status: 'customized' } },
-      }),
-    );
-    fs.mkdirSync(path.join(configDir, 'skills', 'reflect'), {
-      recursive: true,
-    });
-
-    const result = removeLegacySkillSyncState(configDir, ['reflect']);
-
-    expect(result.backedUp).toEqual(['reflect']);
-    expect(result.kept).toEqual([]);
-    expect(fs.existsSync(path.join(configDir, 'skills', 'reflect'))).toBe(
-      false,
-    );
-    expect(
-      fs.existsSync(
-        path.join(configDir, '.oh-my-opencode-slim-skill-backups', 'reflect'),
-      ),
-    ).toBe(true);
-    expect(fs.existsSync(path.join(configDir, '.oh-my-opencode-slim'))).toBe(
-      false,
-    );
-  });
-
   test('reports an unreadable manifest without touching skills', () => {
     const configDir = tmpDir();
     fs.mkdirSync(path.join(configDir, '.oh-my-opencode-slim'), {
@@ -345,7 +311,6 @@ describe('removeLegacySkillSyncState', () => {
 
     expect(result).toEqual({
       kept: [],
-      backedUp: [],
       manifestUnreadable: false,
     });
     expect(fs.existsSync(path.join(configDir, 'skills', 'keep'))).toBe(true);

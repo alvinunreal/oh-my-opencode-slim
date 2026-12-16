@@ -4140,6 +4140,32 @@ describe('marketplace agent customization', () => {
     });
   });
 
+  test('uses native skill inventory instead of disabled_skills for admission', () => {
+    const options = installed();
+    const runtime = runtimeFor({ disabled_skills: ['skill-a'] });
+    const admitted = build(runtime, mcpHost('host-mcp'), {
+      ...options,
+      marketplace: {
+        ...options.marketplace,
+        availableSkillNames: ['skill-a'],
+      },
+    });
+    expect(admitted.marketplaceAgentNames).toEqual(['market-agent']);
+    expect(
+      admitted.nativePolicies['market-agent'].decide('skill', 'skill-a'),
+    ).toBe('allow');
+
+    expect(() =>
+      build(runtime, mcpHost('host-mcp'), {
+        ...options,
+        marketplace: {
+          ...options.marketplace,
+          availableSkillNames: [],
+        },
+      }),
+    ).toThrow('missing-required-dependency');
+  });
+
   test('grants explicitly selected outside-manifest skills and MCPs', () => {
     const registry = configured(
       {
@@ -4169,7 +4195,7 @@ describe('marketplace agent customization', () => {
     expect(policy.decide('host-mcp_search', '*')).toBe('deny');
   });
 
-  test('honors wildcard and exclusion grants with global disables', () => {
+  test('honors wildcard exclusions without synthesizing global skill denies', () => {
     const registry = configured(
       {
         agents: {
@@ -4187,7 +4213,12 @@ describe('marketplace agent customization', () => {
     expect(policy.decide('skill', 'skill-a')).toBe('allow');
     expect(policy.decide('skill', 'unlisted-skill')).toBe('allow');
     expect(policy.decide('skill', 'review-a')).toBe('deny');
-    expect(policy.decide('skill', 'disabled-skill')).toBe('deny');
+    expect(policy.decide('skill', 'disabled-skill')).toBe('allow');
+    expect(policy.rules).not.toContainEqual({
+      action: 'skill',
+      resource: 'disabled-skill',
+      effect: 'deny',
+    });
     expect(policy.decide('extra-mcp_search', '*')).toBe('allow');
     expect(policy.decide('host-mcp_search', '*')).toBe('deny');
     expect(policy.decide('disabled-mcp_search', '*')).toBe('deny');

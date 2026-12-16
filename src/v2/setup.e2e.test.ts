@@ -2728,6 +2728,111 @@ describe('createV2Setup e2e', () => {
     expect(calls.disposed).toContain('skill.transform');
   }, 20_000);
 
+  test('disabled_skills only skips bundled registration and keeps customized legacy skills', async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({ disabled_skills: ['reflect'] }),
+    );
+    const legacyDir = path.join(configDir, '.oh-my-opencode-slim');
+    const skillDir = path.join(configDir, 'skills', 'reflect');
+    await mkdir(legacyDir, { recursive: true });
+    await mkdir(skillDir, { recursive: true });
+    await Bun.write(
+      path.join(skillDir, 'SKILL.md'),
+      'Customized reflect skill',
+    );
+    await Bun.write(
+      path.join(legacyDir, 'skills-manifest.json'),
+      JSON.stringify({
+        skills: {
+          reflect: { status: 'managed', lastManagedHash: '0'.repeat(64) },
+        },
+      }),
+    );
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      calls.rebuildSkills();
+      expect(calls.skillAdds.map((skill) => skill.id)).not.toContain('reflect');
+      expect(calls.skillAdds.map((skill) => skill.id)).toContain('deepwork');
+      expect(await Bun.file(path.join(skillDir, 'SKILL.md')).text()).toBe(
+        'Customized reflect skill',
+      );
+      expect(existsSync(legacyDir)).toBe(false);
+      expect(calls.commandAdds.map((command) => command.name)).toContain(
+        'reflect',
+      );
+    } finally {
+      await cleanup();
+    }
+  }, 20_000);
+
+  test('reflect execution follows the native Skill inventory when bundled registration is disabled', async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({ disabled_skills: ['reflect'] }),
+    );
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    let inventory: Array<{ id: string }> = [];
+    ctx.skill.list = async () => inventory;
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const execute = async (id: string) => {
+        const message = {
+          id,
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: '<omos-cmd-command data-name="reflect">--sessions</omos-cmd-command>',
+            },
+          ],
+        };
+        await calls.contextHookCb?.({
+          sessionID: 'ses_reflect_inventory',
+          agent: 'orchestrator',
+          model: {},
+          system: [],
+          tools: {},
+          messages: [message],
+        });
+        return message.content[0].text;
+      };
+
+      expect(await execute('missing')).toContain(
+        'no reflect Skill is available',
+      );
+      inventory = [{ id: 'reflect' }];
+      expect(await execute('user-skill')).toContain('Session Reflection Mode:');
+      ctx.skill.list = async () => {
+        throw new Error('inventory unavailable');
+      };
+      expect(await execute('unreadable')).toContain(
+        'no reflect Skill is available',
+      );
+    } finally {
+      await cleanup();
+    }
+  }, 20_000);
+
+  test('disabled_commands reflect removes the command independently of Skill registration', async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({ disabled_commands: ['reflect'] }),
+    );
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      calls.rebuildSkills();
+      expect(calls.commandAdds.map((command) => command.name)).not.toContain(
+        'reflect',
+      );
+      expect(calls.skillAdds.map((skill) => skill.id)).toContain('reflect');
+    } finally {
+      await cleanup();
+    }
+  }, 20_000);
+
   test('bundled skills forward configured autoinvoke_skills to ctx.skill.transform', async () => {
     await Bun.write(
       path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),

@@ -559,7 +559,6 @@ describe('RuntimeConfig', () => {
     expect(runtime.disabledAgents).toEqual(new Set(['observer']));
     expect(runtime.disabledTools).toEqual([]);
     expect(runtime.disabledMcps).toEqual([]);
-    expect(runtime.disabledSkills).toEqual([]);
     expect(runtime.disabledHooks).toEqual(new Set());
     expect(runtime.disabledCommands).toEqual(new Set());
   });
@@ -612,7 +611,6 @@ describe('RuntimeConfig', () => {
       disabled_agents: ['observer', 'orchestrator'],
       disabled_tools: ['webfetch'],
       disabled_mcps: ['context7'],
-      disabled_skills: ['clonedeps'],
       disabled_hooks: ['foreground-fallback'],
       disabled_commands: ['interview', 'deepwork'],
       fallback: { enabled: false, maxRetries: 5 },
@@ -630,7 +628,6 @@ describe('RuntimeConfig', () => {
     );
     expect(runtime.disabledTools).toEqual(['webfetch']);
     expect(runtime.disabledMcps).toEqual(['context7']);
-    expect(runtime.disabledSkills).toEqual(['clonedeps']);
     expect(runtime.disabledHooks).toEqual(new Set(['foreground-fallback']));
     expect(runtime.disabledCommands).toEqual(
       new Set(['interview', 'deepwork']),

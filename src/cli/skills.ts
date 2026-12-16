@@ -35,12 +35,7 @@ export function getDefaultGrantedSkillNames(agentName: string): string[] {
 export function getSkillPermissionsForAgent(
   agentName: string,
   skillList?: readonly string[],
-  disabledSkillNames?: readonly string[],
 ): Record<string, 'allow' | 'ask' | 'deny'> {
-  const disabledSkills = new Set(
-    Array.isArray(disabledSkillNames) ? disabledSkillNames : [],
-  );
-
   // Orchestrator gets all skills by default, others are restricted
   const permissions: Record<string, 'allow' | 'ask' | 'deny'> = {
     '*': agentName === 'orchestrator' ? 'allow' : 'deny',
@@ -59,14 +54,9 @@ export function getSkillPermissionsForAgent(
     permissions['*'] =
       !wildcardDenied && allow.includes('*') ? 'allow' : 'deny';
     for (const name of allow) {
-      if (!wildcardDenied && name !== '*' && !disabledSkills.has(name)) {
-        permissions[name] = 'allow';
-      }
+      if (!wildcardDenied && name !== '*') permissions[name] = 'allow';
     }
     for (const name of deny) {
-      permissions[name] = 'deny';
-    }
-    for (const name of disabledSkills) {
       permissions[name] = 'deny';
     }
     return permissions;
@@ -74,13 +64,7 @@ export function getSkillPermissionsForAgent(
 
   // Apply permissions for the bundled skills the agent is granted by default
   for (const name of getDefaultGrantedSkillNames(agentName)) {
-    if (!disabledSkills.has(name)) {
-      permissions[name] = 'allow';
-    }
-  }
-
-  for (const name of disabledSkills) {
-    permissions[name] = 'deny';
+    permissions[name] = 'allow';
   }
 
   return permissions;

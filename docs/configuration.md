@@ -80,7 +80,7 @@ Observer model and `council.presets`:
     "councillor": { "skills": [] }
   },
   "disabled_mcps": ["context7", "gh_grep"],
-  "disabled_commands": ["deepwork"],
+  "disabled_commands": ["deepwork", "reflect"],
   "disabled_skills": [
     "simplify", "codemap", "clonedeps", "deepwork", "verification-planning",
     "step-back", "deanchor", "ai-estimates", "reflect", "oh-my-opencode-slim",
@@ -114,7 +114,6 @@ module stays loaded even after its hooks are disposed.
 | `marketplace.enabled: false` | `marketplace_inspect`, `marketplace_manage` |
 | `backgroundJobs.mode: "off"` | Four Slim task tools; session routing unless explicitly enabled |
 | Disabled `foreground-fallback` hook | `fallback.enabled: false` |
-| `disabled_skills: ["reflect"]` | Disabled `/reflect` command |
 
 These implications are one-way. Keep a granular disable if its feature remains
 active, or as an explicit veto against a nearer layer enabling that feature.
@@ -177,7 +176,7 @@ saved by this relay.
 | `disabled_hooks` | Stop the named interception/injection/observation hooks; see [Hooks](#hooks) |
 | `disabled_commands` | Remove only the named Slim command; see [Slash Commands](#slash-commands) |
 | `disabled_mcps` | Do not register the selected built-in MCP servers |
-| `disabled_skills` | Do not register/grant selected bundled skills, even if a preset requests them |
+| `disabled_skills` | Omit selected bundled Skill registrations; use OpenCode `skill.use` policies for global denial |
 | `autoinvoke_skills` | Control whether registered bundled skills are advertised in the model's `<available_skills>` prompt list (`boolean`, `"*"` / `"!name"` filter list, or `{ "<skill>": boolean }`); `false` entries remain manually invocable |
 
 Disabling Slim `webfetch` preserves the native tool. Disabling `acp_run` also
@@ -442,7 +441,7 @@ apply at their own execution seams.
 ### Merge semantics
 
 1. Explicit `permission` supplies the base.
-2. Resolved `skills` grants own `permission.skill`; global disables still win.
+2. Resolved `skills` grants own `permission.skill`; native `skill.use` policies can still deny use.
 3. MCP selections fill only missing `<mcp>_*` keys; explicit action entries win.
 4. Native host rules and role/package capability ceilings can further restrict
    the resulting grants.
@@ -559,9 +558,8 @@ as unset so a lower layer's list still applies.
 
 `disabled_commands` accepts `interview`, `implement`, `deepwork`, `reflect`,
 `preset`, `killall` and `subagent`. A disabled command is neither registered nor
-intercepted, leaving a same-named user command alone. Disabling the `reflect`
-skill also disables its command; disabling `deepwork` skill alone does not
-remove its self-contained command.
+intercepted, leaving a same-named user command alone. Skill registration and
+command registration are independent.
 
 `killall` and `subagent` are TUI commands. `tui: false` removes the entire Slim
 TUI surface; granular command disables leave other TUI features active. See

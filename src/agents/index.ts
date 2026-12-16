@@ -637,7 +637,6 @@ function resolveSkillRules(
   agentName: string,
   permission: unknown,
   configuredSkills?: readonly string[],
-  disabledSkills?: readonly string[],
 ): Record<string, 'ask' | 'allow' | 'deny'> {
   const existing =
     typeof permission === 'object' && permission !== null
@@ -647,7 +646,7 @@ function resolveSkillRules(
     ...(typeof existing === 'object'
       ? (existing as Record<string, 'ask' | 'allow' | 'deny'>)
       : {}),
-    ...getSkillPermissionsForAgent(agentName, configuredSkills, disabledSkills),
+    ...getSkillPermissionsForAgent(agentName, configuredSkills),
   };
 }
 
@@ -708,7 +707,6 @@ function applyDefaultPermissions(
   agent: AgentDefinition,
   registeredTools: ReadonlySet<string>,
   configuredSkills: readonly string[] | undefined,
-  runtime: RuntimeConfig,
   isPrimary = false,
 ): void {
   // A shorthand string is a user-level rule for every tool. Keep its original
@@ -779,12 +777,7 @@ function applyDefaultPermissions(
     question: questionPerm,
     ...pluginDefaultPermissions,
     // Apply skill permissions as nested object under 'skill' key
-    skill: resolveSkillRules(
-      agent.name,
-      existing,
-      configuredSkills,
-      runtime.disabledSkills,
-    ),
+    skill: resolveSkillRules(agent.name, existing, configuredSkills),
   } as SDKAgentConfig['permission'];
 }
 
@@ -1080,12 +1073,7 @@ function createAgentViews(
     }
     applyModelInheritance(agent, override);
     if (!inferenceOnly) {
-      applyDefaultPermissions(
-        agent,
-        registeredTools,
-        override?.skills,
-        runtime,
-      );
+      applyDefaultPermissions(agent, registeredTools, override?.skills);
     }
     return agent;
   });
@@ -1097,19 +1085,14 @@ function createAgentViews(
     }
     applyModelInheritance(agent, override);
     if (!inferenceOnly) {
-      applyDefaultPermissions(
-        agent,
-        registeredTools,
-        override?.skills,
-        runtime,
-      );
+      applyDefaultPermissions(agent, registeredTools, override?.skills);
     }
     return agent;
   });
 
   const acpSubAgents = protoAcpAgents.map((agent) => {
     if (!inferenceOnly) {
-      applyDefaultPermissions(agent, registeredTools, undefined, runtime);
+      applyDefaultPermissions(agent, registeredTools, undefined);
     }
     return agent;
   });
@@ -1148,7 +1131,6 @@ function createAgentViews(
         agent,
         registeredTools,
         councillorOverride?.skills,
-        runtime,
       );
     }
     return agent;
@@ -1203,7 +1185,6 @@ function createAgentViews(
         orchestrator,
         registeredTools,
         orchestratorOverride?.skills,
-        runtime,
         true,
       );
     }
