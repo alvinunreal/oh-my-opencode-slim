@@ -27,6 +27,7 @@ const packagedRequiredFiles = [
   'package.json',
   'README.md',
   'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
   'dist/index.js',
   'dist/plugin.d.ts',
   'dist/server/index.js',
