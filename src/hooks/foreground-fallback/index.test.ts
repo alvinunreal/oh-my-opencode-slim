@@ -2895,6 +2895,29 @@ describe('isFailoverError', () => {
     ).toBe(true);
   });
 
+  test('returns true for relay 404 "Resource not found" errors', () => {
+    // Issue #2045: relays answer a missing routed model with a bare 404
+    // whose body never mentions the word "model".
+    expect(
+      isFailoverError({
+        status: 404,
+        data: {
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isFailoverError({ statusCode: 404, message: 'Resource not found' }),
+    ).toBe(true);
+  });
+
+  test('returns false for 404 or "Resource not found" without both signals', () => {
+    expect(isFailoverError({ status: 404, message: 'Not Found' })).toBe(false);
+    expect(isFailoverError({ message: 'Resource not found' })).toBe(false);
+  });
+
   test('returns true for model unavailable error', () => {
     expect(isFailoverError('Model unavailable: test/provider')).toBe(true);
     expect(
