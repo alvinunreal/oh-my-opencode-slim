@@ -25,6 +25,7 @@ import {
   extractResumeSlug,
   isValidId,
   readJsonBody,
+  safeDecodePathname,
   sendHtml,
   sendJson,
 } from './helpers';
@@ -659,7 +660,11 @@ export function createDashboardServer(config: DashboardConfig): {
       request.url ?? '/',
       `http://${request.headers.host ?? '127.0.0.1'}`,
     );
-    const pathname = decodeURIComponent(url.pathname);
+    const pathname = safeDecodePathname(url.pathname);
+    if (pathname === null) {
+      sendJson(response, 400, { error: 'Invalid request URL' });
+      return;
+    }
 
     // NOTE: No CORS headers. Same-origin only - dashboard pages and
     // API share the same origin (127.0.0.1:port). Cross-origin POST is

@@ -2393,8 +2393,7 @@ describe('dashboard server', () => {
       }
     });
 
-    test('a malformed % in the path returns 500', async () => {
-      // Pinned current status only: decodeURIComponent throws before routing.
+    test('a malformed % in the path returns 400', async () => {
       const { baseUrl, authToken, cleanup } = await startDashboard();
       try {
         const response = await fetch(`${baseUrl}/api/%/unregister`, {
@@ -2405,7 +2404,8 @@ describe('dashboard server', () => {
           },
           body: '{}',
         });
-        expect(response.status).toBe(500);
+        expect(response.status).toBe(400);
+        expect((await response.json()).error).toBe('Invalid request URL');
       } finally {
         cleanup();
       }

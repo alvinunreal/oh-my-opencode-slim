@@ -16,6 +16,15 @@ export function sendHtml(response: ServerResponse, html: string): void {
   response.end(html);
 }
 
+/** Decode a URL pathname, or return null when it has a malformed escape. */
+export function safeDecodePathname(pathname: string): string | null {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+}
+
 export function isValidId(id: string): boolean {
   return /^[a-zA-Z0-9_-]+$/.test(id) && id.length <= 256;
 }
