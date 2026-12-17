@@ -4,7 +4,6 @@ import {
   commonEdges,
   rescueByLcs,
   rescueByPrefixSuffix,
-  seek,
   seekMatch,
 } from './matching';
 
@@ -18,7 +17,10 @@ describe('apply-patch/matching', () => {
       'const title = “it’s ready”;',
     ],
   ])('seek matches %s', (_, fileLine, patchLine) => {
-    expect(seek([fileLine], [patchLine], 0)).toBe(0);
+    expect(seekMatch([fileLine], [patchLine], 0)).toEqual({
+      index: 0,
+      exact: false,
+    });
   });
 
   test('common edges do not absorb explicit typographic substitutions', () => {
@@ -238,14 +240,5 @@ describe('apply-patch/matching', () => {
         0,
       ),
     ).toEqual({ kind: 'miss' });
-  });
-
-  test('seekMatch reports when the match was only tolerant and safe', () => {
-    expect(
-      seekMatch(['console.log(“hola”);  '], ['console.log("hola");'], 0),
-    ).toEqual({
-      index: 0,
-      exact: false,
-    });
   });
 });

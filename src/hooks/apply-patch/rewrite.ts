@@ -2,7 +2,11 @@ import path from 'node:path';
 
 import { formatPatch, parsePatch } from './codec';
 import { ApplyPatchError, ensureApplyPatchError } from './errors';
-import { type SimulatedStep, simulatePatch } from './execution-context';
+import {
+  type SimulatedStep,
+  simulatePatch,
+  touchedNames,
+} from './execution-context';
 import { commonEdges } from './matching';
 import {
   CURRENT_PATCH_SEMANTICS,
@@ -36,8 +40,7 @@ function reproduces(
       hunk.type === 'update' &&
       emitted.type === 'update' &&
       emitted.move_path === hunk.move_path &&
-      nativeDeriveUpdate(emitted.path, base, emitted.chunks, semantics) ===
-        expected
+      nativeDeriveUpdate(base, emitted.chunks, semantics) === expected
     );
   } catch {
     return false;
@@ -95,20 +98,12 @@ function collapse(
   return undefined;
 }
 
-function canonicalChunks(
-  step: Extract<SimulatedStep, { type: 'update' }>,
-): PatchChunk[] {
+function canonicalChunks(step: UpdateStep): PatchChunk[] {
   const chunks: PatchChunk[] = [];
   let lastEnd = -1;
-  for (const [index, resolved] of step.resolved.entries()) {
-    const chunk: PatchChunk = {
-      old_lines: resolved.canonical_old_lines,
-      new_lines: resolved.canonical_new_lines,
-      change_context: resolved.canonical_change_context,
-      is_end_of_file: step.hunk.chunks[index].is_end_of_file,
-    };
+  for (const { canonical: chunk, start, end } of step.resolved) {
     const previous = chunks.at(-1);
-    const overlap = lastEnd - resolved.canonical_start;
+    const overlap = lastEnd - start;
     if (
       previous &&
       overlap > 0 &&
@@ -123,20 +118,17 @@ function canonicalChunks(
         .slice(0, -overlap)
         .concat(chunk.new_lines);
       previous.is_end_of_file = chunk.is_end_of_file;
-      lastEnd = Math.max(lastEnd, resolved.canonical_end);
+      lastEnd = Math.max(lastEnd, end);
     } else {
       chunks.push(chunk);
-      lastEnd = resolved.canonical_end;
+      lastEnd = end;
     }
   }
   return chunks;
 }
 
 function touchedPaths(root: string, hunk: PatchHunk): string[] {
-  const source = path.resolve(root, hunk.path);
-  return hunk.type === 'update' && hunk.move_path
-    ? [source, path.resolve(root, hunk.move_path)]
-    : [source];
+  return touchedNames(hunk).map((name) => path.resolve(root, name));
 }
 
 function interferes(left: string, right: string): boolean {
@@ -145,6 +137,45 @@ function interferes(left: string, right: string): boolean {
     left.startsWith(`${right}${path.sep}`) ||
     right.startsWith(`${left}${path.sep}`)
   );
+}
+
+type UpdateStep = Extract<SimulatedStep, { type: 'update' }>;
+
+function selectUpdate(step: UpdateStep, semantics: PatchSemantics) {
+  const { hunk, current, nextText, resolved } = step;
+  const valid = (candidate: UpdatePatchHunk) =>
+    reproduces(candidate, current.text, nextText, semantics);
+  const needsCanonical = resolved.some(({ rewritten }) => rewritten);
+  if (!needsCanonical && valid(hunk)) return hunk;
+  const canonical = { ...hunk, chunks: canonicalChunks(step) };
+  if (valid(canonical)) return canonical;
+  if (needsCanonical && valid(hunk)) return hunk;
+  return collapse(hunk, current.text, nextText, semantics);
+}
+
+function crossesPath(
+  root: string,
+  hunks: PatchHunk[],
+  start: number,
+  touched: string[],
+  physicalPaths: Map<string, string | null>,
+): boolean {
+  for (let index = start; index < hunks.length; index++) {
+    for (const other of touchedPaths(root, hunks[index])) {
+      const real = physicalPaths.get(other);
+      if (!real) return true;
+      for (const target of touched) {
+        const targetReal = physicalPaths.get(target);
+        if (
+          !targetReal ||
+          interferes(target, other) ||
+          interferes(targetReal, real)
+        )
+          return true;
+      }
+    }
+  }
+  return false;
 }
 
 export async function rewritePatch(
@@ -185,22 +216,7 @@ export async function rewritePatch(
 
       const { current, movePath, nextText } = step;
       const update = step.hunk;
-      const canonical = { ...update, chunks: canonicalChunks(step) };
-      const originalWorks = reproduces(
-        update,
-        current.text,
-        nextText,
-        semantics,
-      );
-      const needsCanonical = step.resolved.some((chunk) => chunk.rewritten);
-      const selected =
-        !needsCanonical && originalWorks
-          ? update
-          : reproduces(canonical, current.text, nextText, semantics)
-            ? canonical
-            : originalWorks
-              ? update
-              : collapse(update, current.text, nextText, semantics);
+      const selected = selectUpdate(step, semantics);
       if (!selected) {
         throw new ApplyPatchError(
           'verification',
@@ -209,37 +225,29 @@ export async function rewritePatch(
       }
 
       const destination = movePath ?? filePath;
-      const group = current.derived ? groups.get(filePath) : undefined;
+      const group = groups.get(filePath);
       if (group) {
         const first = rewritten[group.index];
         const firstPaths = touchedPaths(root, first);
         const touched = [...firstPaths, ...touchedPaths(root, selected)];
-        // A move writes before unlinking. Keep an earlier unlink or a write
-        // visible through another link in the original execution order.
+        // A move writes before unlinking. Keep earlier unlinks and writes
+        // visible through links (including dangling ones) in execution order.
         const moveDependsOnOrder =
           movePath &&
-          first.type === 'update' &&
-          (interferes(firstPaths[0], destination) ||
-            (!first.move_path && current.sharedWrite));
+          (!physicalPaths.get(filePath) ||
+            (first.type === 'update' &&
+              (interferes(firstPaths[0], destination) ||
+                (!first.move_path && current.sharedWrite))));
         const canFold =
           !moveDependsOnOrder &&
           (!current.physicalID ||
             (lastPhysicalTouch.get(current.physicalID) ?? -1) <= group.index) &&
-          !rewritten.slice(group.index + 1).some((between) =>
-            touchedPaths(root, between).some((other) => {
-              const otherPhysical = physicalPaths.get(other);
-              return (
-                !otherPhysical ||
-                touched.some((target) => {
-                  const targetPhysical = physicalPaths.get(target);
-                  return (
-                    !targetPhysical ||
-                    interferes(target, other) ||
-                    interferes(targetPhysical, otherPhysical)
-                  );
-                })
-              );
-            }),
+          !crossesPath(
+            root,
+            rewritten,
+            group.index + 1,
+            touched,
+            physicalPaths,
           );
         if (canFold) {
           let folded: PatchHunk | undefined;

@@ -1,23 +1,3 @@
-export type ApplyPatchErrorKind =
-  | 'blocked'
-  | 'delegated'
-  | 'validation'
-  | 'verification'
-  | 'internal';
-
-export type ApplyPatchErrorCode =
-  | 'malformed_patch'
-  | 'outside_workspace'
-  | 'host_path_resolution'
-  | 'verification_failed'
-  | 'internal_unexpected';
-
-export type MatchComparatorName =
-  | 'exact'
-  | 'trim-end'
-  | 'trim'
-  | 'unicode-trim';
-
 export type PatchChunk = {
   old_lines: string[];
   new_lines: string[];
@@ -64,16 +44,13 @@ export type SeekHit = {
 
 export type ResolvedChunk = {
   hit: MatchHit;
-  canonical_old_lines: string[];
-  canonical_new_lines: string[];
-  canonical_change_context?: string;
-  resolved_is_end_of_file: boolean;
+  canonical: PatchChunk;
   rewritten: boolean;
-  // Half-open [canonical_start, canonical_end) range of the source lines
+  // Half-open [start, end) range of the source lines
   // covered by the canonical representation. Used to keep serialized chunks
   // non-overlapping when rescue extends a chunk over shared context lines.
-  canonical_start: number;
-  canonical_end: number;
+  start: number;
+  end: number;
 };
 
 export type RescueResult =

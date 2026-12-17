@@ -66,42 +66,25 @@ export function createApplyPatchHook(
           relativize: !!input.directory,
         });
 
-        if (result.changed) {
-          args.patchText = result.patchText;
-          log('apply-patch hook rewrite');
-          return;
-        }
-
-        log('apply-patch hook unchanged');
-        return;
+        if (result.changed) args.patchText = result.patchText;
+        log(`apply-patch hook ${result.changed ? 'rewrite' : 'unchanged'}`);
       } catch (error) {
         const normalizedError = ensureApplyPatchError(
           error,
           'Unexpected hook failure before native apply',
         );
 
-        if (
+        const failOpen =
           normalizedError.code === 'outside_workspace' ||
-          normalizedError.code === 'host_path_resolution'
-        ) {
-          log('apply-patch hook skipped', {
-            kind: normalizedError.kind,
-            code: normalizedError.code,
-            reason: normalizedError.message,
-            failOpen: true,
-            rewriteStage: 'before-native',
-          });
-          return;
-        }
-
-        log(`apply-patch hook ${normalizedError.kind}`, {
+          normalizedError.code === 'host_path_resolution';
+        log(`apply-patch hook ${failOpen ? 'skipped' : normalizedError.kind}`, {
           kind: normalizedError.kind,
           code: normalizedError.code,
           reason: normalizedError.message,
-          failOpen: false,
+          failOpen,
           rewriteStage: 'before-native',
         });
-        throw normalizedError;
+        if (!failOpen) throw normalizedError;
       }
     },
   };

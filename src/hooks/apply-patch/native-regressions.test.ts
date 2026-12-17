@@ -1,14 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import {
   applyPatch,
-  createTempDir,
-  readText,
+  createFixture,
+  expectFiles,
+  patch,
   rewritePatchText,
-  writeFixture,
 } from './test-helpers';
-
-const patch = (...body: string[]) =>
-  ['*** Begin Patch', ...body, '*** End Patch'].join('\n');
 
 type Files = Record<string, string>;
 type Expected = Record<string, string | null>;
@@ -626,8 +623,7 @@ const blocked: Blocked[] = [
 
 describe('apply-patch/native regressions', () => {
   test('cancelling updates stay as two executable hunks', async () => {
-    const root = await createTempDir();
-    await writeFixture(root, 'a.txt', 'a\n');
+    const root = await createFixture({ 'a.txt': 'a\n' });
     const input = patch(
       '*** Update File: a.txt',
       '@@',
@@ -640,36 +636,23 @@ describe('apply-patch/native regressions', () => {
     );
     expect(await rewritePatchText(root, input)).toBe(input);
     await applyPatch(root, input);
-    expect(await readText(root, 'a.txt')).toBe('a\n');
+    await expectFiles(root, { 'a.txt': 'a\n' });
   });
   test.each(accepted)('%s', async (...row: Accepted) => {
     const [, files, input, expected, original] = row;
-    const root = await createTempDir();
-    for (const [file, text] of Object.entries(files))
-      await writeFixture(root, file, text);
     if (original) {
-      const baseline = await createTempDir();
-      for (const [file, text] of Object.entries(files))
-        await writeFixture(baseline, file, text);
+      const baseline = await createFixture(files);
       await applyPatch(baseline, input);
-      for (const [file, text] of Object.entries(
-        original === true ? expected : original,
-      )) {
-        expect(await readText(baseline, file)).toBe(text);
-      }
+      await expectFiles(baseline, original === true ? expected : original);
     }
-    const rewritten = await rewritePatchText(root, input);
-    await applyPatch(root, rewritten);
-    for (const [file, text] of Object.entries(expected)) {
-      if (text === null) await expect(readText(root, file)).rejects.toThrow();
-      else expect(await readText(root, file)).toBe(text);
-    }
+    const root = await createFixture(files);
+    await applyPatch(root, await rewritePatchText(root, input));
+    await expectFiles(root, expected);
   });
 
   test.each(blocked)('%s is blocked', async (_name, files, input, error) => {
-    const root = await createTempDir();
-    for (const [file, text] of Object.entries(files))
-      await writeFixture(root, file, text);
-    await expect(rewritePatchText(root, input)).rejects.toThrow(error);
+    await expect(
+      rewritePatchText(await createFixture(files), input),
+    ).rejects.toThrow(error);
   });
 });

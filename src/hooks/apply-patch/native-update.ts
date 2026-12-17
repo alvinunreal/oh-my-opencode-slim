@@ -49,11 +49,10 @@ export function seekNativeChunk(
 }
 
 export function nativeDeriveUpdate(
-  file: string,
   text: string,
   chunks: PatchChunk[],
   semantics: PatchSemantics,
-): string {
+): string | undefined {
   const { lines, bom } = splitFileLines(text);
   const hits: MatchHit[] = [];
   let cursor = 0;
@@ -67,11 +66,7 @@ export function nativeDeriveUpdate(
         false,
         semantics.nfc,
       );
-      if (at < 0) {
-        throw new Error(
-          `Failed to find context '${chunk.change_context}' in ${file}`,
-        );
-      }
+      if (at < 0) return undefined;
       cursor = at + 1;
     }
 
@@ -82,11 +77,7 @@ export function nativeDeriveUpdate(
     }
 
     const match = seekNativeChunk(lines, chunk, cursor, semantics.nfc);
-    if (!match) {
-      throw new Error(
-        `Failed to find expected lines in ${file}:\n${chunk.old_lines.join('\n')}`,
-      );
-    }
+    if (!match) return undefined;
     const del = chunk.old_lines.length - Number(match.retried);
     const add =
       match.retried && chunk.new_lines.at(-1) === ''

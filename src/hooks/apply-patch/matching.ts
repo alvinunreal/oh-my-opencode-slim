@@ -1,7 +1,5 @@
 import type {
   LineComparator,
-  MatchComparatorName,
-  MatchHit,
   PatchChunk,
   RescueResult,
   SeekHit,
@@ -39,45 +37,9 @@ export function normalizeUnicode(
   );
 }
 
-type NamedComparator = {
-  name: MatchComparatorName;
-  exact: boolean;
-  norm: (line: string) => string;
-};
-
-export type PreparedAutoRescueTarget = Record<MatchComparatorName, string>;
-
-const LEVELS: NamedComparator[] = [
-  { name: 'exact', exact: true, norm: (line) => line },
-  { name: 'trim-end', exact: false, norm: (line) => line.trimEnd() },
-  { name: 'trim', exact: false, norm: (line) => line.trim() },
-  {
-    name: 'unicode-trim',
-    exact: false,
-    norm: (line) => normalizeUnicode(line.trim()),
-  },
-];
-
+const normalizeRescue = (line: string) => normalizeUnicode(line.trim());
 const MAX_LCS_CHUNK_LINES = 48;
 const MAX_LCS_CANDIDATES = 64;
-
-export function prepareAutoRescueTarget(
-  target: string,
-): PreparedAutoRescueTarget {
-  return Object.fromEntries(
-    LEVELS.map(({ name, norm }) => [name, norm(target)]),
-  ) as PreparedAutoRescueTarget;
-}
-
-export function matchesAt(
-  candidate: string,
-  target: PreparedAutoRescueTarget,
-): MatchComparatorName | undefined {
-  for (const { name, norm } of LEVELS) {
-    if (norm(candidate) === target[name]) return name;
-  }
-  return undefined;
-}
 
 // Native prefers exact, trim-end, trim, then unicode-trim matches across the
 // entire file (not the first position that matches any level).
@@ -113,15 +75,16 @@ export function seekMatch(
     return undefined;
   }
 
-  for (const level of LEVELS) {
-    const { exact } = level;
-    const norm =
-      level.name === 'unicode-trim'
-        ? (line: string) => normalizeUnicode(line.trim(), nfc, false)
-        : level.norm;
+  const levels = [
+    (line: string) => line,
+    (line: string) => line.trimEnd(),
+    (line: string) => line.trim(),
+    (line: string) => normalizeUnicode(line.trim(), nfc, false),
+  ];
+  for (const [level, norm] of levels.entries()) {
     const at = tryMatch(lines, pattern.map(norm), start, eof, norm);
     if (at !== undefined) {
-      return { index: at, exact };
+      return { index: at, exact: level === 0 };
     }
   }
 
@@ -135,7 +98,7 @@ export function seekRescueMatch(
   eof = false,
 ): number | 'ambiguous' | undefined {
   if (pattern.length === 0) return undefined;
-  const norm = LEVELS[3].norm;
+  const norm = normalizeRescue;
   const normalized = pattern.map(norm);
   const index = tryMatch(lines, normalized, start, eof, norm);
   if (
@@ -156,23 +119,6 @@ export function seek(
   nfc = true,
 ): number {
   return seekMatch(lines, pattern, start, eof, nfc)?.index ?? -1;
-}
-
-function lowerBound(values: number[], target: number): number {
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (values[middle] < target) {
-      low = middle + 1;
-      continue;
-    }
-
-    high = middle;
-  }
-
-  return low;
 }
 
 export function commonEdges(
@@ -280,65 +226,42 @@ export function rescueByPrefixSuffix(
   // Only the unicode + trim-end level is safe for fuzzy edges. Full-trim
   // would bind stale patches across indentation depths.
   const norm = (line: string) => normalizeUnicode(line.trimEnd());
-  const left = old_lines.slice(0, leftLength).map(norm);
-  const rightOffset = old_lines.length - rightLength;
-  const right = old_lines.slice(rightOffset).map(norm);
+  const pattern = old_lines.map(norm);
+  const left = pattern.slice(0, leftLength);
+  const rightOffset = pattern.length - rightLength;
+  const right = pattern.slice(rightOffset);
   const normalized = lines.map(norm);
-  const leftHits: number[] = [];
-  const rightHits: number[] = [];
-
-  for (let index = start; index < normalized.length; index += 1) {
-    if (
-      normalized[index] === left[0] &&
-      left.every((line, offset) => normalized[index + offset] === line)
-    ) {
-      leftHits.push(index);
-    }
-    if (
-      index > start &&
-      normalized[index] === right[0] &&
-      right.every((line, offset) => normalized[index + offset] === line)
-    ) {
-      rightHits.push(index);
-    }
-  }
-
-  if (leftHits.length === 0 || rightHits.length === 0) {
-    return { kind: 'miss' };
-  }
-
-  let hit: MatchHit | undefined;
   const required = context
     .map(([oldIndex]) => oldIndex)
     .concat(nonSubstitutionIndices(chunk));
 
-  for (const leftIndex of leftHits) {
-    const rightIndex = leftIndex + rightOffset;
-    if (rightHits[lowerBound(rightHits, rightIndex)] !== rightIndex) continue;
+  let found: number | undefined;
+  for (let index = start; index <= lines.length - pattern.length; index++) {
     if (
-      required.some(
-        (oldIndex) =>
-          normalized[leftIndex + oldIndex] !== norm(old_lines[oldIndex]),
-      )
-    ) {
+      !left.every((line, offset) => normalized[index + offset] === line) ||
+      !right.every(
+        (line, offset) => normalized[index + rightOffset + offset] === line,
+      ) ||
+      required.some((offset) => normalized[index + offset] !== pattern[offset])
+    )
       continue;
-    }
-    if (hit) return { kind: 'ambiguous', phase: 'prefix_suffix' };
-    hit = {
-      start: leftIndex + prefixLength,
+    if (found !== undefined)
+      return { kind: 'ambiguous', phase: 'prefix_suffix' };
+    found = index;
+  }
+  if (found === undefined) return { kind: 'miss' };
+  return {
+    kind: 'match',
+    edges: [prefixLength, suffixLength],
+    hit: {
+      start: found + prefixLength,
       del: old_lines.length - suffixLength - prefixLength,
-      add: preserveContext(lines, leftIndex, new_lines, context).slice(
+      add: preserveContext(lines, found, new_lines, context).slice(
         prefixLength,
         new_lines.length - suffixLength,
       ),
-    };
-  }
-
-  if (!hit) {
-    return { kind: 'miss' };
-  }
-
-  return { kind: 'match', hit, edges: [prefixLength, suffixLength] };
+    },
+  };
 }
 
 export function preserveContext(
@@ -408,31 +331,19 @@ function collectBorderAnchoredStarts(
   oldLines: string[],
   start: number,
 ): number[] {
-  if (oldLines.length === 0) {
-    return [];
-  }
-
   const candidates: number[] = [];
-  const firstLine = prepareAutoRescueTarget(oldLines[0]);
-  const lastLine = prepareAutoRescueTarget(oldLines[oldLines.length - 1]);
-
-  // LCS keeps the full native-compatible chain at its borders, including
-  // full-trim. Only prefix/suffix rescue excludes full-trim edge matches.
   const lastOffset = oldLines.length - 1;
+  const firstLine = normalizeRescue(oldLines[0]);
+  const lastLine = normalizeRescue(oldLines[lastOffset]);
   const maxStart = lines.length - oldLines.length;
 
   for (let index = start; index <= maxStart; index += 1) {
-    const end = index + lastOffset;
-
-    if (matchesAt(lines[index], firstLine) === undefined) {
-      continue;
-    }
-
     if (
-      oldLines.length === 1 ||
-      matchesAt(lines[end], lastLine) !== undefined
+      normalizeRescue(lines[index]) === firstLine &&
+      normalizeRescue(lines[index + lastOffset]) === lastLine
     ) {
       candidates.push(index);
+      if (candidates.length > MAX_LCS_CANDIDATES) break;
     }
   }
 
@@ -445,27 +356,20 @@ export function rescueByLcs(
   start: number,
 ): RescueResult {
   const { old_lines, new_lines, context = [] } = chunk;
-  if (old_lines.length === 0 || lines.length === 0) {
+  if (old_lines.length === 0 || old_lines.length > MAX_LCS_CHUNK_LINES) {
     return { kind: 'miss' };
   }
 
-  if (old_lines.length > MAX_LCS_CHUNK_LINES) {
-    return { kind: 'miss' };
-  }
-
-  const needed =
-    old_lines.length <= 2
-      ? old_lines.length
-      : Math.max(2, Math.ceil(old_lines.length * 0.7));
+  const needed = Math.ceil(old_lines.length * 0.7);
   const candidates = collectBorderAnchoredStarts(lines, old_lines, start);
 
   if (candidates.length === 0 || candidates.length > MAX_LCS_CANDIDATES) {
     return { kind: 'miss' };
   }
 
-  let best: MatchHit | undefined;
-  let bestScore = 0;
-  let ties = 0;
+  let best: number | undefined;
+  let bestScore = needed - 1;
+  let tied = false;
   const normalizedOld = old_lines.map(normalizeLcsLine);
   const required = nonSubstitutionIndices(chunk);
 
@@ -486,25 +390,13 @@ export function rescueByLcs(
 
     if (current > bestScore) {
       bestScore = current;
-      ties = 1;
-      best = {
-        start: index,
-        del: old_lines.length,
-        add: new_lines,
-      };
-      continue;
-    }
-
-    if (current === bestScore && current > 0) {
-      ties += 1;
-    }
+      tied = false;
+      best = index;
+    } else if (current === bestScore) tied = true;
   }
 
-  if (!best || bestScore < needed) {
-    return { kind: 'miss' };
-  }
-
-  if (ties > 1) {
+  if (best === undefined) return { kind: 'miss' };
+  if (tied) {
     return { kind: 'ambiguous', phase: 'lcs' };
   }
   // An LCS score locates a window, but cannot authorize moving context or
@@ -512,11 +404,16 @@ export function rescueByLcs(
   if (
     context.some(
       ([oldIndex]) =>
-        normalizeLcsLine(lines[best.start + oldIndex]) !==
-        normalizedOld[oldIndex],
+        normalizeLcsLine(lines[best + oldIndex]) !== normalizedOld[oldIndex],
     )
   )
     return { kind: 'miss' };
-  best.add = preserveContext(lines, best.start, new_lines, context);
-  return { kind: 'match', hit: best };
+  return {
+    kind: 'match',
+    hit: {
+      start: best,
+      del: old_lines.length,
+      add: preserveContext(lines, best, new_lines, context),
+    },
+  };
 }

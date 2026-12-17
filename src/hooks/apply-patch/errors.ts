@@ -1,34 +1,25 @@
-import type { ApplyPatchErrorCode, ApplyPatchErrorKind } from './types';
-
 // Match the native patch tool’s failure wording.
-const APPLY_PATCH_ERROR_PREFIX: Record<ApplyPatchErrorKind, string> = {
-  blocked: 'patch blocked',
-  delegated: 'patch delegated',
-  validation: 'patch validation failed',
-  verification: 'patch verification failed',
-  internal: 'patch internal error',
-};
-
-const APPLY_PATCH_ERROR_CODE: Record<ApplyPatchErrorKind, ApplyPatchErrorCode> =
-  {
-    blocked: 'outside_workspace',
-    delegated: 'host_path_resolution',
-    validation: 'malformed_patch',
-    verification: 'verification_failed',
-    internal: 'internal_unexpected',
-  };
+const ERRORS = {
+  blocked: ['outside_workspace', 'patch blocked'],
+  delegated: ['host_path_resolution', 'patch delegated'],
+  validation: ['malformed_patch', 'patch validation failed'],
+  verification: ['verification_failed', 'patch verification failed'],
+  internal: ['internal_unexpected', 'patch internal error'],
+} as const;
+type ErrorKind = keyof typeof ERRORS;
 
 export class ApplyPatchError extends Error {
-  readonly code: ApplyPatchErrorCode;
+  readonly code: (typeof ERRORS)[ErrorKind][0];
 
   constructor(
-    readonly kind: ApplyPatchErrorKind,
+    readonly kind: ErrorKind,
     message: string,
     cause?: unknown,
   ) {
-    super(`${APPLY_PATCH_ERROR_PREFIX[kind]}: ${message}`, { cause });
+    const [code, prefix] = ERRORS[kind];
+    super(`${prefix}: ${message}`, { cause });
     this.name = 'ApplyPatchError';
-    this.code = APPLY_PATCH_ERROR_CODE[kind];
+    this.code = code;
   }
 }
 

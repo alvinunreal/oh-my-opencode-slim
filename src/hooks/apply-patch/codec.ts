@@ -81,11 +81,11 @@ function parseChunks(
       (!lines[at].startsWith('***') ||
         lines[at].trimEnd() === '*** End of File')
     ) {
-      const line = lines[at];
+      const line = lines[at++];
+      const content = line.slice(1);
 
       if (line.trimEnd() === '*** End of File') {
         eof = true;
-        at += 1;
         break;
       }
 
@@ -94,26 +94,12 @@ function parseChunks(
           throw new Error('Invalid patch format: End Patch in hunk context');
         }
         context.push([old_lines.length, new_lines.length]);
-        old_lines.push(line.slice(1));
-        new_lines.push(line.slice(1));
+        old_lines.push(content);
+        new_lines.push(content);
         if (line === '') state.canonicalized = true;
-        at += 1;
-        continue;
-      }
-
-      if (line.startsWith('-')) {
-        old_lines.push(line.slice(1));
-        at += 1;
-        continue;
-      }
-
-      if (line.startsWith('+')) {
-        new_lines.push(line.slice(1));
-        at += 1;
-        continue;
-      }
-
-      unexpectedPatchLine('in patch chunk', line);
+      } else if (line.startsWith('-')) old_lines.push(content);
+      else if (line.startsWith('+')) new_lines.push(content);
+      else unexpectedPatchLine('in patch chunk', line);
     }
 
     if (old_lines.length === 0 && new_lines.length === 0) {
@@ -137,21 +123,13 @@ function parseAdd(lines: string[], index: number) {
   const contents: string[] = [];
   let at = index;
 
-  while (at < lines.length && !lines[at].startsWith('***')) {
-    if (lines[at] === '') break;
-    if (lines[at].startsWith('+')) {
-      contents.push(`${lines[at].slice(1)}\n`);
-      at += 1;
-      continue;
-    }
-
-    unexpectedPatchLine('in Add File body', lines[at]);
+  while (lines[at] && !lines[at].startsWith('***')) {
+    const line = lines[at++];
+    if (!line.startsWith('+')) unexpectedPatchLine('in Add File body', line);
+    contents.push(`${line.slice(1)}\n`);
   }
 
-  return {
-    content: contents.join(''),
-    next: at,
-  };
+  return { contents: contents.join(''), next: at };
 }
 
 export function parsePatch(patchText: string): ParsedPatch {
@@ -189,25 +167,20 @@ export function parsePatch(patchText: string): ParsedPatch {
       unexpectedPatchLine('between hunks', lines[index]);
     }
     state.canonicalized ||= header.canonicalized;
-
+    index = header.next;
     if (header.type === 'add') {
-      const next = parseAdd(lines, header.next);
-      hunks.push({
-        type: 'add',
-        path: header.file,
-        contents: next.content,
-      });
+      const next = parseAdd(lines, index);
+      hunks.push({ type: 'add', path: header.file, contents: next.contents });
       index = next.next;
       continue;
     }
 
     if (header.type === 'delete') {
       hunks.push({ type: 'delete', path: header.file });
-      index = header.next;
       continue;
     }
 
-    const next = parseChunks(lines, header.next, state);
+    const next = parseChunks(lines, index, state);
     if (next.chunks.length === 0) {
       throw new Error(
         `Invalid patch format: Update File is missing @@ chunk body: ${header.file}`,

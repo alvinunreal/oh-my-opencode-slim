@@ -1,4 +1,4 @@
-import { afterEach } from 'bun:test';
+import { afterEach, expect } from 'bun:test';
 import {
   mkdir,
   mkdtemp,
@@ -43,6 +43,26 @@ export async function readText(
   relativePath: string,
 ): Promise<string> {
   return await readFile(path.join(root, relativePath), 'utf-8');
+}
+
+export const patch = (...body: string[]) =>
+  ['*** Begin Patch', ...body, '*** End Patch'].join('\n');
+
+export async function createFixture(files: Record<string, string>) {
+  const root = await createTempDir();
+  for (const [file, text] of Object.entries(files))
+    await writeFixture(root, file, text);
+  return root;
+}
+
+export async function expectFiles(
+  root: string,
+  expected: Record<string, string | null>,
+) {
+  for (const [file, text] of Object.entries(expected)) {
+    if (text === null) await expect(readText(root, file)).rejects.toThrow();
+    else expect(await readText(root, file)).toBe(text);
+  }
 }
 
 export async function applyPatch(
