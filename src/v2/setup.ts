@@ -3371,6 +3371,27 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const fallbackBinding = (sessionID: string) =>
         sessionProfileBridge?.effectiveBinding(sessionID) ??
         sessionPresets?.peek(sessionID);
+      const switchModel = ctx.session.switchModel;
+      const switchLaunch:
+        | NonNullable<
+            Parameters<ForegroundFallbackManager['setPolicyLoader']>[2]
+          >
+        | undefined =
+        typeof switchModel === 'function'
+          ? async (sessionID, from, model, operation) => {
+              const presets = sessionPresets;
+              if (!presets)
+                throw new Error('Session fallback binding unavailable');
+              await presets.switchLaunchModel(
+                sessionID,
+                from,
+                model,
+                () => switchModel.call(ctx.session, { sessionID, model }),
+                operation.canAdvance,
+                operation.signal,
+              );
+            }
+          : undefined;
       const pinBoundSessionChains = (sessionID: string) => {
         const record = fallbackBinding(sessionID);
         const execution = record?.execution ?? record?.bundle;
@@ -3399,6 +3420,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 ? { ...launch, entries: execution.chains[launch.agent] ?? [] }
                 : false;
             },
+            switchLaunch,
           );
         const { modelExistsInCatalog } = await import(
           '../utils/model-image-capability'
@@ -3723,12 +3745,12 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         const retryHook = v1Hooks['v2.session.retry'] as
           | ForegroundFallbackManager['handleV2Retry']
           | undefined;
-        const switchModel = ctx.session.switchModel;
         // Without switchModel the retry hook must not register: it would mask
         // the deferred fallback path on hosts that can't switch in place.
         if (
           typeof retryHook === 'function' &&
-          typeof switchModel === 'function'
+          typeof switchModel === 'function' &&
+          switchLaunch
         ) {
           try {
             const reg = await (
@@ -3741,22 +3763,11 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 ) => Promise<void>,
               ) => ReturnType<V2Context['session']['hook']>
             )('retry', (event) =>
-              retryHook(event, async (id, model, operation) => {
-                const select = () =>
-                  switchModel.call(ctx.session, { sessionID: id, model });
-                if (!operation) return select();
-                const presets = sessionPresets;
-                if (!presets)
-                  throw new Error('Session fallback binding unavailable');
-                await presets.switchLaunchModel(
-                  id,
-                  event.model,
-                  model,
-                  select,
-                  operation.canAdvance,
-                  operation.signal,
-                );
-              }),
+              retryHook(event, (id, model, operation) =>
+                operation
+                  ? switchLaunch(id, event.model, model, operation)
+                  : switchModel.call(ctx.session, { sessionID: id, model }),
+              ),
             );
             disposers.push(() => reg.dispose());
             log('[v2] retry hook registered');

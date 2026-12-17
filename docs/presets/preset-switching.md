@@ -131,12 +131,16 @@ continuations of that team keep the child's current manual or fallback model
 selection.
 
 If a new child starts with an explicit model and variant that match its
-agent's configured chain, Slim can retry provider outages, transport errors
-and rate or quota limits on later entries in that chain. Only a confirmed
-Slim switch advances the chain, including after a restart. A content block
-or manual selection of a later model does not advance it. Apply inside the
-child leaves its own chain alone; an explicit resume or a different team
-can disable it.
+agent's configured chain, Slim can fall back to later entries in that chain
+on provider outages, transport errors, rate or quota limits and
+content-filter blocks. After a confirmed switch, the request continues in
+the same child session. Only a confirmed Slim switch advances the chain,
+including after a restart; a manual selection of a later model does not
+advance it. Apply inside the child leaves its own chain alone; an explicit
+resume or a different team can disable it. Slim also advances when OpenCode
+names the unavailable model and the current selection still matches the
+chain's model and variant. Ambiguous `provider.no-route` errors stay visible
+without switching.
 
 New subagents launched by the child during that continuation also use the
 adopted team. A preset separately applied inside that child takes precedence

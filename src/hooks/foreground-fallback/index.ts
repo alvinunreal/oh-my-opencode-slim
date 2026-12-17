@@ -30,6 +30,7 @@ import {
 import type { TimerHandle, TimerSeam } from '../../utils/timer-seam';
 import type { ExperimentalV2, V2GenerateModelRef } from '../../v2/client-shim';
 import {
+  attributedNoRouteModel,
   isNoRouteAnchor,
   noRouteModel,
   noRouteOutcomeID,
@@ -53,7 +54,7 @@ type ChainEntry = { id: string; variant?: string };
 type V2RetrySwitchModel = (
   sessionID: string,
   model: V2GenerateModelRef,
-  operation?: { canAdvance: () => boolean; signal: AbortSignal },
+  operation?: SwitchOperation,
 ) => Promise<unknown>;
 type PolicyLoader = (
   sessionID: string,
@@ -61,6 +62,13 @@ type PolicyLoader = (
 ) => Promise<void> | void;
 type Launch = { agent: string; start: number; entries: readonly ChainEntry[] };
 type ReadLaunch = (sessionID: string) => Launch | false | undefined;
+type SwitchOperation = { canAdvance: () => boolean; signal: AbortSignal };
+type SwitchLaunch = (
+  sessionID: string,
+  from: V2GenerateModelRef,
+  model: V2GenerateModelRef,
+  operation: SwitchOperation,
+) => Promise<unknown>;
 type ChildOutcome = Promise<string | undefined>;
 type SessionStatusProps = {
   sessionID?: string;
@@ -796,16 +804,16 @@ export class ForegroundFallbackManager {
       ? (this.sessionRetryEnabled.get(sessionID) ?? this.v2RetryEnabled)
       : !!launch && launch.entries.length > launch.start + 1;
   }
-  private eventFallbackEnabled(sessionID: string): boolean {
-    return (
-      this.readLaunch?.(sessionID) === undefined &&
-      this.retryEnabledFor(sessionID)
-    );
-  }
   private loadPolicy?: PolicyLoader;
-  setPolicyLoader(load: PolicyLoader, readLaunch: ReadLaunch): void {
+  private switchLaunch?: SwitchLaunch;
+  setPolicyLoader(
+    load: PolicyLoader,
+    readLaunch: ReadLaunch,
+    switchLaunch?: SwitchLaunch,
+  ): void {
     this.loadPolicy = load;
     this.readLaunch = readLaunch;
+    this.switchLaunch = switchLaunch;
   }
   private hydratePolicy(sessionID: string) {
     if (!this.loadPolicy) return;
@@ -1587,7 +1595,11 @@ export class ForegroundFallbackManager {
       this.clearRestoreTimer(sessionID);
     }
     const downProviders = new Map(this.downProviders.get(sessionID));
-    if (fromProvider && (operational || failoverScope(error) === 'provider')) {
+    if (
+      fromProvider &&
+      (failoverScope(error) === 'provider' ||
+        (operational && isOperationalRetry(error)))
+    ) {
       downProviders.set(fromProvider, this.now());
     }
     const toProvider = parseModelReference(model)?.providerID;
@@ -1608,7 +1620,12 @@ export class ForegroundFallbackManager {
    * Call this from the plugin's `event` hook for every event received.
    */
   async handleEvent(rawEvent: unknown): Promise<void> {
-    if (!this.v2RetryEnabled && this.sessionRetryEnabled.size === 0) return;
+    if (
+      !this.v2RetryEnabled &&
+      this.sessionRetryEnabled.size === 0 &&
+      !this.loadPolicy
+    )
+      return;
     const event = rawEvent as {
       type: string;
       properties?: unknown;
@@ -1619,7 +1636,7 @@ export class ForegroundFallbackManager {
       case 'session.execution.failed':
         await this.handleV2ExecutionFailed(
           event,
-          rawEvent as { created?: unknown },
+          rawEvent as { id?: unknown; created?: unknown },
         );
         break;
 
@@ -1660,7 +1677,7 @@ export class ForegroundFallbackManager {
 
   private async handleV2ExecutionFailed(
     event: { properties?: unknown; data?: unknown },
-    rawEvent: { created?: unknown },
+    rawEvent: { id?: unknown; created?: unknown },
   ): Promise<void> {
     const props = isRecord(event.data) ? event.data : event.properties;
     if (isRecord(props) && typeof props.sessionID === 'string') {
@@ -1695,7 +1712,10 @@ export class ForegroundFallbackManager {
       typeof rawEvent.created === 'number'
     ) {
       await this.handleV2NoRoute(props.sessionID, props.error, {
-        time: { completed: rawEvent.created },
+        ...(typeof rawEvent.id === 'string'
+          ? { executionID: rawEvent.id }
+          : {}),
+        time: { completed: rawEvent.created, created: rawEvent.created },
       });
     }
   }
@@ -2236,9 +2256,10 @@ export class ForegroundFallbackManager {
       const policy = this.hydratePolicy(sessionID);
       if (policy && (!(await policy) || !this.isCurrentTurn(sessionID, epoch)))
         return;
+      const operational = !!this.readLaunch?.(sessionID);
+      if (operational && !this.switchLaunch) return;
       const agent = this.v2AgentName(sessionID, event.agent);
       if (agent) this.acceptAgent(sessionID, agent);
-      const operational = !!this.readLaunch?.(sessionID);
       const restored = this.restoredFrom.get(sessionID);
       this.restoredFrom.delete(sessionID);
       const currentDescent = this.descent.get(sessionID);
@@ -2249,8 +2270,15 @@ export class ForegroundFallbackManager {
         (event.model.variant ?? 'default') ===
           (currentDescent.variant ?? 'default');
       const scope = operational ? undefined : failoverScope(event.error);
+      const skipHostBudget = operational
+        ? isRecord(event.error) &&
+          event.error.type === 'provider.content-filter'
+        : scope === 'request';
+      const operationalRetry = (error: unknown) =>
+        isRecord(error) &&
+        (error.type === 'provider.content-filter' || isOperationalRetry(error));
       failover = operational
-        ? isOperationalRetry(event.error)
+        ? operationalRetry(event.error)
         : scope !== undefined;
       if (!this.retryEnabledFor(sessionID) || this.inProgress.has(sessionID))
         return;
@@ -2315,7 +2343,7 @@ export class ForegroundFallbackManager {
           !reprobeFailure &&
           !isPermanentQuotaBillingError(event.error) &&
           !isSpentQuotaError(event.error) &&
-          scope !== 'request' &&
+          !skipHostBudget &&
           this.absorbHostRetry(sessionID, event.decision.delay, variant)
         )
           return;
@@ -2374,7 +2402,7 @@ export class ForegroundFallbackManager {
     sessionID: string,
     from: string | undefined,
     error: unknown,
-    switchModel: V2RetrySwitchModel,
+    switchModel: V2RetrySwitchModel | undefined,
     /** Retry-hook turn fence. The refusal path omits it: its switch is a
      *  durable selection change that a newer prompt still runs on, so only
      *  its continuation is epoch-fenced (by the caller). */
@@ -2387,6 +2415,18 @@ export class ForegroundFallbackManager {
       epoch === undefined
         ? !this.disposed
         : this.isCurrentTurn(sessionID, epoch);
+    const launchSwitcher = operational ? this.switchLaunch : undefined;
+    const fromRef = operational && from ? parseModelReference(from) : undefined;
+    const launchFrom =
+      fromRef && launchSwitcher
+        ? {
+            providerID: fromRef.providerID,
+            id: fromRef.modelID,
+            ...(fromVariant ? { variant: fromVariant } : {}),
+          }
+        : undefined;
+    if (operational && (!launchSwitcher || !launchFrom)) return;
+    if (!operational && !switchModel) return;
     let picked: string | undefined;
     let switchRequest: Promise<unknown> | undefined;
     let detail: V2SwitchDetail | undefined;
@@ -2415,12 +2455,16 @@ export class ForegroundFallbackManager {
         id: ref.modelID,
         ...(variant ? { variant } : {}),
       };
-      switchRequest = operation
-        ? switchModel(sessionID, model, {
-            canAdvance: () => !operation.signal.aborted && live(),
-            signal: operation.signal,
-          })
-        : switchModel(sessionID, model);
+      if (launchSwitcher && launchFrom && operation) {
+        switchRequest = launchSwitcher(sessionID, launchFrom, model, {
+          canAdvance: () => !operation.signal.aborted && live(),
+          signal: operation.signal,
+        });
+      } else if (switchModel) {
+        switchRequest = switchModel(sessionID, model);
+      } else {
+        return;
+      }
       await withTimeout(
         switchRequest,
         HOST_CALL_TIMEOUT_MS,
@@ -2520,7 +2564,6 @@ export class ForegroundFallbackManager {
     entry: Record<string, unknown>,
   ): Promise<string | undefined> {
     if (
-      !this.eventFallbackEnabled(sessionID) ||
       this.disposed ||
       error.type !== 'provider.no-route' ||
       typeof error.message !== 'string' ||
@@ -2536,7 +2579,12 @@ export class ForegroundFallbackManager {
       const policy = this.hydratePolicy(sessionID);
       if (policy && (!(await policy) || !this.isCurrentTurn(sessionID, epoch)))
         return;
-      if (!this.eventFallbackEnabled(sessionID)) return;
+      const launch = this.readLaunch?.(sessionID);
+      if (!this.retryEnabledFor(sessionID)) return;
+      const attributed = launch
+        ? attributedNoRouteModel(error.message)
+        : undefined;
+      if (launch && (!attributed || !this.switchLaunch)) return;
       const session = getClient(this.input).session;
       const result = await withTimeout(
         session.get({ path: { id: sessionID } }),
@@ -2545,10 +2593,35 @@ export class ForegroundFallbackManager {
       );
       const data: unknown = result.data;
       if (responseError(result) !== undefined || !isRecord(data)) return;
+      const current = isRecord(data.model) ? data.model : undefined;
+      if (
+        launch &&
+        (!this.readLaunch?.(sessionID) ||
+          data.agent !== launch.agent ||
+          !attributed ||
+          typeof current?.providerID !== 'string' ||
+          typeof current.id !== 'string' ||
+          (current.variant !== undefined &&
+            typeof current.variant !== 'string') ||
+          `${current.providerID}/${current.id}` !== attributed ||
+          !this.resolveChain(
+            launch.agent,
+            attributed,
+            sessionID,
+            current.variant,
+          ).chain.length)
+      )
+        return;
       if (typeof data.parentID === 'string' && data.parentID) {
         this.sessionParent.set(sessionID, data.parentID);
       }
       let anchor = entry;
+      if (launch) {
+        const executionID =
+          typeof entry.executionID === 'string' ? entry.executionID : undefined;
+        if (!executionID) return;
+        anchor = { ...entry, id: executionID };
+      }
       if (typeof anchor.id !== 'string') {
         let history: { data?: unknown; error?: unknown };
         try {
@@ -2609,13 +2682,13 @@ export class ForegroundFallbackManager {
           directory: this.input.directory,
         }));
       if (!agent || !this.isCurrentTurn(sessionID, epoch)) return;
-      const current = isRecord(data.model) ? data.model : undefined;
-      const failure =
-        noRouteModel(error.message) ??
-        (typeof current?.providerID === 'string' &&
-        typeof current.id === 'string'
-          ? `${current.providerID}/${current.id}`
-          : this.sessionModel.get(sessionID));
+      const failure = launch
+        ? attributed
+        : (noRouteModel(error.message) ??
+          (typeof current?.providerID === 'string' &&
+          typeof current.id === 'string'
+            ? `${current.providerID}/${current.id}`
+            : this.sessionModel.get(sessionID)));
       const ref = failure ? parseModelReference(failure) : undefined;
       const model = ref
         ? {
@@ -2659,14 +2732,15 @@ export class ForegroundFallbackManager {
       (!(await policy) || !this.isCurrentTurn(sessionID, step.epoch))
     )
       return;
-    if (!this.eventFallbackEnabled(sessionID)) return;
+    if (!this.retryEnabledFor(sessionID)) return;
+    const operational = !!this.readLaunch?.(sessionID);
+    if (operational && !this.switchLaunch) return;
     const agent = this.v2AgentName(sessionID, step.agent);
-    const restored = this.sameAgentOwner(
-      agent,
-      this.sessionAgent.get(sessionID),
-    )
-      ? this.restoredFrom.get(sessionID)
-      : undefined;
+    const restored = operational
+      ? undefined
+      : this.sameAgentOwner(agent, this.sessionAgent.get(sessionID))
+        ? this.restoredFrom.get(sessionID)
+        : undefined;
     this.restoredFrom.delete(sessionID);
     const switchModel = (
       this.input as PluginInput & { experimental_v2?: ExperimentalV2 }
@@ -2675,15 +2749,18 @@ export class ForegroundFallbackManager {
       this.disposed ||
       this.inProgress.has(sessionID) ||
       !isFailoverError(error) ||
-      !switchModel
+      (!operational && !switchModel)
     )
       return;
     const from = step.model
       ? `${step.model.providerID}/${step.model.id}`
       : undefined;
-    const reprobeDescent = this.descent.get(sessionID);
+    const reprobeDescent = operational
+      ? undefined
+      : this.descent.get(sessionID);
     const reprobeAttempt = reprobeDescent?.reprobeAttempt;
     const failedReprobe =
+      !operational &&
       reprobeDescent !== undefined &&
       reprobeAttempt !== undefined &&
       reprobeAttempt.epoch === step.epoch &&
@@ -2695,13 +2772,21 @@ export class ForegroundFallbackManager {
       (step.model.variant ?? 'default') ===
         (reprobeDescent.variant ?? 'default');
     if (
+      !operational &&
       from &&
       this.sessionTried.get(sessionID)?.has(from) &&
       this.sessionModel.get(sessionID) !== from
     )
       return;
     this.v2Steps.delete(sessionID);
-    if (!this.hasFallbackChain(sessionID, agent)) return;
+    if (operational) {
+      if (!step.model) return;
+      if (
+        !this.resolveChain(agent, from, sessionID, step.model.variant).chain
+          .length
+      )
+        return;
+    } else if (!this.hasFallbackChain(sessionID, agent)) return;
     const epoch = step.epoch;
     this.inProgress.add(sessionID);
     log('[foreground-fallback] v2 refusal observed', {
@@ -2722,6 +2807,7 @@ export class ForegroundFallbackManager {
       if (this.disposed || !isRecord(data)) return;
       const current = data.model;
       const restoredStep =
+        !operational &&
         restored &&
         from === restored.fallback &&
         (step.model?.variant ?? 'default') ===
@@ -2731,9 +2817,24 @@ export class ForegroundFallbackManager {
         typeof current.id === 'string' &&
         `${current.providerID}/${current.id}` === restored.model &&
         (current.variant ?? 'default') === (restored.variant ?? 'default');
+      if (operational) {
+        if (
+          !step.model ||
+          !isRecord(current) ||
+          typeof current.providerID !== 'string' ||
+          typeof current.id !== 'string' ||
+          (current.variant !== undefined &&
+            typeof current.variant !== 'string') ||
+          current.providerID !== step.model.providerID ||
+          current.id !== step.model.id ||
+          (current.variant ?? 'default') !== (step.model.variant ?? 'default')
+        )
+          return;
+      }
       if (
         (typeof data.agent === 'string' && data.agent !== step.agent) ||
-        (!restoredStep &&
+        (!operational &&
+          !restoredStep &&
           current !== undefined &&
           step.model !== undefined &&
           (!isRecord(current) ||
@@ -2744,6 +2845,7 @@ export class ForegroundFallbackManager {
       )
         return;
       if ((this.turnEpoch.get(sessionID) ?? 0) !== epoch) return;
+      if (operational && !this.readLaunch?.(sessionID)) return;
       if (agent) this.acceptAgent(sessionID, agent);
       if (typeof data.parentID === 'string' && data.parentID) {
         this.sessionParent.set(sessionID, data.parentID);
@@ -2751,22 +2853,33 @@ export class ForegroundFallbackManager {
       if (from && !restoredStep) this.sessionModel.set(sessionID, from);
       if ((restoredStep || failedReprobe) && from)
         this.recordRequestRejection(sessionID, from, error);
-      const nextModel = restoredStep
-        ? restored.model
-        : await this.switchV2InPlace(
+      const nextModel = operational
+        ? await this.switchV2InPlace(
             sessionID,
             from,
             error,
             switchModel,
             undefined,
             step.model?.variant,
-            failedReprobe && reprobeDescent
-              ? {
-                  model: reprobeDescent.fallback,
-                  variant: reprobeDescent.fallbackVariant,
-                }
-              : undefined,
-          );
+            undefined,
+            true,
+          )
+        : restoredStep
+          ? restored.model
+          : await this.switchV2InPlace(
+              sessionID,
+              from,
+              error,
+              switchModel,
+              undefined,
+              step.model?.variant,
+              failedReprobe && reprobeDescent
+                ? {
+                    model: reprobeDescent.fallback,
+                    variant: reprobeDescent.fallbackVariant,
+                  }
+                : undefined,
+            );
       if (
         !nextModel ||
         this.disposed ||
@@ -2806,7 +2919,7 @@ export class ForegroundFallbackManager {
     } finally {
       this.inProgress.delete(sessionID);
       // The failed run's idle may have arrived during this refusal.
-      if ((this.turnEpoch.get(sessionID) ?? 0) === epoch)
+      if (!operational && (this.turnEpoch.get(sessionID) ?? 0) === epoch)
         void this.restoreV2(sessionID);
     }
   }
