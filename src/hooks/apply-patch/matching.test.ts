@@ -4,7 +4,6 @@ import {
   commonEdges,
   rescueByLcs,
   rescueByPrefixSuffix,
-  sameRescueLine,
   seek,
   seekMatch,
 } from './matching';
@@ -22,20 +21,11 @@ describe('apply-patch/matching', () => {
     expect(seek([fileLine], [patchLine], 0)).toBe(0);
   });
 
-  test('prefix and suffix detect common edges', () => {
-    const oldLines = [
-      'const title = "Hola";',
-      'old-value',
-      'const footer = "Fin";',
-    ];
-    const newLines = [
-      'const title = “Hola”;',
-      'new-value',
-      'const footer = “Fin”;',
-    ];
-
-    expect(commonEdges(oldLines, newLines, sameRescueLine)).toEqual({
-      prefixLength: 1,
+  test('common edges do not absorb explicit typographic substitutions', () => {
+    expect(
+      commonEdges(['Wait...', 'old', 'end'], ['Wait…', 'new', 'end']),
+    ).toEqual({
+      prefixLength: 0,
       suffixLength: 1,
     });
   });
@@ -43,13 +33,22 @@ describe('apply-patch/matching', () => {
   test('rescueByPrefixSuffix rescues a stale block with multiline edges', () => {
     const result = rescueByPrefixSuffix(
       ['L1', 'x', 'L1', 'L2 “q”', 'stale', 'R1', 'R2', 'R1', 'y'],
-      ['L1', 'L2 "q"', 'old', 'R1', 'R2'],
-      ['L1', 'L2 “q”', 'new-value', 'R1', 'R2'],
+      {
+        old_lines: ['L1', 'L2 "q"', 'old', 'R1', 'R2'],
+        new_lines: ['L1', 'L2 "q"', 'new-value', 'R1', 'R2'],
+        context: [
+          [0, 0],
+          [1, 1],
+          [3, 3],
+          [4, 4],
+        ],
+      },
       0,
     );
 
     expect(result).toEqual({
       kind: 'match',
+      edges: [2, 2],
       hit: {
         start: 4,
         del: 1,
@@ -61,8 +60,14 @@ describe('apply-patch/matching', () => {
   test('rescueByPrefixSuffix does not anchor on indentation-only edges', () => {
     const result = rescueByPrefixSuffix(
       ['  left', 'stale-value', 'right'],
-      ['left', 'old-value', 'right'],
-      ['left', 'new-value', 'right'],
+      {
+        old_lines: ['left', 'old-value', 'right'],
+        new_lines: ['left', 'new-value', 'right'],
+        context: [
+          [0, 0],
+          [2, 2],
+        ],
+      },
       0,
     );
 
@@ -73,8 +78,14 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByPrefixSuffix(
         ['left', 'stale-one', 'right', 'gap', 'left', 'stale-two', 'right'],
-        ['left', 'old', 'right'],
-        ['left', 'new', 'right'],
+        {
+          old_lines: ['left', 'old', 'right'],
+          new_lines: ['left', 'new', 'right'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
+        },
         0,
       ),
     ).toEqual({ kind: 'ambiguous', phase: 'prefix_suffix' });
@@ -84,12 +95,19 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByPrefixSuffix(
         ['left “x”', 'stale', 'right  '],
-        ['left "x"', 'old', 'right'],
-        ['left "x"', 'new', 'right'],
+        {
+          old_lines: ['left "x"', 'old', 'right'],
+          new_lines: ['left "x"', 'new', 'right'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
+        },
         0,
       ),
     ).toEqual({
       kind: 'match',
+      edges: [1, 1],
       hit: {
         start: 1,
         del: 1,
@@ -102,8 +120,14 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByPrefixSuffix(
         ['left', 'stale-one', 'right', 'left  ', 'stale-two', 'right'],
-        ['left', 'old', 'right'],
-        ['left', 'new', 'right'],
+        {
+          old_lines: ['left', 'old', 'right'],
+          new_lines: ['left', 'new', 'right'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
+        },
         0,
       ),
     ).toEqual({ kind: 'ambiguous', phase: 'prefix_suffix' });
@@ -113,8 +137,14 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByPrefixSuffix(
         ['right', 'left', 'stale'],
-        ['left', 'old', 'right'],
-        ['left', 'new', 'right'],
+        {
+          old_lines: ['left', 'old', 'right'],
+          new_lines: ['left', 'new', 'right'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
+        },
         0,
       ),
     ).toEqual({ kind: 'miss' });
@@ -136,8 +166,15 @@ describe('apply-patch/matching', () => {
         'right',
         'tail',
       ],
-      ['left', 'old', 'keep', 'right'],
-      ['left', 'new', 'keep', 'right'],
+      {
+        old_lines: ['left', 'old', 'keep', 'right'],
+        new_lines: ['left', 'new', 'keep', 'right'],
+        context: [
+          [0, 0],
+          [2, 2],
+          [3, 3],
+        ],
+      },
       5,
     );
 
@@ -155,8 +192,7 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByLcs(
         ['head', 'alpha', 'beta', 'mid', 'alpha', 'beta', 'tail'],
-        ['alpha', 'beta'],
-        ['ALPHA', 'BETA'],
+        { old_lines: ['alpha', 'beta'], new_lines: ['ALPHA', 'BETA'] },
         0,
       ),
     ).toEqual({ kind: 'ambiguous', phase: 'lcs' });
@@ -166,8 +202,7 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByLcs(
         ['a', 'a', 'a', 'a', 'b', 'c'],
-        ['a', 'b', 'c', 'd'],
-        ['A', 'B', 'C', 'D'],
+        { old_lines: ['a', 'b', 'c', 'd'], new_lines: ['A', 'B', 'C', 'D'] },
         0,
       ),
     ).toEqual({ kind: 'miss' });
@@ -181,8 +216,12 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByLcs(
         lines,
-        oldLines,
-        oldLines.map((line, index) => (index === 24 ? 'line-24-new' : line)),
+        {
+          old_lines: oldLines,
+          new_lines: oldLines.map((line, index) =>
+            index === 24 ? 'line-24-new' : line,
+          ),
+        },
         0,
       ),
     ).toEqual({ kind: 'miss' });
@@ -192,8 +231,10 @@ describe('apply-patch/matching', () => {
     expect(
       rescueByLcs(
         ['left', 'noise-a', 'keep', 'noise-b', 'right'],
-        ['left', 'old-a', 'old-b', 'old-c', 'right'],
-        ['left', 'new-a', 'new-b', 'new-c', 'right'],
+        {
+          old_lines: ['left', 'old-a', 'old-b', 'old-c', 'right'],
+          new_lines: ['left', 'new-a', 'new-b', 'new-c', 'right'],
+        },
         0,
       ),
     ).toEqual({ kind: 'miss' });

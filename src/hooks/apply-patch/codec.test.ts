@@ -23,7 +23,7 @@ describe('apply-patch/codec', () => {
     expect(parsed.hunks[0]).toEqual({
       type: 'add',
       path: 'added.txt',
-      contents: 'alpha',
+      contents: 'alpha\n',
     });
     expect(parsed.hunks[1]).toEqual({ type: 'delete', path: 'removed.txt' });
     expect(parsed.hunks[2]).toEqual({
@@ -34,6 +34,7 @@ describe('apply-patch/codec', () => {
         {
           old_lines: ['line-a', 'line-b'],
           new_lines: ['line-a', 'line-c'],
+          context: [[0, 0]],
           change_context: 'ctx',
           is_end_of_file: true,
         },
@@ -146,27 +147,22 @@ PATCH`);
       ],
     };
 
-    expect(parsePatch(formatPatch(parsed))).toEqual(parsed);
+    const hunk = parsePatch(formatPatch(parsed)).hunks[0];
+    expect(hunk).toMatchObject({ chunks: [{ old_lines, new_lines }] });
   });
 
-  test.each([
-    ['', ''],
-    ['\n', '\n'],
-    ['\n\n', '\n\n'],
-    ['a', 'a'],
-    ['a\n', 'a'],
-    ['a\nb', 'a\nb'],
-    ['a\nb\n', 'a\nb'],
-    ['a\n\n', 'a\n\n'],
-  ])('formatPatch preserves Add File contents %j', (contents, expected) => {
-    const hunk = { type: 'add' as const, path: 'added.txt', contents };
-    const formatted = formatPatch({ hunks: [hunk] });
-    const parsed = parsePatch(formatted);
+  test.each(['', '\n', '\n\n', 'a\n', 'a\nb\n', 'a\n\n'])(
+    'formatPatch preserves Add File contents %j',
+    (contents) => {
+      const hunk = { type: 'add' as const, path: 'added.txt', contents };
+      const formatted = formatPatch({ hunks: [hunk] });
+      const parsed = parsePatch(formatted);
 
-    expect(parsed.hunks).toEqual([{ ...hunk, contents: expected }]);
-    const canonical = formatPatch(parsed);
-    expect(formatPatch(parsePatch(canonical))).toBe(canonical);
-  });
+      expect(parsed.hunks).toEqual([hunk]);
+      const canonical = formatPatch(parsed);
+      expect(formatPatch(parsePatch(canonical))).toBe(canonical);
+    },
+  );
 
   test('normalizeUnicode unifies expected typographic variants', () => {
     expect(normalizeUnicode('“uno”…\u00A0dos-tres')).toBe('"uno"... dos-tres');

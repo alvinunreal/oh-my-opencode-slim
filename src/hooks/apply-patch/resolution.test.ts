@@ -1,10 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  applyHits,
-  locateChunk,
-  resolveChunkStart,
-  resolveUpdate,
-} from './resolution';
+import { applyHits } from './native-update';
+import { locateChunk, resolveChunkStart, resolveUpdate } from './resolution';
 import type { PatchChunk } from './types';
 
 describe('apply-patch/resolution', () => {
@@ -18,7 +14,7 @@ describe('apply-patch/resolution', () => {
     expect(resolveChunkStart(['top', 'anchor', 'bottom'], chunk, 0)).toBe(2);
   });
 
-  test('locateChunk rescues prefix/suffix and preserves new_lines', () => {
+  test('locateChunk rescues prefix/suffix and preserves file context', () => {
     const chunk: PatchChunk = {
       old_lines: [
         'const title = "Hola";',
@@ -26,9 +22,13 @@ describe('apply-patch/resolution', () => {
         'const footer = "Fin";',
       ],
       new_lines: [
-        'const title = “Hola”;',
+        'const title = "Hola";',
         'new-value',
-        'const footer = “Fin”;',
+        'const footer = "Fin";',
+      ],
+      context: [
+        [0, 0],
+        [2, 2],
       ],
     };
 
@@ -45,7 +45,11 @@ describe('apply-patch/resolution', () => {
       'stale-value',
       'const footer = “Fin”;',
     ]);
-    expect(resolved.canonical_new_lines).toEqual(chunk.new_lines);
+    expect(resolved.canonical_new_lines).toEqual([
+      'const title = “Hola”;',
+      'new-value',
+      'const footer = “Fin”;',
+    ]);
   });
 
   test.each([
@@ -92,6 +96,7 @@ describe('apply-patch/resolution', () => {
     const chunk: PatchChunk = {
       old_lines: ['alpha', ''],
       new_lines: ['omega', ''],
+      context: [[1, 1]],
     };
 
     expect(locateChunk(['alpha'], 'sample.txt', chunk, 0)).toMatchObject({
@@ -101,23 +106,27 @@ describe('apply-patch/resolution', () => {
     });
   });
 
-  test('T1 resolves EOF at the tail; native verification blocks the earlier match', () => {
+  test('T1 resolves EOF at the tail and adds the native terminator', () => {
     expect(
       resolveUpdate('sample.txt', 'beta\nalpha\nbeta', [
         { old_lines: ['beta'], new_lines: ['omega'], is_end_of_file: true },
       ]).nextText,
-    ).toBe('beta\nalpha\nomega');
+    ).toBe('beta\nalpha\nomega\n');
   });
 
-  test('resolveUpdate preserves CRLF while rebuilding content', () => {
+  test('resolveUpdate preserves CR on actual context but new lines use LF', () => {
     expect(
       resolveUpdate('sample.txt', 'alpha\r\nbeta\r\ngamma\r\n', [
         {
           old_lines: ['alpha', 'beta', 'gamma'],
           new_lines: ['alpha', 'BETA', 'gamma'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
         },
       ]).nextText,
-    ).toBe('alpha\r\nBETA\r\ngamma\r\n');
+    ).toBe('alpha\r\nBETA\ngamma\r\n');
   });
 
   test('resolveUpdate inserts an anchored block without moving it to EOF', () => {
@@ -214,6 +223,10 @@ describe('apply-patch/resolution', () => {
         {
           old_lines: ['left', 'old', 'right'],
           new_lines: ['left', 'new', 'right'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
         },
       ],
       message: 'ambiguous',
@@ -228,26 +241,19 @@ describe('apply-patch/resolution', () => {
         {
           old_lines: ['alpha', 'old', 'omega'],
           new_lines: ['alpha', 'new', 'omega'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
           is_end_of_file: true,
         },
       ]).nextText,
-    ).toBe('alpha\nnew\nomega');
+    ).toBe('alpha\nnew\nomega\n');
   });
 
   test('applyHits preserves the final newline', () => {
     expect(
       applyHits(['start', 'end'], [{ start: 0, del: 1, add: ['next'] }]),
     ).toBe('next\nend\n');
-  });
-
-  test('applyHits can preserve a file without a final newline', () => {
-    expect(
-      applyHits(
-        ['start', 'end'],
-        [{ start: 0, del: 1, add: ['next'] }],
-        '\n',
-        false,
-      ),
-    ).toBe('next\nend');
   });
 });

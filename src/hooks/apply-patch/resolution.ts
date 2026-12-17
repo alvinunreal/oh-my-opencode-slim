@@ -1,44 +1,38 @@
-import { normalizeLineEndings } from './codec';
 import {
-  commonEdges,
   matchesAt,
   prepareAutoRescueTarget,
+  preserveContext,
   rescueByLcs,
   rescueByPrefixSuffix,
-  sameRescueLine,
   seek,
-  seekMatch,
+  seekRescueMatch,
 } from './matching';
+import {
+  applyHits,
+  CURRENT_PATCH_SEMANTICS,
+  seekNativeChunk,
+  splitFileLines,
+} from './native-update';
 import type { MatchHit, PatchChunk, ResolvedChunk } from './types';
-
-type FileLines = {
-  lines: string[];
-  eol: '\n' | '\r\n';
-  hasFinalNewline: boolean;
-};
-
-export function splitFileLines(text: string): FileLines {
-  const eol = text.match(/\r\n|\n|\r/)?.[0] === '\r\n' ? '\r\n' : '\n';
-  const normalized = normalizeLineEndings(text);
-  const hasFinalNewline = normalized.endsWith('\n');
-  // Empty text is zero lines, not one empty line; '\n' is one empty line.
-  const lines = normalized.length === 0 ? [] : normalized.split('\n');
-  if (lines.length > 0 && hasFinalNewline) {
-    lines.pop();
-  }
-
-  return { lines, eol, hasFinalNewline };
-}
 
 export function resolveChunkStart(
   lines: string[],
   chunk: PatchChunk,
   start: number,
+  nfc = true,
 ): number {
   if (!chunk.change_context) return start;
 
-  const at = seek(lines, [chunk.change_context], start);
-  return at === -1 ? start : at + 1;
+  const pattern = [chunk.change_context];
+  const at = seek(lines, pattern, start, false, nfc);
+  if (at >= 0) return at + 1;
+  const rescued = seekRescueMatch(lines, pattern, start);
+  if (rescued === 'ambiguous') {
+    throw new Error(
+      `Unicode rescue was ambiguous for context '${chunk.change_context}'`,
+    );
+  }
+  return rescued === undefined ? start : rescued + 1;
 }
 
 function resolveUniqueAnchor(
@@ -103,38 +97,57 @@ export function locateChunk(
   file: string,
   chunk: PatchChunk,
   start: number,
+  nfc = true,
 ): ResolvedChunk {
-  let old_lines = chunk.old_lines;
+  const old_lines = chunk.old_lines;
   let new_lines = chunk.new_lines;
-  const find = (old: string[]) =>
-    seekMatch(
-      lines,
-      old,
-      chunk.is_end_of_file ? Math.max(start, lines.length - old.length) : start,
-      chunk.is_end_of_file ?? false,
-    );
-  let match = find(old_lines);
-  let retried = false;
-  if (!match && old_lines.at(-1) === '') {
-    old_lines = old_lines.slice(0, -1);
-    if (new_lines.at(-1) === '') new_lines = new_lines.slice(0, -1);
-    match = find(old_lines);
-    retried = !!match;
+  let context = chunk.context ?? [];
+  let match = seekNativeChunk(lines, chunk, start, nfc);
+  if (!match) {
+    const find = (pattern: string[]) => {
+      const index = seekRescueMatch(
+        lines,
+        pattern,
+        start,
+        chunk.is_end_of_file,
+      );
+      if (index === 'ambiguous') {
+        throw new Error(
+          `Unicode rescue was ambiguous in ${file}:\n${pattern.join('\n')}`,
+        );
+      }
+      return index;
+    };
+    let index = find(old_lines);
+    const retried = index === undefined && old_lines.at(-1) === '';
+    if (retried) index = find(old_lines.slice(0, -1));
+    if (index !== undefined) match = { index, exact: false, retried };
   }
 
   if (match) {
+    const del = old_lines.length - Number(match.retried);
+    const lastContext = context.at(-1);
+    if (match.retried && lastContext?.[0] === del) {
+      const newIndex = lastContext[1];
+      new_lines = [
+        ...new_lines.slice(0, newIndex),
+        ...new_lines.slice(newIndex + 1),
+      ];
+      context = context.slice(0, -1);
+    }
+    const add = preserveContext(lines, match.index, new_lines, context);
     return buildResolvedChunk(
       lines,
       chunk,
-      { start: match.index, del: old_lines.length, add: [...new_lines] },
-      !match.exact || retried,
+      { start: match.index, del, add },
+      !match.exact || match.retried,
       match.index,
-      match.index + old_lines.length,
-      new_lines,
+      match.index + del,
+      add,
     );
   }
 
-  const prefixSuffix = rescueByPrefixSuffix(lines, old_lines, new_lines, start);
+  const prefixSuffix = rescueByPrefixSuffix(lines, chunk, start);
 
   if (prefixSuffix.kind === 'ambiguous') {
     throw new Error(
@@ -145,35 +158,25 @@ export function locateChunk(
   }
 
   if (prefixSuffix.kind === 'match') {
-    const { prefixLength, suffixLength } = commonEdges(
-      old_lines,
-      new_lines,
-      sameRescueLine,
-    );
-    const canonicalStart = prefixSuffix.hit.start - prefixLength;
-    const canonicalEnd =
-      prefixSuffix.hit.start + prefixSuffix.hit.del + suffixLength;
-    const canonicalNewLines = [
-      ...lines.slice(canonicalStart, prefixSuffix.hit.start),
-      ...prefixSuffix.hit.add,
-      ...lines.slice(
-        prefixSuffix.hit.start + prefixSuffix.hit.del,
-        canonicalEnd,
-      ),
-    ];
-
+    const hit = prefixSuffix.hit;
+    const [prefix, suffix] = prefixSuffix.edges ?? [0, 0];
+    const end = hit.start + hit.del;
     return buildResolvedChunk(
       lines,
       chunk,
-      prefixSuffix.hit,
+      hit,
       true,
-      canonicalStart,
-      canonicalEnd,
-      canonicalNewLines,
+      hit.start - prefix,
+      end + suffix,
+      [
+        ...lines.slice(hit.start - prefix, hit.start),
+        ...hit.add,
+        ...lines.slice(end, end + suffix),
+      ],
     );
   }
 
-  const lcs = rescueByLcs(lines, old_lines, new_lines, start);
+  const lcs = rescueByLcs(lines, chunk, start);
 
   if (lcs.kind === 'ambiguous') {
     throw new Error(
@@ -182,7 +185,16 @@ export function locateChunk(
   }
 
   if (lcs.kind === 'match') {
-    return buildResolvedChunk(lines, chunk, lcs.hit, true);
+    const hit = lcs.hit;
+    return buildResolvedChunk(
+      lines,
+      chunk,
+      hit,
+      true,
+      hit.start,
+      hit.start + hit.del,
+      hit.add,
+    );
   }
 
   throw new Error(
@@ -190,40 +202,21 @@ export function locateChunk(
   );
 }
 
-export function applyHits(
-  lines: string[],
-  hits: MatchHit[],
-  eol: '\n' | '\r\n' = '\n',
-  hasFinalNewline = true,
-): string {
-  const out = [...lines];
-
-  for (let index = hits.length - 1; index >= 0; index -= 1) {
-    out.splice(hits[index].start, hits[index].del, ...hits[index].add);
-  }
-
-  if (out.length === 0) {
-    return '';
-  }
-
-  const rendered = out.join(eol);
-  return hasFinalNewline ? `${rendered}${eol}` : rendered;
-}
-
 export function resolveUpdate(
   file: string,
   text: string,
   chunks: PatchChunk[],
+  semantics = CURRENT_PATCH_SEMANTICS,
 ): {
   resolved: ResolvedChunk[];
   nextText: string;
 } {
-  const { lines, eol, hasFinalNewline } = splitFileLines(text);
+  const { lines, bom } = splitFileLines(text);
   const resolved: ResolvedChunk[] = [];
   let start = 0;
 
   for (const chunk of chunks) {
-    const chunkStart = resolveChunkStart(lines, chunk, start);
+    const chunkStart = resolveChunkStart(lines, chunk, start, semantics.nfc);
     const canonicalContext =
       chunk.change_context && chunkStart > start
         ? lines[chunkStart - 1]
@@ -245,7 +238,7 @@ export function resolveUpdate(
             canonicalContext,
           ),
         );
-        start = appendAt;
+        start = chunkStart;
         continue;
       }
 
@@ -281,19 +274,15 @@ export function resolveUpdate(
       }
 
       const anchor = lines[insertAt];
-      const trailingBlank = anchor === '' && insertAt === lines.length - 1;
-
       resolved.push(
         buildResolvedChunk(
           lines,
           chunk,
-          trailingBlank
-            ? { start: insertAt, del: 1, add: [...chunk.new_lines] }
-            : hit,
+          hit,
           true,
           insertAt,
           insertAt + 1,
-          trailingBlank ? chunk.new_lines : [...chunk.new_lines, anchor],
+          [...chunk.new_lines, anchor],
           canonicalContext,
         ),
       );
@@ -301,14 +290,19 @@ export function resolveUpdate(
       continue;
     }
 
-    const found = locateChunk(lines, file, chunk, chunkStart);
+    const found = locateChunk(lines, file, chunk, chunkStart, semantics.nfc);
     if (chunk.is_end_of_file && !found.resolved_is_end_of_file) {
       throw new Error(`Failed to find EOF-anchored lines in ${file}`);
     }
     if (
       chunk.change_context &&
       !canonicalContext &&
-      seek(lines, found.canonical_old_lines, found.canonical_start + 1) >= 0
+      seekRescueMatch(
+        lines,
+        found.canonical_old_lines,
+        start,
+        chunk.is_end_of_file,
+      ) !== found.canonical_start
     ) {
       throw new Error(
         `Failed to find context '${chunk.change_context}' in ${file}`,
@@ -320,11 +314,11 @@ export function resolveUpdate(
     start = found.hit.start + found.hit.del;
   }
 
-  resolved.sort((a, b) => a.hit.start - b.hit.start);
+  const hits = resolved.map(({ hit }) => hit).sort((a, b) => a.start - b.start);
 
-  for (let index = 1; index < resolved.length; index += 1) {
-    const previous = resolved[index - 1].hit;
-    const current = resolved[index].hit;
+  for (let index = 1; index < hits.length; index += 1) {
+    const previous = hits[index - 1];
+    const current = hits[index];
     if (previous.start + previous.del > current.start) {
       throw new Error(`Overlapping patch chunks in ${file}`);
     }
@@ -332,11 +326,6 @@ export function resolveUpdate(
 
   return {
     resolved,
-    nextText: applyHits(
-      lines,
-      resolved.map((chunk) => chunk.hit),
-      eol,
-      hasFinalNewline,
-    ),
+    nextText: applyHits(lines, hits, bom, semantics),
   };
 }

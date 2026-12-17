@@ -2,8 +2,9 @@ import type { Stats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { normalizeLineEndings, parsePatch } from './codec';
+import { parsePatch } from './codec';
 import { ApplyPatchError, getErrorMessage } from './errors';
+import { CURRENT_PATCH_SEMANTICS, type PatchSemantics } from './native-update';
 import { resolveUpdate } from './resolution';
 import type {
   AddPatchHunk,
@@ -15,10 +16,12 @@ import type {
 
 type PathGuardContext = {
   root: string;
-  rootReal?: Promise<string>;
+  rootReal?: Promise<ResolvedPath>;
   worktree?: string;
-  worktreeReal?: Promise<string>;
+  worktreeReal?: Promise<ResolvedPath>;
 };
+
+type ResolvedPath = { name: string; unresolvedLink: boolean };
 
 type PreparedFileState =
   | {
@@ -29,13 +32,20 @@ type PreparedFileState =
       exists: true;
       text: string;
       derived: boolean;
+      sharedWrite: boolean;
+      physicalID?: string;
     };
 
 type ExistingFileState = Extract<PreparedFileState, { exists: true }>;
 
 export type SimulatedStep =
   | { type: 'add'; hunk: AddPatchHunk; filePath: string; finalText: string }
-  | { type: 'delete'; hunk: DeletePatchHunk; filePath: string }
+  | {
+      type: 'delete';
+      hunk: DeletePatchHunk;
+      filePath: string;
+      physicalID?: string;
+    }
   | {
       type: 'update';
       hunk: UpdatePatchHunk;
@@ -49,6 +59,7 @@ export type SimulatedStep =
 type PatchExecutionContext = {
   hunks: PatchHunk[];
   pathsNormalized: boolean;
+  physicalPaths: Map<string, string | null>;
   staged: Map<string, PreparedFileState>;
   getPreparedFileState: (
     filePath: string,
@@ -74,9 +85,10 @@ function isMissingPathError(error: unknown): boolean {
   );
 }
 
-async function real(target: string): Promise<string> {
+async function real(target: string): Promise<ResolvedPath> {
   const parts: string[] = [];
   let current = path.resolve(target);
+  let unresolvedLink = false;
 
   while (true) {
     const exact = await fs.realpath(current).catch((error: unknown) => {
@@ -91,14 +103,14 @@ async function real(target: string): Promise<string> {
       );
     });
     if (exact) {
-      return parts.length === 0 ? exact : path.join(exact, ...parts.reverse());
+      return { name: path.join(exact, ...parts.reverse()), unresolvedLink };
     }
+    unresolvedLink ||=
+      (await statOrNull(current, fs.lstat))?.isSymbolicLink() ?? false;
 
     const parent = path.dirname(current);
     if (parent === current) {
-      return parts.length === 0
-        ? current
-        : path.join(current, ...parts.reverse());
+      return { name: path.join(current, ...parts.reverse()), unresolvedLink };
     }
 
     parts.push(path.basename(current));
@@ -114,19 +126,23 @@ function inside(root: string, target: string): boolean {
   );
 }
 
-async function guard(ctx: PathGuardContext, target: string): Promise<void> {
-  const targetReal = await real(target);
+async function guard(
+  ctx: PathGuardContext,
+  target: string,
+): Promise<string | null> {
+  const { name, unresolvedLink } = await real(target);
+  const physicalPath = unresolvedLink ? null : name;
   // Both resolutions are lazy: whichever rejects first is observed here,
   // and the other is never created, so no promise is left unhandled.
   ctx.rootReal ??= real(ctx.root);
-  if (inside(await ctx.rootReal, targetReal)) {
-    return;
+  if (inside((await ctx.rootReal).name, name)) {
+    return physicalPath;
   }
 
   // Resolve the worktree lazily, without an unobserved promise on root hits.
   if (ctx.worktree && ctx.worktree !== '/') {
     ctx.worktreeReal ??= real(ctx.worktree);
-    if (inside(await ctx.worktreeReal, targetReal)) return;
+    if (inside((await ctx.worktreeReal).name, name)) return physicalPath;
   }
 
   throw new ApplyPatchError(
@@ -135,9 +151,12 @@ async function guard(ctx: PathGuardContext, target: string): Promise<void> {
   );
 }
 
-async function statOrNull(filePath: string): Promise<Stats | null> {
+async function statOrNull(
+  filePath: string,
+  stat = fs.stat,
+): Promise<Stats | null> {
   try {
-    return await fs.stat(filePath);
+    return await stat(filePath);
   } catch (error) {
     if (isMissingPathError(error)) return null;
     throw new ApplyPatchError(
@@ -165,7 +184,7 @@ function collectPatchTargets(root: string, hunks: PatchHunk[]): string[] {
 function normalizePatchPath(root: string, value: string): string {
   if (!path.isAbsolute(value)) return value;
   const relative = path.relative(root, path.resolve(value));
-  return (relative.length === 0 ? '.' : relative).replaceAll('\\', '/');
+  return relative || '.';
 }
 
 function normalizePatchPaths(
@@ -200,12 +219,14 @@ async function guardPatchTargets(
   root: string,
   worktree: string | undefined,
   targets: string[],
-): Promise<void> {
+) {
   const guardContext: PathGuardContext = { root, worktree };
+  const physicalPaths = new Map<string, string | null>();
 
   for (const target of targets) {
-    await guard(guardContext, target);
+    physicalPaths.set(target, await guard(guardContext, target));
   }
+  return physicalPaths;
 }
 
 function parseValidatedPatch(patchText: string): ParsedPatch {
@@ -218,7 +239,7 @@ function parseValidatedPatch(patchText: string): ParsedPatch {
   }
 
   if (parsed.hunks.length === 0) {
-    const clean = normalizeLineEndings(patchText).trim();
+    const clean = patchText.replace(/\r\n/g, '\n').trim();
     if (clean === '*** Begin Patch\n*** End Patch') {
       throw new ApplyPatchError('validation', 'empty patch');
     }
@@ -251,20 +272,58 @@ async function readPreparedFileText(
   }
 }
 
+function requiresHostPathResolution(target: string): boolean {
+  if (
+    target === '~' ||
+    target.startsWith('~/') ||
+    (path.sep === '\\' && target.startsWith('~\\'))
+  )
+    return true;
+  // A bare name:relative can be a local filename. Match rooted machine
+  // addresses and the host's reserved prefixes, but not URLs or drives.
+  const machine =
+    /^(local|wrk_[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9._-]{1,62}):(?!\/\/)(.*)/.exec(
+      target,
+    );
+  return (
+    !!machine &&
+    (machine[1] === 'local' ||
+      /^wrk_[A-Za-z0-9_-]+$/.test(machine[1]) ||
+      /^(?:\/|~|[A-Za-z]:[\\/]|\\)/.test(machine[2]))
+  );
+}
+
 async function createPatchExecutionContext(
   root: string,
   patchText: string,
   worktree?: string,
+  relativize = true,
 ): Promise<PatchExecutionContext> {
   const parsed = parseValidatedPatch(patchText);
   const parsedHunks = parsed.hunks;
-  await guardPatchTargets(
+  for (const hunk of parsedHunks) {
+    for (const target of [
+      hunk.path,
+      hunk.type === 'update' ? hunk.move_path : undefined,
+    ]) {
+      if (target && requiresHostPathResolution(target)) {
+        throw new ApplyPatchError(
+          'delegated',
+          `patch target requires host path resolution: ${target}`,
+        );
+      }
+    }
+  }
+  const physicalPaths = await guardPatchTargets(
     root,
     worktree,
     collectPatchTargets(root, parsedHunks),
   );
-  const normalized = normalizePatchPaths(root, parsedHunks);
+  const normalized = relativize
+    ? normalizePatchPaths(root, parsedHunks)
+    : { hunks: parsedHunks, changed: false };
   const staged = new Map<string, PreparedFileState>();
+  const implicitDirectories = new Set<string>();
 
   async function assertPreparedPathMissing(
     filePath: string,
@@ -275,12 +334,29 @@ async function createPatchExecutionContext(
         ? `Add File target already exists: ${filePath}`
         : `Move destination already exists: ${filePath}`;
     const existing = staged.get(filePath);
-    if (existing) {
-      if (!existing.exists) return;
-    } else if (!(await statOrNull(filePath))) {
-      return;
+    if (
+      implicitDirectories.has(filePath) ||
+      (existing ? existing.exists : await statOrNull(filePath))
+    ) {
+      throw new ApplyPatchError('verification', message);
     }
-    throw new ApplyPatchError('verification', message);
+
+    let parent = path.dirname(filePath);
+    while (!implicitDirectories.has(parent)) {
+      const stagedParent = staged.get(parent);
+      const disk = stagedParent ? null : await statOrNull(parent);
+      if (stagedParent?.exists || (disk && !disk.isDirectory())) {
+        throw new ApplyPatchError(
+          'verification',
+          `Patch destination has a non-directory ancestor: ${parent}`,
+        );
+      }
+      if (disk?.isDirectory()) break;
+      implicitDirectories.add(parent);
+      const next = path.dirname(parent);
+      if (next === parent) break;
+      parent = next;
+    }
   }
 
   async function getPreparedFileState(
@@ -311,6 +387,11 @@ async function createPatchExecutionContext(
       exists: true,
       text,
       derived: false,
+      physicalID: `${stat.dev}:${stat.ino}`,
+      sharedWrite:
+        verb === 'update' &&
+        (stat.nlink > 1 ||
+          (await statOrNull(filePath, fs.lstat))?.isSymbolicLink() === true),
     };
     staged.set(filePath, state);
     return state;
@@ -319,6 +400,7 @@ async function createPatchExecutionContext(
   return {
     hunks: normalized.hunks,
     pathsNormalized: normalized.changed || !!parsed.canonicalized,
+    physicalPaths,
     staged,
     getPreparedFileState,
     assertPreparedPathMissing,
@@ -329,18 +411,22 @@ export async function simulatePatch(
   root: string,
   patchText: string,
   worktree?: string,
+  semantics = CURRENT_PATCH_SEMANTICS,
+  relativize = true,
 ): Promise<{
   hunks: PatchHunk[];
   pathsNormalized: boolean;
+  physicalPaths: Map<string, string | null>;
   steps: SimulatedStep[];
 }> {
   const {
     hunks,
     pathsNormalized,
+    physicalPaths,
     staged,
     getPreparedFileState,
     assertPreparedPathMissing,
-  } = await createPatchExecutionContext(root, patchText, worktree);
+  } = await createPatchExecutionContext(root, patchText, worktree, relativize);
   const steps: SimulatedStep[] = [];
   const addedPaths = new Set<string>();
 
@@ -349,10 +435,15 @@ export async function simulatePatch(
 
     if (hunk.type === 'add') {
       await assertPreparedPathMissing(filePath, 'add');
-      const finalText = stageAddedText(hunk.contents);
+      const finalText = hunk.contents;
       steps.push({ type: 'add', hunk, filePath, finalText });
       addedPaths.add(filePath);
-      staged.set(filePath, { exists: true, text: finalText, derived: true });
+      staged.set(filePath, {
+        exists: true,
+        text: finalText,
+        derived: true,
+        sharedWrite: false,
+      });
       continue;
     }
 
@@ -363,8 +454,8 @@ export async function simulatePatch(
           `Failed to read file to delete: ${filePath}`,
         );
       }
-      await getPreparedFileState(filePath, 'delete');
-      steps.push({ type: 'delete', hunk, filePath });
+      const { physicalID } = await getPreparedFileState(filePath, 'delete');
+      steps.push({ type: 'delete', hunk, filePath, physicalID });
       staged.set(filePath, { exists: false, derived: true });
       continue;
     }
@@ -387,6 +478,7 @@ export async function simulatePatch(
       filePath,
       current.text,
       hunk,
+      semantics,
     );
     steps.push({
       type: 'update',
@@ -405,26 +497,23 @@ export async function simulatePatch(
       exists: true,
       text: nextText,
       derived: true,
+      sharedWrite: !movePath && current.sharedWrite,
+      physicalID: movePath ? undefined : current.physicalID,
     });
   }
 
-  return { hunks, pathsNormalized, steps };
+  return { hunks, pathsNormalized, physicalPaths, steps };
 }
 
 function resolvePreparedUpdate(
   filePath: string,
   currentText: string,
   hunk: UpdatePatchHunk,
+  semantics: PatchSemantics,
 ): ResolvedPreparedUpdate {
   try {
-    return resolveUpdate(filePath, currentText, hunk.chunks);
+    return resolveUpdate(filePath, currentText, hunk.chunks, semantics);
   } catch (error) {
     throw new ApplyPatchError('verification', getErrorMessage(error), error);
   }
-}
-
-export function stageAddedText(contents: string): string {
-  return contents.length === 0 || contents.endsWith('\n')
-    ? contents
-    : `${contents}\n`;
 }

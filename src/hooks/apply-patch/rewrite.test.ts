@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { symlink } from 'node:fs/promises';
+import { link, lstat, stat, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
 import { parsePatch } from './codec';
@@ -13,6 +13,15 @@ import {
   rewritePatchText,
   writeFixture,
 } from './test-helpers';
+
+async function linkedFixture(alias = symlink) {
+  const root = await createTempDir();
+  await writeFixture(root, 'target', 'old\n');
+  const target = path.join(root, 'target');
+  const source = path.join(root, 'source');
+  await alias(target, source);
+  return { root, target, source };
+}
 
 describe('apply-patch/rewrite', () => {
   test('rewritePatchText leaves a healthy patch intact', async () => {
@@ -267,7 +276,7 @@ garbage
       'Add File',
       'added.txt',
       '*** Add File: %s\n+fresh',
-      { type: 'add', path: 'added.txt', contents: 'fresh' },
+      { type: 'add', path: 'added.txt', contents: 'fresh\n' },
     ],
     [
       'Move to',
@@ -558,7 +567,7 @@ garbage
       {
         type: 'add',
         path: 'added.txt',
-        contents: 'alpha\nBETA',
+        contents: 'alpha\nBETA\n',
       },
     ]);
   });
@@ -586,7 +595,7 @@ garbage
       {
         type: 'add',
         path: 'nested/after.txt',
-        contents: 'alpha\nBETA',
+        contents: 'alpha\nBETA\n',
       },
     ]);
   });
@@ -700,7 +709,7 @@ garbage
     ).rejects.toThrow('patch verification failed:');
   });
 
-  test('applyPatch supports move + update when the block is stale', async () => {
+  test('rewrite makes a stale move + update natively applicable', async () => {
     const root = await createTempDir();
     await writeFixture(
       root,
@@ -708,7 +717,7 @@ garbage
       'top\nprefix\nstale-value\nsuffix\nbottom\n',
     );
 
-    await applyPatch(
+    const rewritten = await rewritePatchText(
       root,
       `*** Begin Patch
 *** Update File: before.txt
@@ -720,6 +729,7 @@ garbage
  suffix
 *** End Patch`,
     );
+    await applyPatch(root, rewritten);
 
     expect(await readText(root, 'nested/after.txt')).toBe(
       'top\nprefix\nnew-value\nsuffix\nbottom\n',
@@ -727,7 +737,7 @@ garbage
     await expect(readText(root, 'before.txt')).rejects.toThrow();
   });
 
-  test('applyPatch preserves CRLF with stale rescue + exact chunk', async () => {
+  test('rewritten stale rescue keeps CR on untouched lines', async () => {
     const root = await createTempDir();
     await writeFixture(
       root,
@@ -735,7 +745,7 @@ garbage
       'top\r\nprefix\r\nstale-value\r\nsuffix\r\nkeep\r\ntail-old\r\n',
     );
 
-    await applyPatch(
+    const rewritten = await rewritePatchText(
       root,
       `*** Begin Patch
 *** Update File: sample.txt
@@ -750,9 +760,10 @@ garbage
 +tail-new
 *** End Patch`,
     );
+    await applyPatch(root, rewritten);
 
     expect(await readText(root, 'sample.txt')).toBe(
-      'top\r\nprefix\r\nnew-value\r\nsuffix\r\nkeep\r\ntail-new\r\n',
+      'top\r\nprefix\r\nnew-value\nsuffix\r\nkeep\r\ntail-new\n',
     );
   });
 
@@ -872,6 +883,203 @@ garbage
     expect(await readText(root, 'b.txt')).toBe('ALPHA-MOVED\n');
   });
 
+  test('preflight rejects a file ancestor unless an earlier hunk removes it', async () => {
+    const root = await createTempDir();
+    await writeFixture(root, 'parent', 'file\n');
+    const add = '*** Add File: parent/child\n+child';
+    const input = (body: string) => `*** Begin Patch\n${body}\n*** End Patch`;
+    await expect(rewritePatchText(root, input(add))).rejects.toThrow(
+      'non-directory ancestor',
+    );
+    expect(await readText(root, 'parent')).toBe('file\n');
+    await expect(
+      rewritePatchText(
+        root,
+        input(`*** Delete File: parent\n${add}\n*** Add File: parent\n+file`),
+      ),
+    ).rejects.toThrow('Add File target already exists');
+    const valid = await rewritePatchText(
+      root,
+      input(`*** Delete File: parent\n${add}`),
+    );
+    await applyPatch(root, valid);
+    expect(await readText(root, 'parent/child')).toBe('child\n');
+  });
+
+  test('a move cannot fold ahead of the delete that frees its destination ancestor', async () => {
+    const root = await createTempDir();
+    await writeFixture(root, 'source', 'old\n');
+    await writeFixture(root, 'parent', 'file\n');
+    const input = `*** Begin Patch
+*** Update File: source
+@@
+-old
++new
+*** Delete File: parent
+*** Update File: source
+*** Move to: parent/child
+@@
+ new
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect(await readText(root, 'parent/child')).toBe('new\n');
+  });
+
+  test('a move chain may create a directory at its former source', async () => {
+    const root = await createTempDir();
+    await writeFixture(root, 'parent', 'old\n');
+    const input = `*** Begin Patch
+*** Update File: parent
+*** Move to: temporary
+@@
+ old
+*** Update File: temporary
+*** Move to: parent/child
+@@
+-old
++new
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect((await lstat(path.join(root, 'parent'))).isDirectory()).toBeTrue();
+    expect((await lstat(path.join(root, 'parent/child'))).isFile()).toBeTrue();
+    expect(await readText(root, 'parent/child')).toBe('new\n');
+    await expect(lstat(path.join(root, 'temporary'))).rejects.toThrow();
+  });
+
+  test('a returning move replaces the symlink without writing through it', async () => {
+    const { root, target, source } = await linkedFixture();
+    const before = await lstat(target);
+    const input = `*** Begin Patch
+*** Update File: source
+*** Move to: temporary
+@@
+ old
+*** Update File: temporary
+*** Move to: source
+@@
+-old
++new
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    const replacement = await lstat(source);
+    expect(replacement.isFile()).toBeTrue();
+    expect(replacement.ino).not.toBe(before.ino);
+    expect((await lstat(target)).ino).toBe(before.ino);
+    expect(await readText(root, 'target')).toBe('old\n');
+    expect(await readText(root, 'source')).toBe('new\n');
+    await expect(lstat(path.join(root, 'temporary'))).rejects.toThrow();
+  });
+
+  test.each([symlink, link])(
+    'update then move keeps the write visible through %p',
+    async (alias) => {
+      const { root, target, source } = await linkedFixture(alias);
+      const before = await lstat(target);
+      const input = `*** Begin Patch
+*** Update File: source
+@@
+-old
++updated
+*** Update File: source
+*** Move to: moved
+@@
+-updated
++moved
+*** End Patch`;
+      const rewritten = await rewritePatchText(root, input);
+      expect(rewritten).toBe(input);
+      await applyPatch(root, rewritten);
+      await expect(lstat(source)).rejects.toThrow();
+      expect((await lstat(target)).ino).toBe(before.ino);
+      expect((await lstat(path.join(root, 'moved'))).ino).not.toBe(before.ino);
+      expect(await readText(root, 'target')).toBe('updated\n');
+      expect(await readText(root, 'moved')).toBe('moved\n');
+    },
+  );
+
+  test.each([
+    ['source', 'target'],
+    ['target', 'source'],
+  ])(
+    'updates to %s cannot fold across a write to %s on the same file',
+    async (group, between) => {
+      const { root, target, source } = await linkedFixture();
+      const before = await stat(target);
+      const input = `*** Begin Patch
+*** Update File: ${group}
+@@
+-old
++first
+*** Update File: ${between}
+@@
+-old
++second
+*** Update File: ${group}
+@@
+-first
++final
+*** End Patch`;
+      const rewritten = await rewritePatchText(root, input);
+      expect(rewritten).toBe(input);
+      await applyPatch(root, rewritten);
+      expect((await lstat(source)).isSymbolicLink()).toBeTrue();
+      expect((await stat(source)).ino).toBe(before.ino);
+      expect((await stat(target)).ino).toBe(before.ino);
+      expect(await readText(root, 'target')).toBe('final\n');
+    },
+  );
+
+  test('updates through a link cannot fold across replacement of its target', async () => {
+    const { root, source } = await linkedFixture();
+    const input = `*** Begin Patch
+*** Update File: source
+@@
+-old
++first
+*** Delete File: target
+*** Add File: target
++replacement
+*** Update File: source
+@@
+-first
++final
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect((await lstat(source)).isSymbolicLink()).toBeTrue();
+    expect(await readText(root, 'target')).toBe('final\n');
+  });
+
+  test('a recreated target cannot fold across a write through its link', async () => {
+    const { root, source, target } = await linkedFixture();
+    const input = `*** Begin Patch
+*** Delete File: target
+*** Add File: target
++replacement
+*** Update File: source
+@@
+-old
++via alias
+*** Update File: target
+@@
+-replacement
++final
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect((await lstat(source)).isSymbolicLink()).toBeTrue();
+    expect((await stat(source)).ino).toBe((await stat(target)).ino);
+    expect(await readText(root, 'target')).toBe('final\n');
+  });
+
   test('rewritePatch serializes non-overlapping canonical chunks when a rescue shares context', async () => {
     const root = await createTempDir();
     await writeFixture(root, 'sample.txt', 'a\nold\nz\n');
@@ -912,17 +1120,12 @@ garbage
 *** End Patch`,
     );
 
-    // Zero-line representation: no phantom leading blank line. The missing
-    // final newline matches the empty file's original terminator state.
-    expect(await readText(root, 'empty.txt')).toBe('hello');
+    expect(await readText(root, 'empty.txt')).toBe('hello\n');
   });
 
-  test('rewritePatch emits a folded add with canonical terminator when finalText lacks a final newline', async () => {
+  test('rewritePatch folds an empty Add followed by a native-terminated update', async () => {
     const root = await createTempDir();
 
-    // Empty Add (no `+` lines) followed by an EOF update on the empty file:
-    // finalText is 'hello' with NO final newline, which the renderer would
-    // silently drop without canonical termination.
     const result = await rewritePatch(
       root,
       `*** Begin Patch
@@ -937,7 +1140,7 @@ garbage
     const hunks = parsePatch(result.patchText).hunks;
     expect(hunks[hunks.length - 1]).toMatchObject({
       type: 'add',
-      contents: 'hello',
+      contents: 'hello\n',
     });
 
     await applyPatch(root, result.patchText);

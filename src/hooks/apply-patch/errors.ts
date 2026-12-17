@@ -3,6 +3,7 @@ import type { ApplyPatchErrorCode, ApplyPatchErrorKind } from './types';
 // Match the native patch tool’s failure wording.
 const APPLY_PATCH_ERROR_PREFIX: Record<ApplyPatchErrorKind, string> = {
   blocked: 'patch blocked',
+  delegated: 'patch delegated',
   validation: 'patch validation failed',
   verification: 'patch verification failed',
   internal: 'patch internal error',
@@ -11,6 +12,7 @@ const APPLY_PATCH_ERROR_PREFIX: Record<ApplyPatchErrorKind, string> = {
 const APPLY_PATCH_ERROR_CODE: Record<ApplyPatchErrorKind, ApplyPatchErrorCode> =
   {
     blocked: 'outside_workspace',
+    delegated: 'host_path_resolution',
     validation: 'malformed_patch',
     verification: 'verification_failed',
     internal: 'internal_unexpected',

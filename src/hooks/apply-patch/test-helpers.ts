@@ -3,15 +3,15 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  rename,
   rm,
   unlink,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import * as previous from '@opencode/util/patch';
+import * as current from '@opencode/util-263/patch';
 
-import { simulatePatch } from './execution-context';
 import { rewritePatch } from './rewrite';
 
 const tempDirs: string[] = [];
@@ -48,21 +48,46 @@ export async function readText(
 export async function applyPatch(
   root: string,
   patchText: string,
+  version: '2.6.3' | '2.4.3' = '2.6.3',
 ): Promise<void> {
-  const { steps } = await simulatePatch(root, patchText);
-  for (const step of steps) {
-    if (step.type === 'delete') {
-      await unlink(step.filePath);
-    } else if (step.type === 'add') {
-      await mkdir(path.dirname(step.filePath), { recursive: true });
-      await writeFile(step.filePath, step.finalText);
-    } else {
-      const target = step.movePath ?? step.filePath;
-      if (target !== step.filePath) {
-        await mkdir(path.dirname(target), { recursive: true });
-        await rename(step.filePath, target);
-      }
-      await writeFile(target, step.nextText);
+  const { derive, joinBom, parse } = version === '2.4.3' ? previous : current;
+  const parsed = parse(patchText);
+  if (parsed._tag === 'Failure') throw parsed.failure;
+  const staged = new Map<string, string | null>();
+  const steps: { target: string; text: string | null; source?: string }[] = [];
+  for (const hunk of parsed.success) {
+    const source = path.resolve(root, hunk.path);
+    if (hunk.type === 'add') {
+      staged.set(source, hunk.contents);
+      steps.push({ target: source, text: hunk.contents });
+      continue;
+    }
+    const original = staged.has(source)
+      ? staged.get(source)
+      : await readFile(source, 'utf-8');
+    if (original == null) throw new Error(`Native source missing: ${source}`);
+    if (hunk.type === 'delete') {
+      staged.set(source, null);
+      steps.push({ target: source, text: null });
+      continue;
+    }
+    const target = hunk.movePath ? path.resolve(root, hunk.movePath) : source;
+    const { content, bom } = derive(source, hunk.chunks, original);
+    const text = joinBom(content, bom);
+    if (target !== source) staged.set(source, null);
+    staged.set(target, text);
+    steps.push({
+      target,
+      text,
+      source: target !== source ? source : undefined,
+    });
+  }
+  for (const { target, text, source } of steps) {
+    if (text === null) await unlink(target);
+    else {
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, text);
+      if (source) await unlink(source);
     }
   }
 }

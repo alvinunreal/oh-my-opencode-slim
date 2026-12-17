@@ -1,29 +1,30 @@
 import { describe, expect, test } from 'bun:test';
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { derive, parse } from '@opencode/util/patch';
+import { derive, parse } from '@opencode/util-263/patch';
 import { Result } from 'effect';
 
+import { buildPluginInput } from '../../v2/client-shim';
+import { createToolExecuteBridges } from '../../v2/setup';
 import { parsePatch } from './codec';
 import { createApplyPatchHook } from './index';
 import { applyPatch, createTempDir, writeFixture } from './test-helpers';
 
-function createHook(root = '/tmp/hook-root') {
+function createHook(
+  root = '/tmp/hook-root',
+  worktree = root,
+  version = '2.6.3',
+) {
   return createApplyPatchHook({
     client: {} as never,
     directory: root,
-    worktree: root,
+    worktree,
+    patchHost: { version, directory: root, hasCd: async () => false },
   } as never);
 }
 
 async function runHook(root: string, patchText: string, worktree?: string) {
-  const hook = worktree
-    ? createApplyPatchHook({
-        client: {} as never,
-        directory: root,
-        worktree,
-      } as never)
-    : createHook(root);
+  const hook = createHook(root, worktree);
   const output = { args: { patchText } };
   await hook['tool.execute.before']({ tool: 'patch' }, output);
   return output.args.patchText;
@@ -109,6 +110,26 @@ describe('apply-patch/hook', () => {
     expect(derive('a.txt', parsed.success[0].chunks, text).content).toBe(
       '# Title\n\nParagraph\n',
     );
+  });
+
+  test.each([
+    ['+b\n+\n*** Update File: a.txt\n@@\n+c', 'a\n\nb\nc\n'],
+    ['-a\n+A', 'A\n'],
+  ])('uses the 2.4.3 terminator with %j', async (body, expected) => {
+    const root = await createTempDir();
+    await writeFixture(root, 'a.txt', 'a\n\n');
+    const hook = createHook(root, root, '2.4.3');
+    const output = {
+      args: {
+        patchText: `*** Begin Patch\n*** Update File: a.txt\n@@\n${body}\n*** End Patch`,
+      },
+    };
+    const original = output.args.patchText;
+    await hook['tool.execute.before']({ tool: 'patch' }, output);
+    if (body.includes('*** Update File:'))
+      expect(output.args.patchText).not.toBe(original);
+    await applyPatch(root, output.args.patchText, '2.4.3');
+    expect(await readFile(path.join(root, 'a.txt'), 'utf-8')).toBe(expected);
   });
 
   test('v2 matches the host Unicode normalization table', async () => {
@@ -374,7 +395,7 @@ garbage
     expect(rewritten.hunks[0]).toEqual({
       type: 'add',
       path: 'added.txt',
-      contents: 'fresh',
+      contents: 'fresh\n',
     });
     expect(rewritten.hunks[1]).toEqual({
       type: 'update',
@@ -383,6 +404,10 @@ garbage
         {
           old_lines: ['prefix', 'stale-value', 'suffix'],
           new_lines: ['prefix', 'new-value', 'suffix'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
           change_context: 'top',
           is_end_of_file: undefined,
         },
@@ -398,16 +423,12 @@ garbage
     );
   });
 
-  test('normalizes an absolute path inside worktree even when it is outside root', async () => {
+  test('preserves an absolute path inside worktree without a confirmed session directory', async () => {
     const worktree = await createTempDir('apply-patch-worktree-');
     const root = path.join(worktree, 'subdir');
     await mkdir(root, { recursive: true });
     const siblingPath = path.join(worktree, 'shared.txt');
-    const hook = createApplyPatchHook({
-      client: {} as never,
-      directory: root,
-      worktree,
-    } as never);
+    const hook = createHook(root, worktree);
     const patchText = `*** Begin Patch
 *** Add File: ${siblingPath}
 +fresh
@@ -420,9 +441,51 @@ garbage
 
     expect(parsePatch(output.args.patchText as string).hunks[0]).toMatchObject({
       type: 'add',
-      path: '../shared.txt',
-      contents: 'fresh',
+      path: siblingPath,
+      contents: 'fresh\n',
     });
+  });
+
+  test('v2 bridge leaves absolute and session-relative patch paths to the host when cd is available', async () => {
+    const root = await createTempDir();
+    const cwd = path.join(root, 'pkg');
+    await writeFixture(root, 'same.txt', 'parent\n');
+    await writeFixture(cwd, 'same.txt', 'child\n');
+    let probes = 0;
+    const hook = createApplyPatchHook(
+      buildPluginInput({
+        app: { name: 'opencode', version: '2.6.3' },
+        location: { directory: root },
+        tool: {
+          list: async () => {
+            probes++;
+            return [{ id: 'cd' }];
+          },
+        },
+      } as never) as never,
+    );
+    const { beforeBridge } = createToolExecuteBridges(
+      (input, output) => hook['tool.execute.before'](input, output as never),
+      undefined,
+    );
+    expect(probes).toBe(0);
+    const patchText = `*** Begin Patch\n*** Delete File: ${path.join(root, 'same.txt')}\n*** Update File: same.txt\n@@\n-child\n+updated\n*** End Patch`;
+    const event = {
+      tool: 'patch',
+      sessionID: 'session',
+      id: 'patch-call',
+      input: { patchText },
+    };
+    await beforeBridge(event);
+    expect(probes).toBe(1);
+    expect(event.input.patchText).toBe(patchText);
+    await applyPatch(cwd, event.input.patchText);
+    await expect(
+      readFile(path.join(root, 'same.txt'), 'utf-8'),
+    ).rejects.toThrow();
+    expect(await readFile(path.join(cwd, 'same.txt'), 'utf-8')).toBe(
+      'updated\n',
+    );
   });
 
   test('passes through mixed patches with outside paths without partial rewrite', async () => {
@@ -458,6 +521,24 @@ garbage
       'legacy\n',
     );
   });
+
+  test.skipIf(process.platform === 'win32')(
+    'a colon in a local filename does not bypass the Add guard',
+    async () => {
+      const root = await createTempDir();
+      await writeFixture(root, 'README.md', 'original\n');
+      const patch = (target: string) =>
+        `*** Begin Patch\n*** Add File: ${target}\n+fresh\n*** Add File: README.md\n+overwrite\n*** End Patch`;
+      await expect(
+        runHook(root, patch('2026-12-17T21:59:00Z.log')),
+      ).rejects.toThrow('Add File target already exists');
+      const machine = patch('gpu:~/report.log');
+      expect(await runHook(root, machine)).toBe(machine);
+      expect(await readFile(path.join(root, 'README.md'), 'utf-8')).toBe(
+        'original\n',
+      );
+    },
+  );
 
   test('does not expose the tool.execute.after hook', () => {
     const hook = createHook() as Record<string, unknown>;

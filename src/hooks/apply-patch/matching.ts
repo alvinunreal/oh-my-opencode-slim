@@ -2,6 +2,7 @@ import type {
   LineComparator,
   MatchComparatorName,
   MatchHit,
+  PatchChunk,
   RescueResult,
   SeekHit,
 } from './types';
@@ -25,9 +26,15 @@ const UNICODE_MAP: Record<string, string> = {
   '\u2026': '...',
 };
 
-export function normalizeUnicode(text: string): string {
-  return text.replace(
-    /[\u00A0\u2002-\u200A\u2010-\u2015\u2018-\u201F\u2026\u202F\u205F\u2212\u3000]/g,
+export function normalizeUnicode(
+  text: string,
+  nfc = true,
+  rescue = true,
+): string {
+  return (nfc ? text.normalize('NFC') : text).replace(
+    rescue
+      ? /[\u00A0\u2002-\u200A\u2010-\u2015\u2018-\u201F\u2026\u202F\u205F\u2212\u3000]/g
+      : /[\u00A0\u2002-\u200A\u2010-\u2015\u2018-\u201F\u202F\u205F\u2212\u3000]/g,
     (char) => UNICODE_MAP[char] ?? (char === '\u2212' ? '-' : ' '),
   );
 }
@@ -88,7 +95,7 @@ function tryMatch(
     return true;
   };
   const last = lines.length - pattern.length;
-  if (eof && last >= start && at(last)) return last;
+  if (eof) return last >= start && at(last) ? last : undefined;
   for (let index = start; index <= last; index += 1) {
     if (at(index)) return index;
   }
@@ -100,12 +107,18 @@ export function seekMatch(
   pattern: string[],
   start: number,
   eof = false,
+  nfc = true,
 ): SeekHit | undefined {
   if (pattern.length === 0) {
     return undefined;
   }
 
-  for (const { norm, exact } of LEVELS) {
+  for (const level of LEVELS) {
+    const { exact } = level;
+    const norm =
+      level.name === 'unicode-trim'
+        ? (line: string) => normalizeUnicode(line.trim(), nfc, false)
+        : level.norm;
     const at = tryMatch(lines, pattern.map(norm), start, eof, norm);
     if (at !== undefined) {
       return { index: at, exact };
@@ -115,13 +128,34 @@ export function seekMatch(
   return undefined;
 }
 
+export function seekRescueMatch(
+  lines: string[],
+  pattern: string[],
+  start: number,
+  eof = false,
+): number | 'ambiguous' | undefined {
+  if (pattern.length === 0) return undefined;
+  const norm = LEVELS[3].norm;
+  const normalized = pattern.map(norm);
+  const index = tryMatch(lines, normalized, start, eof, norm);
+  if (
+    index !== undefined &&
+    !eof &&
+    tryMatch(lines, normalized, index + 1, false, norm) !== undefined
+  ) {
+    return 'ambiguous';
+  }
+  return index;
+}
+
 export function seek(
   lines: string[],
   pattern: string[],
   start: number,
   eof = false,
+  nfc = true,
 ): number {
-  return seekMatch(lines, pattern, start, eof)?.index ?? -1;
+  return seekMatch(lines, pattern, start, eof, nfc)?.index ?? -1;
 }
 
 function lowerBound(values: number[], target: number): number {
@@ -139,10 +173,6 @@ function lowerBound(values: number[], target: number): number {
   }
 
   return low;
-}
-
-export function sameRescueLine(a: string, b: string): boolean {
-  return a === b || normalizeUnicode(a) === normalizeUnicode(b);
 }
 
 export function commonEdges(
@@ -176,29 +206,83 @@ export function commonEdges(
   return { prefixLength, suffixLength };
 }
 
+function isSubsequence(shorter: string[], longer: string[]): boolean {
+  let index = 0;
+  for (const line of longer) {
+    if (line === shorter[index]) index++;
+  }
+  return index === shorter.length;
+}
+
+function nonSubstitutionIndices({
+  old_lines,
+  new_lines,
+  context = [],
+}: PatchChunk) {
+  const indices: number[] = [];
+  let oldStart = 0;
+  let newStart = 0;
+  // Each context pair separates independent edit intervals.
+  for (const [oldEnd, newEnd] of [
+    ...context,
+    [old_lines.length, new_lines.length],
+  ]) {
+    const old = old_lines.slice(oldStart, oldEnd);
+    const next = new_lines.slice(newStart, newEnd);
+    const onlyInsertsOrDeletes =
+      old.length <= next.length
+        ? isSubsequence(old, next)
+        : isSubsequence(next, old);
+    if (onlyInsertsOrDeletes) {
+      // A redundant -/+ pair cannot authorize overwriting an unrelated line.
+      for (let index = oldStart; index < oldEnd; index++) indices.push(index);
+    }
+    oldStart = oldEnd + 1;
+    newStart = newEnd + 1;
+  }
+  return indices;
+}
+
 export function rescueByPrefixSuffix(
   lines: string[],
-  old_lines: string[],
-  new_lines: string[],
+  chunk: PatchChunk,
   start: number,
 ): RescueResult {
-  const { prefixLength, suffixLength } = commonEdges(
-    old_lines,
-    new_lines,
-    sameRescueLine,
-  );
+  const { old_lines, new_lines, context = [] } = chunk;
+  let prefixLength = 0;
+  while (
+    context[prefixLength]?.[0] === prefixLength &&
+    context[prefixLength]?.[1] === prefixLength
+  )
+    prefixLength++;
+  let suffixLength = 0;
+  for (let index = context.length - 1; index >= prefixLength; index--) {
+    const [oldIndex, newIndex] = context[index];
+    if (
+      oldIndex !== old_lines.length - suffixLength - 1 ||
+      newIndex !== new_lines.length - suffixLength - 1
+    )
+      break;
+    suffixLength++;
+  }
 
-  if (prefixLength === 0 || suffixLength === 0) {
+  const common = commonEdges(old_lines, new_lines);
+  const leftLength = prefixLength || common.prefixLength;
+  const rightLength = suffixLength || common.suffixLength;
+  if (
+    leftLength === 0 ||
+    rightLength === 0 ||
+    leftLength + rightLength > old_lines.length
+  ) {
     return { kind: 'miss' };
   }
 
   // Only the unicode + trim-end level is safe for fuzzy edges. Full-trim
   // would bind stale patches across indentation depths.
   const norm = (line: string) => normalizeUnicode(line.trimEnd());
-  const left = old_lines.slice(0, prefixLength).map(norm);
-  const right = old_lines.slice(old_lines.length - suffixLength).map(norm);
-  const middle = new_lines.slice(prefixLength, new_lines.length - suffixLength);
-  const maxDeletion = 2 * (old_lines.length - prefixLength - suffixLength) + 4;
+  const left = old_lines.slice(0, leftLength).map(norm);
+  const rightOffset = old_lines.length - rightLength;
+  const right = old_lines.slice(rightOffset).map(norm);
   const normalized = lines.map(norm);
   const leftHits: number[] = [];
   const rightHits: number[] = [];
@@ -224,29 +308,50 @@ export function rescueByPrefixSuffix(
   }
 
   let hit: MatchHit | undefined;
+  const required = context
+    .map(([oldIndex]) => oldIndex)
+    .concat(nonSubstitutionIndices(chunk));
 
   for (const leftIndex of leftHits) {
-    const from = leftIndex + left.length;
-
-    for (
-      let index = lowerBound(rightHits, from);
-      index < rightHits.length;
-      index += 1
+    const rightIndex = leftIndex + rightOffset;
+    if (rightHits[lowerBound(rightHits, rightIndex)] !== rightIndex) continue;
+    if (
+      required.some(
+        (oldIndex) =>
+          normalized[leftIndex + oldIndex] !== norm(old_lines[oldIndex]),
+      )
     ) {
-      const rightIndex = rightHits[index];
-      if (rightIndex - from > maxDeletion) continue;
-      if (hit) {
-        return { kind: 'ambiguous', phase: 'prefix_suffix' };
-      }
-      hit = { start: from, del: rightIndex - from, add: [...middle] };
+      continue;
     }
+    if (hit) return { kind: 'ambiguous', phase: 'prefix_suffix' };
+    hit = {
+      start: leftIndex + prefixLength,
+      del: old_lines.length - suffixLength - prefixLength,
+      add: preserveContext(lines, leftIndex, new_lines, context).slice(
+        prefixLength,
+        new_lines.length - suffixLength,
+      ),
+    };
   }
 
   if (!hit) {
     return { kind: 'miss' };
   }
 
-  return { kind: 'match', hit };
+  return { kind: 'match', hit, edges: [prefixLength, suffixLength] };
+}
+
+export function preserveContext(
+  lines: string[],
+  start: number,
+  inserted: string[],
+  context: PatchChunk['context'],
+): string[] {
+  const result = [...inserted];
+  for (const [oldIndex, newIndex] of context ?? []) {
+    result[newIndex] = lines[start + oldIndex];
+  }
+  return result;
 }
 
 function score(a: string[], b: string[]): number {
@@ -336,10 +441,10 @@ function collectBorderAnchoredStarts(
 
 export function rescueByLcs(
   lines: string[],
-  old_lines: string[],
-  new_lines: string[],
+  chunk: PatchChunk,
   start: number,
 ): RescueResult {
+  const { old_lines, new_lines, context = [] } = chunk;
   if (old_lines.length === 0 || lines.length === 0) {
     return { kind: 'miss' };
   }
@@ -362,12 +467,18 @@ export function rescueByLcs(
   let bestScore = 0;
   let ties = 0;
   const normalizedOld = old_lines.map(normalizeLcsLine);
+  const required = nonSubstitutionIndices(chunk);
 
   for (const index of candidates) {
     const window = lines
       .slice(index, index + old_lines.length)
       .map(normalizeLcsLine);
-    if (countLcsUpperBound(normalizedOld, window) < needed) {
+    if (
+      required.some(
+        (oldIndex) => window[oldIndex] !== normalizedOld[oldIndex],
+      ) ||
+      countLcsUpperBound(normalizedOld, window) < needed
+    ) {
       continue;
     }
 
@@ -379,7 +490,7 @@ export function rescueByLcs(
       best = {
         start: index,
         del: old_lines.length,
-        add: [...new_lines],
+        add: new_lines,
       };
       continue;
     }
@@ -396,6 +507,16 @@ export function rescueByLcs(
   if (ties > 1) {
     return { kind: 'ambiguous', phase: 'lcs' };
   }
-
+  // An LCS score locates a window, but cannot authorize moving context or
+  // deleting a line that slid into an editable slot.
+  if (
+    context.some(
+      ([oldIndex]) =>
+        normalizeLcsLine(lines[best.start + oldIndex]) !==
+        normalizedOld[oldIndex],
+    )
+  )
+    return { kind: 'miss' };
+  best.add = preserveContext(lines, best.start, new_lines, context);
   return { kind: 'match', hit: best };
 }

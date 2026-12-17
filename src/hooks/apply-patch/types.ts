@@ -1,5 +1,6 @@
 export type ApplyPatchErrorKind =
   | 'blocked'
+  | 'delegated'
   | 'validation'
   | 'verification'
   | 'internal';
@@ -7,6 +8,7 @@ export type ApplyPatchErrorKind =
 export type ApplyPatchErrorCode =
   | 'malformed_patch'
   | 'outside_workspace'
+  | 'host_path_resolution'
   | 'verification_failed'
   | 'internal_unexpected';
 
@@ -19,6 +21,7 @@ export type MatchComparatorName =
 export type PatchChunk = {
   old_lines: string[];
   new_lines: string[];
+  context?: [oldIndex: number, newIndex: number][];
   change_context?: string;
   is_end_of_file?: boolean;
 };
@@ -76,6 +79,6 @@ export type ResolvedChunk = {
 export type RescueResult =
   | { kind: 'miss' }
   | { kind: 'ambiguous'; phase: 'prefix_suffix' | 'lcs' }
-  | { kind: 'match'; hit: MatchHit };
+  | { kind: 'match'; hit: MatchHit; edges?: [number, number] };
 
 export type LineComparator = (a: string, b: string) => boolean;
