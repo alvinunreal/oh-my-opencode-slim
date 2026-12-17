@@ -1749,7 +1749,6 @@ async function councilAndObserver(
     ...pluginConfig('off'),
     disabled_agents: [
       'orchestrator',
-      'explorer',
       'oracle',
       'designer',
       'fixer',
@@ -1788,6 +1787,7 @@ async function councilAndObserver(
           ...[
             'judge',
             'observer',
+            'explorer',
             'councillor-alpha',
             'councillor-beta',
             'councillor-gamma',
@@ -1834,12 +1834,12 @@ async function councilAndObserver(
               'orchestrator',
               'councillor',
               'oracle',
-              'explorer',
               'designer',
               'fixer',
             ].includes(id),
           ),
         );
+        assert(agents.some(({ id }) => id === 'explorer'));
         const parent = await createParent('Native delegation policy');
         const offset = model.requests.length;
         const messages = await host.runTools(
@@ -2692,6 +2692,103 @@ async function councilAndObserver(
         return { attachmentRelayed: true, imageInObserverRequest: true, tools };
       },
     );
+    const [major, minor] = HOST_VERSION.split('.').map(Number);
+    if (major > 2 || (major === 2 && minor >= 6)) {
+      await checkCase(
+        results,
+        'off: OpenCode 2.6 default depth allows native Explorer to delegate Observer',
+        async () => {
+          const parent = await createParent('Observer at native depth two');
+          const file = path.join(host.workspace, 'observer-depth.png');
+          await writeFile(
+            file,
+            await Bun.file(path.join(REPO, 'img/ping.png')).bytes(),
+          );
+          const observerPlan = model.plan('child', [
+            { tool: 'read', input: { path: file } },
+            { text: 'NESTED_OBSERVER_READ_COMPLETE' },
+          ]);
+          const explorerPlan = model.plan('child', [
+            {
+              tool: 'subagent',
+              input: {
+                agent: 'observer',
+                description: 'Read image evidence',
+                prompt: `${observerPlan}\nRead ${file} and report visible text.`,
+              },
+            },
+            { text: 'NESTED_EXPLORER_COMPLETE' },
+          ]);
+          assert(
+            !Object.hasOwn(nativeConfig, 'experimental'),
+            'The 2.6 depth case must use host defaults, not a depth override',
+          );
+          const requestOffset = model.requests.length;
+          await host.runTools(
+            parent.id,
+            [
+              subagent(
+                `${explorerPlan}\nDelegate reading ${file} to Observer.`,
+                { agent: 'explorer' },
+              ),
+            ],
+            'NESTED_OBSERVER_DELIVERY_COMPLETE',
+          );
+          const explorer = await poll('native Explorer child', async () =>
+            host
+              .children(parent.id)
+              .find((entry) => entry.agent === 'explorer'),
+          );
+          const observer = await poll('nested Observer child', async () =>
+            host
+              .children(String(explorer.id))
+              .find((entry) => entry.agent === 'observer'),
+          );
+          await host.contains(
+            String(observer.id),
+            'NESTED_OBSERVER_READ_COMPLETE',
+          );
+          await host.idle(String(observer.id));
+          await host.contains(String(explorer.id), 'NESTED_EXPLORER_COMPLETE');
+          await host.idle(String(explorer.id));
+          const requests = model.requests.slice(requestOffset);
+          const observerRequest = requests.find(
+            ({ plan, index }) =>
+              plan === observerPlan.slice(9, -1) && index === 1,
+          );
+          assert(observerRequest, 'Observer did not continue after its read');
+          assert.match(
+            JSON.stringify(observerRequest.body.messages),
+            /data:image\/png;base64,/,
+            'Native Observer read did not attach the PNG to its model request',
+          );
+          const explorerTools = requests.find(
+            ({ plan, index }) =>
+              plan === explorerPlan.slice(9, -1) && index === 0,
+          )?.body.tools;
+          assert(
+            explorerTools?.some((tool) => tool.function?.name === 'subagent'),
+            'Explorer did not receive the native subagent tool',
+          );
+          const observerTools = requests.find(
+            ({ plan, index }) =>
+              plan === observerPlan.slice(9, -1) && index === 0,
+          )?.body.tools;
+          assert(
+            observerTools?.some((tool) => tool.function?.name === 'read') &&
+              !observerTools.some((tool) => tool.function?.name === 'subagent'),
+            'Observer must read images without gaining nested dispatch',
+          );
+          return {
+            parentAgent: 'build',
+            childAgents: ['explorer', 'observer'],
+            depthOverride: false,
+            observerReadsImage: true,
+            observerCanDelegate: false,
+          };
+        },
+      );
+    }
   } finally {
     await host.stop();
   }
