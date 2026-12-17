@@ -60,7 +60,6 @@ function fixture(
     skills?: readonly string[];
     mcps?: readonly string[];
     reserved?: ReadonlySet<string>;
-    disabledMcps?: readonly string[];
   } = {},
 ) {
   const calls: string[][] = [];
@@ -80,7 +79,6 @@ function fixture(
     availableSkillNames: options.skills ?? [],
     availableMcpNames: options.mcps ?? [],
     reservedAgentNames: options.reserved ?? new Set(),
-    disabledMcpNames: options.disabledMcps,
   });
   return { result, calls };
 }
@@ -241,20 +239,19 @@ describe('marketplace activation planning', () => {
     ]);
   });
 
-  test('rejects unavailable required skills and disabled MCPs', () => {
+  test('rejects unavailable required skills and MCPs', () => {
     const pkg = stored('team/needs', 'needs', {
       skills: ['skill-one', 'skill-missing'],
-      mcps: ['mcp-one', 'mcp-disabled'],
+      mcps: ['mcp-one', 'mcp-missing'],
     });
     const { result } = fixture(['team/needs'], [pkg], new Map(), {
       skills: ['skill-one'],
-      mcps: ['mcp-one', 'mcp-disabled'],
-      disabledMcps: ['mcp-disabled'],
+      mcps: ['mcp-one'],
     });
     expect(result.agents).toEqual([]);
     expect(result.diagnostics[0]?.code).toBe('missing-required-dependency');
     expect(result.diagnostics[0]?.message).toContain('skill skill-missing');
-    expect(result.diagnostics[0]?.message).toContain('MCP mcp-disabled');
+    expect(result.diagnostics[0]?.message).toContain('MCP mcp-missing');
   });
 
   test('rejects collisions independent of selection input order', () => {

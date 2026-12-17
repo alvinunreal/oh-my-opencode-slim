@@ -1235,4 +1235,56 @@ describe('retired config keys', () => {
       }).success,
     ).toBe(false);
   });
+
+  it('rejects the removed per-agent skill and mcps selector fields', () => {
+    const fields: Array<[string, unknown]> = [
+      ['skills', ['codemap']],
+      ['skills_add', ['simplify']],
+      ['skills_remove', ['codemap']],
+      ['skills_include_local', true],
+      ['mcps', ['context7']],
+    ];
+    for (const [field, value] of fields) {
+      expect(
+        PluginConfigSchema.safeParse({
+          agents: { oracle: { model: 'x/y', [field]: value } },
+        }).success,
+      ).toBe(false);
+      expect(
+        PluginConfigSchema.safeParse({
+          presets: {
+            mine: { agents: { oracle: { model: 'x/y', [field]: value } } },
+          },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it('accepts native permission rules and custom agents named skills or mcps', () => {
+    expect(
+      PluginConfigSchema.safeParse({
+        agents: {
+          oracle: {
+            model: 'x/y',
+            permission: {
+              skill: { '*': 'ask', simplify: 'allow' },
+              'context7_*': 'allow',
+            },
+          },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      PluginConfigSchema.safeParse({
+        presets: {
+          mine: {
+            agents: {
+              skills: { model: 'x/skills-agent' },
+              mcps: { model: 'x/mcps-agent' },
+            },
+          },
+        },
+      }).success,
+    ).toBe(true);
+  });
 });

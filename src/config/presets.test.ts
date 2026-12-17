@@ -617,16 +617,16 @@ describe('preset inheritance', () => {
       presets: {
         base: {
           oracle: {
+            model: ['provider/base', 'provider/base-fallback'],
             options: { reasoning: { effort: 'low' }, verbosity: 'low' },
-            skills: ['base'],
           },
         },
         child: {
           extends: 'base',
           agents: {
             oracle: {
+              model: ['provider/child', 'provider/child-fallback'],
               options: { reasoning: { budget: 1000 } },
-              skills: ['child'],
             },
           },
         },
@@ -635,11 +635,11 @@ describe('preset inheritance', () => {
 
     expect(resolvePreset('child', presets)).toEqual({
       oracle: {
+        model: ['provider/child', 'provider/child-fallback'],
         options: {
           reasoning: { effort: 'low', budget: 1000 },
           verbosity: 'low',
         },
-        skills: ['child'],
       },
     });
   });

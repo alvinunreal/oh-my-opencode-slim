@@ -18,7 +18,6 @@ import {
   loadAgentPrompt,
   loadPluginConfig,
 } from './loader';
-import { discoverProjectLocalSkillNames } from './project-skills';
 import { RuntimeConfig } from './runtime';
 
 describe('project discovery', () => {
@@ -72,18 +71,12 @@ describe('project discovery', () => {
       }),
     );
     write(home, '.opencode/oh-my-opencode-slim/oracle.md', 'home prompt');
-    write(home, '.opencode/skills/shared/SKILL.md', '---\nname: shared\n---\n');
     write(
       worktree,
       '.opencode/oh-my-opencode-slim.json',
       JSON.stringify({
-        agents: { oracle: { variant: 'high', skills_include_local: true } },
+        agents: { oracle: { variant: 'high' } },
       }),
-    );
-    write(
-      worktree,
-      '.opencode/skills/local/SKILL.md',
-      '---\nname: local\n---\n',
     );
   });
 
@@ -112,21 +105,15 @@ describe('project discovery', () => {
         projectDirectory: worktree,
       }).prompt,
     ).toBe('home prompt');
-    expect(discoverProjectLocalSkillNames(worktree)).toEqual([
-      'local',
-      'shared',
-    ]);
     expect(getAllConfiguredPresets(worktree).shared).toBeDefined();
     expect(getV2WatchCandidates(worktree)).toContain(
       path.join(home, '.opencode', 'oh-my-opencode-slim.json'),
     );
     const runtime = RuntimeConfig.createDetached(worktree, config);
-    expect(runtime.agents().oracle?.skills).toContain('shared');
+    expect(runtime.agents().oracle?.variant).toBe('high');
     RuntimeConfig.get(worktree);
     RuntimeConfig.init(worktree, config);
-    expect(RuntimeConfig.get(worktree).agents().oracle?.skills).toContain(
-      'shared',
-    );
+    expect(RuntimeConfig.get(worktree).agents().oracle?.variant).toBe('high');
   });
 
   test('v2 project-disable flag controls discovery and writes with host precedence', () => {
@@ -139,7 +126,6 @@ describe('project discovery', () => {
         projectDirectory: worktree,
       }).prompt,
     ).toBe('global prompt');
-    expect(discoverProjectLocalSkillNames(worktree)).toEqual([]);
     expect(
       switchPresetOnDisk(worktree, 'shared', config, {
         scope: 'project',
@@ -170,7 +156,6 @@ describe('project discovery', () => {
       expect(
         loadAgentPrompt('oracle', { projectDirectory: worktree }).prompt,
       ).toBe('global prompt');
-      expect(discoverProjectLocalSkillNames(worktree)).toEqual([]);
       expect(getAllConfiguredPresets(worktree).shared).toBeUndefined();
 
       expect(getV2WatchCandidates(worktree)).not.toContain(

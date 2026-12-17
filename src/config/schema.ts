@@ -108,26 +108,6 @@ export const AgentOverrideConfigSchema = z
     inheritModelFrom: ModelInheritanceSourceSchema.optional(),
     temperature: z.number().min(0).max(2).optional(),
     variant: z.string().optional().catch(undefined),
-    skills: z.array(z.string()).optional(), // skills this agent can use ("*" = all, "!item" = exclude)
-    skills_add: z
-      .array(z.string())
-      .optional()
-      .describe(
-        "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-      ),
-    skills_remove: z
-      .array(z.string())
-      .optional()
-      .describe(
-        "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-      ),
-    skills_include_local: z
-      .boolean()
-      .optional()
-      .describe(
-        "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-      ),
-    mcps: z.array(z.string()).optional(), // MCPs this agent can use ("*" = all, "!item" = exclude)
     prompt: z.string().min(1).optional(),
     orchestratorPrompt: z.string().min(1).optional(),
     options: z.record(z.string(), z.unknown()).optional(), // provider-specific model options (e.g., textVerbosity, thinking budget)
@@ -962,24 +942,11 @@ const RawPluginConfigSchema = z
           'nudging delegation to @observer. "direct": always passes ' +
           'attachments to the orchestrator untouched.',
       ),
-    disabled_mcps: z
-      .array(z.string())
-      .optional()
-      .describe(
-        'MCP server names to disable completely. Disabled servers are not ' +
-          'started and cannot be used by agents.',
-      ),
     disabled_tools: z
       .array(z.string())
       .optional()
       .describe(
         'Tool names to disable completely. Disabled tools are not registered with OpenCode and cannot be used by agents.',
-      ),
-    disabled_skills: z
-      .array(z.string())
-      .optional()
-      .describe(
-        'Bundled skill names to omit from registration. To deny a skill ID from every source, including user and plugin skills, add an OpenCode policy: { action: "skill.use", resource: "<id>", effect: "deny" }.',
       ),
     autoinvoke_skills: z
       .union([

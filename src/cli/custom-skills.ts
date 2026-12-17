@@ -76,16 +76,13 @@ export function stripFrontmatter(text: string): string {
  */
 export function buildBundledSkillInfos(
   packageRoot: string,
-  disabled: readonly string[],
   autoinvoke?: SkillAutoinvokeConfig,
 ): BundledSkillInfo[] {
-  const skip = new Set(disabled);
   const filter = Array.isArray(autoinvoke)
     ? splitListFilter(autoinvoke)
     : undefined;
   const infos: BundledSkillInfo[] = [];
   for (const skill of CUSTOM_SKILLS) {
-    if (skip.has(skill.name)) continue;
     try {
       const mdPath = join(packageRoot, skill.sourcePath, 'SKILL.md');
       if (!existsSync(mdPath)) continue;

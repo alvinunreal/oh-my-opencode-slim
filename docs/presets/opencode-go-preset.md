@@ -94,11 +94,16 @@ setting the top-level `preset` field:
 
 ## Skill Reference
 
-This preset defines per-agent `skills` via `generateLiteConfig` (Orchestrator gets `skills: ["*"]`). Generated configs omit `mcps`; runtime defaults apply, so Explorer still gets `context7` and `gh_grep`.
+The generated config carries models only. Each agent keeps its bundled Skill
+and MCP defaults at registration: the Orchestrator keeps every bundled Skill,
+and Explorer keeps `context7` and `gh_grep`. The removed per-agent `skills` and
+`mcps` fields are no longer written; change these grants with native
+`permission` rules ([Skills](../skills.md#skills-assignment),
+[MCPs](../mcps.md)).
 
 | Skill | Description | Source |
 | --- | --- | --- |
-| `*` | All installed skills (wildcard) | `public` |
+| `*` | Every registered skill, as granted to the Orchestrator | `public` |
 
 For the complete configuration reference, see
 [Configuration](../configuration.md).

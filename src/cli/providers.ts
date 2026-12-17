@@ -1,4 +1,3 @@
-import { getDefaultGrantedSkillNames } from './skills';
 import type { InstallConfig } from './types';
 
 const SCHEMA_URL =
@@ -57,20 +56,13 @@ export function generateLiteConfig(
     config.disabled_agents = [];
   }
 
-  const createAgentConfig = (
-    agentName: string,
-    modelInfo: { model: string; variant?: string },
-  ) => {
-    const isOrchestrator = agentName === 'orchestrator';
-
-    const skills = isOrchestrator
-      ? ['*']
-      : getDefaultGrantedSkillNames(agentName);
-
+  const createAgentConfig = (modelInfo: {
+    model: string;
+    variant?: string;
+  }) => {
     return {
       model: modelInfo.model,
       variant: modelInfo.variant,
-      skills,
     };
   };
 
@@ -79,7 +71,7 @@ export function generateLiteConfig(
     return Object.fromEntries(
       Object.entries(mapping).map(([agentName, modelInfo]) => [
         agentName,
-        createAgentConfig(agentName, modelInfo),
+        createAgentConfig(modelInfo),
       ]),
     );
   };

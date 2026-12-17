@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { getAgentMcpList } from './agent-mcps';
 import {
   resolveFeatureGates,
   UnsupportedHostConfigError,
@@ -317,8 +316,7 @@ describe('loadPluginConfig', () => {
         'backend-fixer': {
           model: 'test/backend',
           prompt: 'Implement backend changes.',
-          skills: [],
-          mcps: [],
+          permission: { edit: 'allow' },
         },
       },
     });
@@ -342,7 +340,7 @@ describe('loadPluginConfig', () => {
     fs.writeFileSync(
       path.join(globalDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        agents: { fixer: { model: 'test/global', mcps: ['context7'] } },
+        agents: { fixer: { model: 'test/global', prompt: 'global prompt' } },
         disabled_tools: ['global-tool'],
       }),
     );
@@ -354,10 +352,10 @@ describe('loadPluginConfig', () => {
     });
     const repoPath = writeProjectConfig(repo, {
       presets: { shared: { oracle: { temperature: 0.4 } } },
-      agents: { fixer: { model: 'test/repo', skills: ['simplify'] } },
+      agents: { fixer: { model: 'test/repo', temperature: 0.4 } },
     });
     const nestedPath = writeProjectConfig(nested, {
-      agents: { fixer: { model: 'test/nested', mcps: [] } },
+      agents: { fixer: { model: 'test/nested', description: 'nested fixer' } },
       disabled_tools: [],
     });
 
@@ -365,8 +363,9 @@ describe('loadPluginConfig', () => {
     expect(config.agents?.fixer).toMatchObject({
       model: 'test/nested',
       variant: 'high',
-      skills: ['simplify'],
-      mcps: [],
+      prompt: 'global prompt',
+      temperature: 0.4,
+      description: 'nested fixer',
     });
     expect(config.agents?.oracle).toMatchObject({
       model: 'test/oracle',
@@ -1502,14 +1501,15 @@ describe('onWarning callback', () => {
     );
   });
 
-  test('drops number disabled_mcps instead of rejecting the config', () => {
+  test('drops removed disabled_mcps with native-policy guidance', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
     fs.mkdirSync(projectConfigDir, { recursive: true });
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        disabled_mcps: 123,
+        disabled_mcps: ['context7'],
+        autoinvoke_skills: false,
       }),
     );
 
@@ -1520,20 +1520,20 @@ describe('onWarning callback', () => {
 
     expect(config.disabled_mcps).toBeUndefined();
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.kind).toBe('normalized');
-    expect(warnings[0]?.message).toContain(
-      'must be an array; ignoring invalid value',
-    );
+    expect(config.autoinvoke_skills).toBe(false);
+    expect(warnings[0]?.kind).toBe('removed-key');
+    expect(warnings[0]?.message).toContain('mcp.use policy');
   });
 
-  test('drops boolean disabled_skills instead of rejecting the config', () => {
+  test('drops removed disabled_skills with native-policy guidance', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
     fs.mkdirSync(projectConfigDir, { recursive: true });
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        disabled_skills: true,
+        disabled_skills: ['reflect'],
+        autoinvoke_skills: false,
       }),
     );
 
@@ -1544,10 +1544,9 @@ describe('onWarning callback', () => {
 
     expect(config.disabled_skills).toBeUndefined();
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.kind).toBe('normalized');
-    expect(warnings[0]?.message).toContain(
-      'must be an array; ignoring invalid value',
-    );
+    expect(config.autoinvoke_skills).toBe(false);
+    expect(warnings[0]?.kind).toBe('removed-key');
+    expect(warnings[0]?.message).toContain('skill.use policy');
   });
 
   test('merges record autoinvoke_skills across layers and replaces with array/boolean overrides', () => {
@@ -2135,7 +2134,7 @@ describe('disabled_* key normalization', () => {
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        disabled_mcps: 123,
+        disabled_tools: 123,
         disabled_agents: { invalid: 'object' },
         autoUpdate: false,
         agents: { oracle: { model: 'test/model' } },
@@ -2147,7 +2146,7 @@ describe('disabled_* key normalization', () => {
       onWarning: (warning) => warnings.push(warning),
     });
 
-    expect(config.disabled_mcps).toBeUndefined();
+    expect(config.disabled_tools).toBeUndefined();
     expect(config.disabled_agents).toBeUndefined();
     expect(config.autoUpdate).toBe(false);
     expect(config.agents?.oracle?.model).toBe('test/model');
@@ -2250,7 +2249,7 @@ describe('deepMerge behavior', () => {
     fs.writeFileSync(
       path.join(userOpencodeDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        disabled_mcps: ['gh_grep'],
+        disabled_tools: ['ast_grep_search'],
       }),
     );
 
@@ -2260,14 +2259,14 @@ describe('deepMerge behavior', () => {
     fs.writeFileSync(
       path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
-        disabled_mcps: ['context7'],
+        disabled_tools: ['webfetch'],
       }),
     );
 
     const config = loadPluginConfig(projectDir);
 
-    // disabled_mcps should be from project (overwrites, not merges)
-    expect(config.disabled_mcps).toEqual(['context7']);
+    // disabled_tools should be from project (overwrites, not merges)
+    expect(config.disabled_tools).toEqual(['webfetch']);
   });
 
   test('handles missing user config gracefully', () => {
@@ -3820,14 +3819,15 @@ describe('removed config keys', () => {
   });
 });
 
-describe('legacy generated preset explorer.mcps repair', () => {
-  const G = ['context7', 'gh_grep'];
-  const RUNTIME = 'loader-legacy-preset-mcps';
+describe('removed skills and mcps selector keys', () => {
+  const RUNTIME = 'loader-removed-skill-mcp-keys';
   let tempDir: string;
   let originalEnv: typeof process.env;
 
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loader-legacy-mcps-'));
+    tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'loader-removed-selectors-'),
+    );
     originalEnv = { ...process.env };
     delete process.env.OPENCODE_CONFIG_DIR;
     delete process.env.OH_MY_OPENCODE_SLIM_PRESET;
@@ -3844,266 +3844,279 @@ describe('legacy generated preset explorer.mcps repair', () => {
     RuntimeConfig.reset(RUNTIME);
   });
 
-  function write(dir: string, raw: unknown): void {
-    const configDir = path.join(dir, '.opencode');
+  function load(raw: Record<string, unknown>) {
+    const projectDir = path.join(tempDir, 'project');
+    const configDir = path.join(projectDir, '.opencode');
     fs.mkdirSync(configDir, { recursive: true });
     fs.writeFileSync(
       path.join(configDir, 'oh-my-opencode-slim.json'),
       JSON.stringify(raw),
     );
-  }
-
-  function load(dir: string) {
     const warnings: ConfigLoadWarning[] = [];
-    const config = loadPluginConfig(dir, {
+    const config = loadPluginConfig(projectDir, {
       silent: true,
       onWarning: (warning) => warnings.push(warning),
     });
-    RuntimeConfig.reset(RUNTIME);
-    const mcps = getAgentMcpList(
-      'explorer',
-      RuntimeConfig.init(RUNTIME, config),
-    );
-    return { config, warnings, mcps };
+    return { config, warnings };
   }
 
-  function loadOne(raw: Record<string, unknown>, name = 'project') {
-    const dir = path.join(tempDir, name);
-    write(dir, raw);
-    return load(dir);
+  function expectRemoved(
+    warnings: ConfigLoadWarning[],
+    path: string,
+    guidance: string,
+  ) {
+    const warning = warnings.find(
+      (w) => w.kind === 'removed-key' && w.message.includes(path),
+    );
+    expect(warning).toBeDefined();
+    expect(warning?.message).toContain(guidance);
   }
 
-  const project = (name: string, preset: Record<string, unknown>) => ({
-    preset: name,
-    presets: { [name]: preset },
-  });
-  const pair = (
-    librarian: string[] | undefined,
-    explorer: string[] | undefined,
-    extra: Record<string, unknown> = {},
-  ) => ({
-    ...(librarian && { librarian: { mcps: librarian } }),
-    ...(explorer && { explorer: { mcps: explorer } }),
-    ...extra,
-  });
+  const selectorFields: Array<[string, unknown, string]> = [
+    ['skills', ['codemap'], 'action "skill"'],
+    ['skills_add', ['simplify'], 'action "skill"'],
+    ['skills_remove', ['codemap'], 'action "skill"'],
+    ['skills_include_local', true, 'action "skill"'],
+    ['mcps', ['context7'], '<server>_*'],
+  ];
 
-  test('repairs the generated pair under an arbitrary preset name', () => {
-    const name = 'team-legacy-2025';
-    const { config, warnings, mcps } = loadOne(project(name, pair(G, [])));
-
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toMatchObject({ kind: 'normalized' });
-    expect(warnings[0]?.message).toContain(`presets.${name}.explorer.mcps`);
-    expect(config.presets?.[name]?.explorer?.mcps).toEqual(G);
-    expect(config.agents?.explorer?.mcps).toEqual(G);
-    expect(mcps).toEqual(G);
-  });
-
-  test('repairs only mcps; other fields follow the existing alias merge', () => {
-    const canonical = {
-      mcps: [] as string[],
-      model: 'test/canonical',
-      variant: 'high',
-      skills: [] as string[],
-      prompt: 'canonical prompt',
-      options: { reasoning: { effort: 'high' } },
-      permission: { webfetch: 'deny' },
-    };
-    const { config, warnings } = loadOne(
-      project('fields', {
-        librarian: {
-          mcps: G,
-          model: 'test/legacy',
-          skills: ['research-skill'],
-          temperature: 0.4,
-          description: 'legacy description',
-        },
-        explorer: canonical,
-      }),
-    );
-
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain('presets.fields.explorer.mcps');
-    expect(config.presets?.fields?.explorer?.skills).toEqual([]);
-    expect(config.presets?.fields?.explorer).toEqual({
-      ...canonical,
-      mcps: G,
-      temperature: 0.4,
-      description: 'legacy description',
+  test('root disabled_skills and disabled_mcps warn with native guidance', () => {
+    const { config, warnings } = load({
+      disabled_skills: ['reflect'],
+      disabled_mcps: ['context7'],
+      autoinvoke_skills: false,
     });
+
+    expect(config.disabled_skills).toBeUndefined();
+    expect(config.disabled_mcps).toBeUndefined();
+    expect(config.autoinvoke_skills).toBe(false);
+    expect(warnings.map((w) => w.kind)).toEqual(['removed-key', 'removed-key']);
+    expectRemoved(warnings, 'disabled_skills', 'skill.use policy');
+    expectRemoved(warnings, 'disabled_mcps', 'mcp.use policy');
   });
 
-  // [label, preset name, raw config, expected MCPs, repair warning path,
-  //  extra assertion on the resolved preset]
-  const cases: Array<
-    [
-      string,
-      string,
-      Record<string, unknown>,
-      string[],
-      string?,
-      Record<string, unknown>?,
-    ]
-  > = [
-    [
-      'reversed librarian MCP order',
-      'order',
-      project('order', pair(['gh_grep', 'context7'], [])),
-      ['gh_grep', 'context7'],
-      'presets.order.explorer.mcps',
-    ],
-    [
-      'canonical entry written first',
-      'keys',
-      project('keys', { explorer: { mcps: [] }, librarian: { mcps: G } }),
-      G,
-      'presets.keys.explorer.mcps',
-    ],
-    [
-      'structured {agents} wrapper',
-      'struct',
-      project('struct', { agents: pair(G, []) }),
-      G,
-      'presets.struct.agents.explorer.mcps',
-    ],
-    [
-      'inline extends syntax',
-      'child',
-      {
-        preset: 'child',
+  for (const [field, value, guidance] of selectorFields) {
+    test(`drops root agents.*.${field} with its concrete path and native guidance`, () => {
+      const { config, warnings } = load({
+        agents: {
+          oracle: { model: 'test/oracle', [field]: value },
+          fixer: { model: 'test/fixer' },
+        },
+      });
+
+      expect(config.agents?.oracle?.model).toBe('test/oracle');
+      expect(config.agents?.fixer?.model).toBe('test/fixer');
+      expect(Object.hasOwn(config.agents?.oracle ?? {}, field)).toBe(false);
+      expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
+      expectRemoved(warnings, `agents.oracle.${field}`, guidance);
+    });
+
+    test(`drops flat preset agent.${field} with its concrete path and native guidance`, () => {
+      const { config, warnings } = load({
+        preset: 'mine',
         presets: {
-          base: { oracle: { model: 'test/oracle' } },
-          child: { extends: 'base', ...pair(G, []) },
+          mine: {
+            explorer: { model: 'test/explorer', [field]: value },
+            fixer: { model: 'test/fixer' },
+          },
+        },
+      });
+
+      expect(config.presets?.mine?.explorer).toEqual({
+        model: 'test/explorer',
+      });
+      expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
+      expectRemoved(warnings, `presets.mine.explorer.${field}`, guidance);
+    });
+
+    test(`drops structured preset agent.${field} with its concrete path and native guidance`, () => {
+      const { config, warnings } = load({
+        preset: 'mine',
+        presets: {
+          mine: {
+            agents: {
+              explorer: { model: 'test/explorer', [field]: value },
+              fixer: { model: 'test/fixer' },
+            },
+          },
+        },
+      });
+
+      expect(config.presets?.mine?.explorer).toEqual({
+        model: 'test/explorer',
+      });
+      expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
+      expectRemoved(
+        warnings,
+        `presets.mine.agents.explorer.${field}`,
+        guidance,
+      );
+    });
+  }
+
+  test('keeps valid native replacement settings when stale selectors are dropped', () => {
+    const { config, warnings } = load({
+      autoinvoke_skills: ['*', '!deepwork'],
+      disabled_tools: ['webfetch'],
+      agents: {
+        oracle: {
+          model: 'test/oracle',
+          skills: ['codemap'],
+          mcps: ['context7'],
+          permission: { skill: { '*': 'ask', simplify: 'allow' } },
         },
       },
-      G,
-      'presets.child.explorer.mcps',
-    ],
-    [
-      'flat custom agent named agents',
-      'flat',
-      project('flat', pair(G, [], { agents: { model: 'test/custom' } })),
-      G,
-      'presets.flat.explorer.mcps',
-      { agents: { model: 'test/custom' } },
-    ],
-    [
-      'explorer-only empty list',
-      'mine',
-      project('mine', pair(undefined, [])),
-      [],
-    ],
-    [
-      'non-empty canonical list',
-      'mine',
-      project('mine', pair(G, ['custom-mcp'])),
-      ['custom-mcp'],
-    ],
-    [
-      'duplicate legacy name',
-      'mine',
-      project('mine', pair(['context7', 'context7'], [])),
-      [],
-    ],
-    [
-      'extra legacy MCP',
-      'mine',
-      project('mine', pair([...G, 'extra-mcp'], [])),
-      [],
-    ],
-    ['wildcard legacy list', 'mine', project('mine', pair(['*'], [])), []],
-    [
-      'exclusion in the legacy list',
-      'mine',
-      project('mine', pair(['!context7', 'gh_grep'], [])),
-      [],
-    ],
-    ['custom legacy list', 'mine', project('mine', pair(['my-mcp'], [])), []],
-    [
-      'explicit deny on the canonical entry',
-      'mine',
-      project('mine', pair(G, ['!*'])),
-      ['!*'],
-    ],
-  ];
-
-  for (const [label, name, raw, expected, warningPath, extra] of cases) {
-    test(`${warningPath ? 'repairs' : 'leaves explicit'} ${label}`, () => {
-      const { config, warnings, mcps } = loadOne(raw);
-      expect(warnings.map((warning) => warning.kind)).toEqual(
-        warningPath ? ['normalized'] : [],
-      );
-      if (warningPath) {
-        expect(warnings[0]?.message).toContain(warningPath);
-      }
-      expect(config.presets?.[name]?.explorer?.mcps).toEqual(expected);
-      expect(mcps).toEqual(expected);
-      if (extra) expect(config.presets?.[name]).toMatchObject(extra);
     });
-  }
 
-  test('never repairs root agents or an explicit root deny', () => {
-    const rootCases: Array<[string, string[]]> = [
-      ['project-root', []],
-      ['project-deny', ['!*']],
-    ];
-    for (const [dir, expected] of rootCases) {
-      const { config, warnings, mcps } = loadOne(
-        { agents: { librarian: { mcps: G }, explorer: { mcps: expected } } },
-        dir,
-      );
-      expect(warnings).toEqual([]);
-      expect(config.agents?.explorer?.mcps).toEqual(expected);
-      expect(mcps).toEqual(expected);
-    }
+    expect(config.agents?.oracle).toEqual({
+      model: 'test/oracle',
+      permission: { skill: { '*': 'ask', simplify: 'allow' } },
+    });
+    expect(config.autoinvoke_skills).toEqual(['*', '!deepwork']);
+    expect(config.disabled_tools).toEqual(['webfetch']);
+    expect(warnings.map((w) => w.kind)).toEqual(['removed-key', 'removed-key']);
+    expectRemoved(warnings, 'agents.oracle.skills', 'action "skill"');
+    expectRemoved(warnings, 'agents.oracle.mcps', '<server>_*');
   });
 
-  test('does not assemble the fingerprint across layers', () => {
-    const base = path.join(tempDir, 'workspace-cross');
-    const child = path.join(base, 'project');
-    write(base, project('mine', { librarian: { mcps: G } }));
-    write(child, { presets: { mine: { explorer: { mcps: [] } } } });
-
-    const { config, warnings, mcps } = load(child);
-    expect(warnings).toEqual([]);
-    expect(config.presets?.mine?.explorer?.mcps).toEqual([]);
-    expect(mcps).toEqual([]);
-  });
-
-  test('does not assemble the fingerprint across an inherited preset chain', () => {
-    const { config, warnings, mcps } = loadOne({
-      preset: 'child',
-      presets: {
-        base: { librarian: { mcps: G } },
-        child: { extends: 'base', explorer: { mcps: [] } },
+  test('keeps root custom agents named skills and mcps', () => {
+    const { config, warnings } = load({
+      agents: {
+        skills: { model: 'test/skills-agent' },
+        mcps: { model: 'test/mcps-agent', prompt: 'run mcp work' },
       },
     });
 
+    expect(config.agents?.skills).toEqual({ model: 'test/skills-agent' });
+    expect(config.agents?.mcps).toEqual({
+      model: 'test/mcps-agent',
+      prompt: 'run mcp work',
+    });
     expect(warnings).toEqual([]);
-    expect(config.presets?.child?.explorer?.mcps).toEqual([]);
-    expect(mcps).toEqual([]);
   });
 
-  const closerOverrides: Array<[string, Record<string, unknown>]> = [
-    ['root agents override', { agents: { explorer: { mcps: [] } } }],
-    [
-      'closer preset override',
-      { presets: { mine: { explorer: { mcps: [] } } } },
-    ],
-  ];
-
-  for (const [label, layer] of closerOverrides) {
-    test(`keeps a ${label} after repairing the lower layer`, () => {
-      const base = path.join(tempDir, 'workspace-precedence');
-      const child = path.join(base, 'project');
-      write(base, project('mine', pair(G, [])));
-      write(child, layer);
-
-      const { config, warnings, mcps } = load(child);
-      expect(warnings.map((warning) => warning.kind)).toEqual(['normalized']);
-      expect(warnings[0]?.message).toContain('presets.mine.explorer.mcps');
-      expect(config.agents?.explorer?.mcps).toEqual([]);
-      expect(mcps).toEqual([]);
+  test('keeps structured preset custom agents named skills and mcps', () => {
+    const { config, warnings } = load({
+      preset: 'mine',
+      presets: {
+        mine: {
+          agents: {
+            skills: { model: 'test/skills-agent' },
+            mcps: { model: 'test/mcps-agent' },
+            explorer: { model: 'test/explorer', mcps: ['context7'] },
+          },
+        },
+      },
     });
-  }
+
+    expect(config.presets?.mine?.skills).toEqual({
+      model: 'test/skills-agent',
+    });
+    expect(config.presets?.mine?.mcps).toEqual({
+      model: 'test/mcps-agent',
+    });
+    expect(config.presets?.mine?.explorer).toEqual({
+      model: 'test/explorer',
+    });
+    expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
+    expectRemoved(warnings, 'presets.mine.agents.explorer.mcps', '<server>_*');
+    expect(
+      warnings.some((w) => w.message.includes('presets.mine.agents.skills')),
+    ).toBe(false);
+    expect(
+      warnings.some((w) => w.message.includes('presets.mine.agents.mcps')),
+    ).toBe(false);
+  });
+
+  test('keeps provider options on a flat custom agent named agents', () => {
+    const { config, warnings } = load({
+      preset: 'mine',
+      presets: {
+        mine: {
+          agents: {
+            model: 'test/agents-agent',
+            skills: 'malformed-old-skill',
+            primary: true,
+            options: {
+              primary: true,
+              skills: { budget: 1 },
+              mcps: { mode: 'test' },
+            },
+          },
+        },
+      },
+    });
+
+    expect(config.presets?.mine?.agents).toEqual({
+      model: 'test/agents-agent',
+      options: {
+        primary: true,
+        skills: { budget: 1 },
+        mcps: { mode: 'test' },
+      },
+    });
+    expect(warnings.map((warning) => warning.kind)).toEqual([
+      'removed-key',
+      'removed-key',
+    ]);
+    expect(warnings[0]?.message).toContain('presets.mine.agents.primary');
+    expect(warnings[1]?.message).toContain('presets.mine.agents.skills');
+  });
+
+  test('keeps provider options when a flat selector is a malformed object', () => {
+    const { config, warnings } = load({
+      preset: 'mine',
+      presets: {
+        mine: {
+          agents: {
+            model: 'test/agents-agent',
+            skills: { malformed: true },
+            options: {
+              skills: { budget: 1 },
+              mcps: { mode: 'test' },
+            },
+          },
+        },
+      },
+    });
+
+    expect(config.presets?.mine?.agents).toEqual({
+      model: 'test/agents-agent',
+      options: {
+        skills: { budget: 1 },
+        mcps: { mode: 'test' },
+      },
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain('presets.mine.agents.skills');
+  });
+
+  test('strips selectors from a structured preset whose only agents are named skills and mcps', () => {
+    const { config, warnings } = load({
+      preset: 'mine',
+      presets: {
+        mine: {
+          agents: {
+            skills: { model: 'test/skills-agent' },
+            mcps: { model: 'test/mcps-agent', mcps: ['context7'] },
+          },
+        },
+      },
+    });
+
+    expect(config.presets?.mine?.skills).toEqual({
+      model: 'test/skills-agent',
+    });
+    expect(config.presets?.mine?.mcps).toEqual({ model: 'test/mcps-agent' });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain('presets.mine.agents.mcps.mcps');
+  });
+
+  test('runtime resolution no longer folds skill directives into agents()', () => {
+    const { config } = load({
+      agents: { oracle: { skills_add: ['simplify'] } },
+    });
+    const runtime = RuntimeConfig.init(RUNTIME, config);
+    expect(runtime.agents().oracle).toEqual({});
+  });
 });

@@ -84,14 +84,14 @@ describe('native agent catalog ownership', () => {
       {},
       { backgroundJobs: { mode: 'off' } },
       { disabled_agents: ['explorer', 'oracle', 'designer', 'fixer'] },
-      { agents: { fixer: { skills: ['simplify'] } } },
+      { agents: { fixer: { permission: { skill: { '*': 'deny' } } } } },
     ] satisfies PluginConfig[]) {
       expect(promptOf(config)).toBe(expected);
     }
   });
 
   test('native descriptions carry routing criteria and permission maps stay authored', () => {
-    const { runtime, agents } = agentsFor({
+    const { agents } = agentsFor({
       disabled_agents: [],
       agents: {
         oracle: { displayName: 'Advisor' },
@@ -100,7 +100,7 @@ describe('native agent catalog ownership', () => {
         },
       },
     });
-    const config = getAgentConfigsFromDefinitions(runtime, agents);
+    const config = getAgentConfigsFromDefinitions(agents);
     expect(config.Advisor.description).toBe(SPECIALIST_DESCRIPTIONS.oracle);
     const permissions = config.orchestrator.permission as {
       task: Record<string, string>;
@@ -132,7 +132,7 @@ describe('native agent catalog ownership', () => {
   test.each([false, true])(
     'hidden Council seats add no static prompt bytes (injection disabled: %s)',
     (injectionDisabled) => {
-      const { runtime, agents } = agentsFor({
+      const { agents } = agentsFor({
         backgroundJobs: { mode: 'off' },
         disabled_agents: ['explorer', 'oracle', 'designer', 'fixer'],
         disabled_hooks: injectionDisabled ? ['council-inject'] : [],
@@ -140,7 +140,7 @@ describe('native agent catalog ownership', () => {
           presets: { default: { alpha: { model: 'test/seat' } } },
         }),
       });
-      const config = getAgentConfigsFromDefinitions(runtime, agents);
+      const config = getAgentConfigsFromDefinitions(agents);
       expect(config.orchestrator.prompt).toBe(buildOrchestratorPrompt());
       expect(config['councillor-alpha']).toMatchObject({
         mode: 'subagent',

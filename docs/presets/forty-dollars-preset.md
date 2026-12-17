@@ -20,40 +20,29 @@ It represents the powerhouse dual-subscription setup for developers holding both
       "orchestrator": {
         "model": "anthropic/claude-opus-5-5",
         "variant": "xhigh",
-        "skills": [ "*" ],
-        "mcps": [ "*" ]
+        "permission": { "context7_*": "allow" },
       },
       "explorer": {
         "model": "openai/gpt-6-luna",
         "variant": "xhigh",
-        "skills": [],
-        "mcps": [ "context7", "gh_grep" ]
       },
       "oracle": {
         "model": "openai/gpt-6-astra",
         "variant": "max",
-        "skills": [],
-        "mcps": []
       },
       "council": {
         "model": "openai/gpt-6.1-sol",
         "variant": "max",
-        "skills": [],
-        "mcps": []
       },
       "designer": {
         "model": "anthropic/claude-opus-5-5",
         "variant": "high",
-        "skills": [],
-        "mcps": []
       },
       "fixer": {
         "model": "openai/gpt-6.1-sol",
         "variant": "xhigh",
-        "skills": [],
-        "mcps": []
-      }
-    }
+      },
+    },
   },
   "council": {
     "default_preset": "fortydollars",
@@ -61,22 +50,28 @@ It represents the powerhouse dual-subscription setup for developers holding both
       "fortydollars": {
         "alpha": {
           "model": "openai/gpt-6-astra",
-          "variant": "max"
+          "variant": "max",
         },
         "beta": {
           "model": "anthropic/claude-opus-5-5",
-          "variant": "max"
-        }
-      }
-    }
-  }
+          "variant": "max",
+        },
+      },
+    },
+  },
 }
 ```
 
 ## Skill Reference
 
+Role defaults supply the bundled Skill grants: the Orchestrator keeps every
+bundled Skill, and Explorer keeps its default MCP servers (`context7`,
+`gh_grep`). Per-agent Skill and MCP access is configured with native
+`permission` rules; see [Skills](../skills.md#skills-assignment) and
+[MCPs](../mcps.md).
+
 | Skill | Description | Source |
 | --- | --- | --- |
-| `*` | All installed skills (wildcard) | `public` |
+| `*` | Every registered skill, as granted to the Orchestrator | `public` |
 
 For the complete configuration reference, see [Configuration](../configuration.md).

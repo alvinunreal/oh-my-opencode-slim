@@ -59,7 +59,7 @@ import {
   withImmediateMarketplaceLeases,
 } from '../marketplace/lease';
 import { loadMergedOpenCodeConfig } from '../marketplace/preflight';
-import { skillIdsFromResponse } from '../marketplace/skills';
+import { nativeIdsFromResponse } from '../marketplace/skills';
 import type { McpConfig } from '../mcp/types';
 import { isPluginDisabledByEnv } from '../utils/env';
 import { createEventDirectoryScope } from '../utils/event-directory-scope';
@@ -1162,100 +1162,6 @@ async function readFinalizedAgentPermissions(
       effect: rule.effect,
     };
   });
-}
-
-function isPermissionEffect(
-  value: unknown,
-): value is V2PermissionRule['effect'] {
-  return value === 'allow' || value === 'ask' || value === 'deny';
-}
-
-function parseOpenCodePermissionRules(raw: unknown): V2PermissionRule[] {
-  if (isPermissionEffect(raw)) {
-    return [{ action: '*', resource: '*', effect: raw }];
-  }
-  if (Array.isArray(raw)) {
-    return raw.flatMap((entry) =>
-      isRecord(entry) &&
-      typeof entry.action === 'string' &&
-      typeof entry.resource === 'string' &&
-      isPermissionEffect(entry.effect)
-        ? [
-            {
-              action: entry.action,
-              resource: entry.resource,
-              effect: entry.effect,
-            },
-          ]
-        : [],
-    );
-  }
-  if (!isRecord(raw)) return [];
-  const rules: V2PermissionRule[] = [];
-  for (const [tool, value] of Object.entries(raw)) {
-    if (isPermissionEffect(value)) {
-      for (const target of v1PermKeyToV2(tool)) {
-        rules.push({ ...target, effect: value });
-      }
-    } else if (isRecord(value)) {
-      for (const [resource, effect] of Object.entries(value)) {
-        if (!isPermissionEffect(effect)) continue;
-        for (const target of v1PermKeyToV2(tool)) {
-          rules.push({ action: target.action, resource, effect });
-        }
-      }
-    }
-  }
-  return rules;
-}
-
-function readHostConfigPermissionContext(
-  directory: string,
-  agent: string,
-  identities: Readonly<Record<string, string>>,
-): {
-  globalRules: V2PermissionRule[];
-  perAgentRules: V2PermissionRule[];
-} {
-  try {
-    const merged = loadMergedOpenCodeConfig(directory);
-    const globalRules = [
-      ...parseOpenCodePermissionRules(merged.permission),
-      ...parseOpenCodePermissionRules(merged.permissions),
-    ];
-    if (globalRules.length === 0) {
-      return { globalRules: [], perAgentRules: [] };
-    }
-    // Canonical agent rules come before display-alias rules so the visible
-    // agent's own override wins under last-match-wins without leaking back
-    // onto the canonical identity.
-    const candidateNames: string[] = [];
-    for (const [canonical, display] of Object.entries(identities)) {
-      if (
-        display === agent &&
-        canonical !== agent &&
-        !candidateNames.includes(canonical)
-      ) {
-        candidateNames.push(canonical);
-      }
-    }
-    if (!candidateNames.includes(agent)) candidateNames.push(agent);
-    const perAgentRules: V2PermissionRule[] = [];
-    for (const section of [merged.agent, merged.agents]) {
-      if (!isRecord(section)) continue;
-      for (const name of candidateNames) {
-        const entry = section[name];
-        if (!isRecord(entry)) continue;
-        perAgentRules.push(
-          ...parseOpenCodePermissionRules(entry.permission),
-          ...parseOpenCodePermissionRules(entry.permissions),
-        );
-      }
-    }
-    return { globalRules, perAgentRules };
-  } catch {
-    return { globalRules: [], perAgentRules: [] };
-  }
 }
 
 /** Finalized host agent inventory, in native default-first order. */
@@ -2580,12 +2486,23 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           'Marketplace agents require session model request hooks',
         );
       }
-      registryBridge.setNativeSkillReader(async () => {
+      const nativeSkillReader = async (): Promise<readonly string[]> => {
         if (typeof ctx.skill?.list !== 'function') {
           throw new Error('Native skill inventory unavailable');
         }
-        return skillIdsFromResponse(await ctx.skill.list(), 'id');
-      });
+        return nativeIdsFromResponse(await ctx.skill.list(), 'id');
+      };
+      const nativeMcpReader = async (): Promise<readonly string[]> => {
+        if (typeof ctx.mcp?.list !== 'function') {
+          throw new Error('Native MCP inventory unavailable');
+        }
+        return nativeIdsFromResponse(
+          await ctx.mcp.list({ location: { directory } }),
+          'name',
+        );
+      };
+      registryBridge.setNativeSkillReader(nativeSkillReader);
+      registryBridge.setNativeMcpReader(nativeMcpReader);
       const configCommands: Record<string, unknown> = {};
       registryBridge.prepareCommands(configCommands);
       const command = configCommands.command as
@@ -3220,10 +3137,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             );
           } else {
             const packageRoot = path.dirname(runtimePackageJson);
-            const disabled = [...(pluginConfig.disabled_skills ?? [])];
             const infos = buildBundledSkillInfos(
               packageRoot,
-              disabled,
               pluginConfig.autoinvoke_skills,
             );
             if (infos.length > 0 || hasLegacySkillSyncState()) {
@@ -3243,7 +3158,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 for (const info of infos) draft.add(info);
                 log('[v2] bundled skills registered in-process', {
                   count: infos.length,
-                  disabled: disabled.length,
                 });
                 if (!legacyMigrated) {
                   try {
@@ -3684,7 +3598,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     event.agent,
                   );
                 }
-                await registryBridge.verifyMarketplaceSkills();
+                await registryBridge.verifyMarketplaceDependencies();
               }
               await headers?.(event);
             },
@@ -4068,17 +3982,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       agent,
                     );
                     if (finalized) {
-                      const hostPermissionContext =
-                        readHostConfigPermissionContext(
-                          directory,
-                          agent,
-                          registry.identities,
-                        );
-                      return registry.compileChildPermissions(
-                        agent,
-                        finalized,
-                        hostPermissionContext,
-                      );
+                      return registry.compileChildPermissions(agent, finalized);
                     }
                   } catch (err) {
                     log(

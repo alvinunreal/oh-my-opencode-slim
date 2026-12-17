@@ -28,23 +28,25 @@ Each agent is a **prompt-driven specialist** with a factory function that create
 - **Agent colors**: Optional per-agent hex or theme-color overrides; no defaults (colorless agents get the host TUI's distinct palette colors)
 - **Permission wildcards**: Applied via `applyDefaultPermissions()` in `index.ts`
 - **Model resolution**: Supports string models, explicit `inheritModelFrom` policies, and priority-ordered arrays (`_modelArray`) for runtime fallback
-- **Skill permissions**: Per-agent MCP and tool access controlled via `getSkillPermissionsForAgent()`
+- **Skill permissions**: Role default Skill grants from `getSkillPermissionsForAgent()`, merged before authored native `permission.skill` rules
 - **Council synthesis**: Uses `createReadOnlyAgentPermission()` to allow evidence inspection while denying writes, shell, Code Mode and delegation
 
 ### Pass-local Resolution
 
 SDK and registry projections derive merged agent overrides/model arrays once
-per pass. MCP consumers receive that same override view. Marketplace activation
-and agent construction arrive through `marketplace.implementation`, loaded by
-the asynchronous composition root only after its existing enabled gate; the
-registry remains synchronous. Permission policies and host precedence do not
-change. Shared capabilities/ID schemas do not load the full manifest graph.
+per pass. MCP projection uses that pass's configured namespace inventory and
+the built-in role defaults, not a per-agent `mcps` override. Marketplace
+activation and agent construction arrive through
+`marketplace.implementation`, loaded by the asynchronous composition root only
+after its existing enabled gate; the registry remains synchronous. Permission
+policies and host precedence do not change. Shared capabilities/ID schemas do
+not load the full manifest graph.
 
 ### Agent Lifecycle
 
 1. **Agent creation**: `createAgents(config)` instantiates all agents with merged configuration
 2. **Dynamic councillors**: `buildCouncillorAgents()` (`council-agents.ts`) creates one `councillor-<name>` subagent per council preset seat, attaching `_modelArray` fallback chains for multi-model councillors
-3. **Permission application**: `applyDefaultPermissions()` emits generated `allow` grants only for tools this generation registers, while preserving generated denies (the v2 base allows unmatched names). `question`, task tools, and interview submission stay primary-scoped by default — a parked child question has no headless answerer (explicit per-agent config wins). `task_report` is available to subagents by default except for agents whose factory map already denies `'*'` (Observer and councillors); its runtime still requires a host-confirmed parent session. Marketplace/ACP/AST grants follow their registration gates, and `disabled_tools: ["acp_run"]` also removes the wrappers that could call it. It then adds skill grants on top of each agent's map, preserving key order
+3. **Permission application**: `applyDefaultPermissions()` emits generated `allow` grants only for tools this generation registers, while preserving generated denies (the v2 base allows unmatched names). `question`, task tools, and interview submission stay primary-scoped by default — a parked child question has no headless answerer (explicit per-agent config wins). `task_report` is available to subagents by default except for agents whose factory map already denies `'*'` (Observer and councillors); its runtime still requires a host-confirmed parent session. Marketplace/ACP/AST grants follow their registration gates, and `disabled_tools: ["acp_run"]` also removes the wrappers that could call it. It then merges role default Skill grants before the authored `permission.skill` rules, preserving key order
 4. **Task-rejection instruction**: `appendTaskRejectionInstruction()` appends the "outside your role" instruction to specialist prompts (`task-rejection.ts`)
 5. **Display name injection**: Orchestrator prompt rewrites `@agent` mentions to user-configured display names
 6. **Configuration export**: `getAgentConfigs()` converts `AgentDefinition` to OpenCode SDK format with classification metadata
@@ -66,17 +68,17 @@ const protoSubAgents = Object.entries(SUBAGENT_FACTORIES)
 const builtInSubAgents = protoSubAgents.map((agent) => {
   const override = getOverrideFromAgents(config, agent.name);
   if (override) applyOverrides(agent, override);
-  applyDefaultPermissions(agent, registeredTools, override?.skills);
+  applyDefaultPermissions(agent, registeredTools);
   return agent;
 });
 
 // 3. Create Orchestrator (with its own overrides and custom prompts)
 const orchestrator = createOrchestratorAgent(
-  orchestratorModel,
-  orchestratorPrompts.prompt,
-  orchestratorPrompts.appendPrompt,
+  orchestratorModel
+  orchestratorPrompts.prompt
+  orchestratorPrompts.appendPrompt
 );
-applyDefaultPermissions(orchestrator, registeredTools, orchestratorOverride?.skills, true);
+applyDefaultPermissions(orchestrator, registeredTools, true);
 
 // 4. Collect display names and inject into orchestrator prompt
 const displayNameMap = new Map<string, string>();
@@ -137,7 +139,7 @@ return {
 2. **Task delegation**: Orchestrator delegates to specialists via the v2 host's `subagent` tool and its `agent` parameter
 3. **Session tracking**: `sessionAgentMap` tracks which agent owns each session for TUI prompts
 4. **Model resolution**: ForegroundFallbackManager handles runtime model switching for rate limits
-5. **Permission system**: MCP permissions are injected based on agent's `mcps` list
+5. **Permission system**: Role default Skill grants are merged before authored `permission.skill` rules; role default MCP access is projected as `<mcp>_*` keys on configured servers. Removed `skills*`/`mcps`/`disabled_skills`/`disabled_mcps` selectors leave native `skill.use`/`mcp.use` policies and agent `permission` rules as the user controls; Marketplace manifest ceilings still apply
 
 ### Delegation Guidance
 

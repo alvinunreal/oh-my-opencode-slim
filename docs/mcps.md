@@ -23,122 +23,103 @@ The built-in tool is Exa-backed (optionally Parallel), needs no API key, and is 
 
 ## Built-in MCPs
 
-| MCP | Purpose | Endpoint |
-|-----|---------|----------|
+| MCP        | Purpose                                     | Endpoint                       |
+| ---------- | ------------------------------------------- | ------------------------------ |
 | `context7` | Official library documentation (up-to-date) | `https://mcp.context7.com/mcp` |
-| `gh_grep` | GitHub code search via grep.app | `https://mcp.grep.app` |
+| `gh_grep`  | GitHub code search via grep.app             | `https://mcp.grep.app`         |
 
 ### User-defined entries win
 
-If you define an MCP server with the same name in the host configuration, your entry is used as-is and the plugin does not inject its built-in for that key. A partial entry is used as-is too: fields missing from your entry are not back-filled from the built-in. `disabled_mcps` omits the built-in and filters Slim's agent capability selection; it does not remove an existing user server. Disable that server in the host MCP configuration with `mcp.servers.<name>.disabled`.
+If you define an MCP server with the same name in the host configuration, your entry is used as-is and the plugin does not inject its built-in for that key. A partial entry is used as-is too: fields missing from your entry are not back-filled from the built-in. Slim's built-in MCP servers always register in-process; control their use with the OpenCode permissions and policies below. Disable a server you declared yourself in the host MCP configuration with `mcp.servers.<name>.disabled`.
 
 ---
 
 ## Default Permissions Per Agent
 
-| Agent | Default MCPs |
-|-------|-------------|
-| `orchestrator` | `*`, `!context7` |
-| `explorer` | `context7`, `gh_grep` |
-| `designer` | none |
-| `oracle` | none |
-| `fixer` | none |
-| `observer` | none (disabled by default; see `disabled_agents`) |
-| `council` | none |
-| `councillor` | none |
+Slim registers these MCP servers globally and applies role defaults through
+agent permission rules. Explicit permission entries win over those defaults.
+
+| Agent          | Default MCPs             |
+| -------------- | ------------------------ |
+| `orchestrator` | all except `context7`    |
+| `explorer`     | `context7`, `gh_grep`    |
+| `designer`     | none                     |
+| `oracle`       | none                     |
+| `fixer`        | none                     |
+| `observer`     | none (`disabled_agents`) |
+| `council`      | none                     |
+| `councillor`   | none                     |
 
 ---
 
 ## Configuring MCP Access
 
-Control which MCPs each agent can use via the `mcps` array in your preset config (`~/.config/opencode/oh-my-opencode-slim.json` or `.jsonc`):
+MCP access is an OpenCode permission. Each MCP server maps to the permission
+key `<mcp>_*` (for example `context7_*` or `gh_grep_*`). Grant or deny a server
+per agent with the agent `permission` map in
+`~/.config/opencode/oh-my-opencode-slim.json[c]`:
 
-| Syntax | Meaning |
-|--------|---------|
-| `["*"]` | All MCPs |
-| `["*", "!context7"]` | All MCPs except `context7` |
-| `["context7", "gh_grep"]` | Only listed MCPs |
-| `[]` | No MCPs |
-| `["!*"]` | Deny all MCPs |
+```jsonc
+{
+  "agents": {
+    "oracle": {
+      "permission": {
+        "context7_*": "allow",
+        "gh_grep_*": "deny",
+      },
+    },
+  },
+}
+```
 
 **Rules:**
-- `*` expands to all available enabled MCPs
-- `!item` excludes a specific MCP
-- Conflicts (e.g. `["a", "!a"]`) → deny wins
 
-**Example:**
+- Key order is precedence: the last matching rule wins.
+- Name the servers you want to open or close; unmentioned servers keep the
+  role default from the table above.
+- An explicit `deny` for one server still wins over a wider grant.
+- Only registered, enabled MCP servers can be opened.
+- `<mcp>_*` covers that server's tools. OpenCode's MCP resource and event
+  tools use separate native actions (`opencode_list_mcp_resources`,
+  `opencode_read_mcp_resource`, `opencode_list_mcp_events`) and are controlled
+  by their own agent rules.
 
-```json
-{
-  "presets": {
-    "my-preset": {
-      "orchestrator": {
-        "mcps": ["*", "!context7"]
-      },
-      "oracle": {
-        "mcps": ["*", "!gh_grep"]
-      },
-      "fixer": {
-        "mcps": []
-      }
-    }
-  }
-}
-```
+The removed per-agent `mcps` selector (`"*"`, `"!name"`, explicit lists) is
+dropped with a warning. Use these permission keys instead; the native `mcp.use`
+policy below covers every agent at once.
 
-> **Tip:** Omit `mcps` to inherit defaults. Explicit lists, including `[]`,
-> override them. The loader's existing repair applies only to the same-preset
-> pair `librarian.mcps: ["context7", "gh_grep"]` + `explorer.mcps: []`: it drops
-> the empty Explorer list so the retained list is inherited, with a warning and
-> no file write. Customized pairs are untouched. Use `explorer.mcps: ["!*"]`
-> for intentional deny-all in that exact legacy shape; use `explorer` in new config.
-
----
-
-## Disabling MCPs Globally
-
-To disable specific MCPs for all agents regardless of preset, add them to `disabled_mcps` at the root of your config:
-
-```json
-{
-  "disabled_mcps": ["gh_grep"]
-}
-```
-
-This is useful when you want to skip Slim's built-in servers entirely (e.g.
-air-gapped environments or cost control). A server you declare yourself is
-still your host's to connect.
-
-An explicit `agents.<name>.mcps` list replaces the agent's defaults.
-MCP availability, native core-tool permissions, and host restrictions remain
-separate. For installed packages, see
+An explicit `agents.<name>.permission` entry replaces the agent's default for
+that key. MCP availability, native core-tool permissions, and host restrictions
+remain separate. For installed packages, see
 [Marketplace customization](marketplace.md#customize-an-installed-agent).
 
-On v2, explicit per-agent MCP selections can override a global MCP namespace
-deny for child sessions. Agent restrictions, consent gates, and narrower tool
-or resource restrictions still apply. If action patterns overlap without
-containment (for example `github_*` and `*_delete_*`), Slim keeps the original
-policy instead of restoring the grant, so the global namespace deny remains.
+On v2, a global MCP namespace deny stays final for every agent and its child
+sessions; an agent grant cannot restore it. Agent restrictions, consent gates,
+and narrower tool or resource restrictions still apply. If action patterns
+overlap without containment (for example `github_*` and `*_delete_*`), Slim
+keeps the original policy instead of restoring the grant, so the global
+namespace deny remains.
 
 ---
 
-## Unknown MCP names in agent selections
+## Denying MCPs Globally
 
-If a resolved agent's `mcps` list names an MCP missing from Slim's registry
-snapshot, the plugin logs once per registry setup:
+To deny an MCP server for every agent, add an OpenCode `mcp.use` policy to
+`opencode.json[c]`:
 
+```jsonc
+{
+  "policies": [
+    { "action": "mcp.use", "resource": "gh_grep", "effect": "deny" },
+  ],
+}
 ```
-[plugin] MCP not found in Slim agent registry {"agent":"explorer","preset":"my-preset","mcp":"my-mcp"}
-```
 
-`preset` is the active resolved preset (`null` when none). This includes
-marketplace agents customized with an explicit `agents.<runtime-name>.mcps`
-list. Wildcards, `!name` exclusions, host-declared names (including
-host-disabled entries), built-ins, and `disabled_mcps` entries never warn. A
-live profile refresh reuses the existing registry, so the check runs again only
-on the next registry setup.
+`resource` is the MCP server name, and OpenCode applies the policy to the final
+MCP registry, so it also covers Marketplace agents and servers you declare
+yourself. The retired root `disabled_mcps` key is ignored with a warning and is
+not migrated. Built-in servers still register; a denied server cannot be used.
 
-The v2 host replays MCP transforms in registration order, so Slim sees only the
-inventory configured up to its own snapshot; a name added by a later plugin is
-not visible here. The warning is diagnostic only: it makes no connectivity
-claim and does not change permissions or runtime selection.
+Marketplace packages keep their manifest MCP capability ceilings: a package
+still sees only the servers its manifest declares, and the native policy can
+narrow that set further.

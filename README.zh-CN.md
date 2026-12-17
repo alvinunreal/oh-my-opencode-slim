@@ -127,11 +127,13 @@ bun run build
    ```bash
    opencode auth login
    ```
+
 2. **刷新并列出 OpenCode 可以调用的模型**：
 
    ```bash
    opencode models
    ```
+
 3. **打开您的插件配置文件**，路径为 `~/.config/opencode/oh-my-opencode-slim.json`
 
 4. **为您要分配的每个智能体更新模型配置**
@@ -150,21 +152,30 @@ bun run build
   "preset": "openai",
   "presets": {
     "openai": {
-      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium", "skills": ["*"] },
-      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high", "skills": ["simplify"] },
-      "explorer": { "model": "openai/gpt-6-luna", "variant": "low", "skills": [] },
-      "designer": { "model": "openai/gpt-6-luna", "variant": "medium", "skills": [] },
-      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low", "skills": [] }
+      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium" },
+      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high" },
+      "explorer": { "model": "openai/gpt-6-luna", "variant": "low" },
+      "designer": { "model": "openai/gpt-6-luna", "variant": "medium" },
+      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low" },
     },
     "opencode-go": {
-      "orchestrator": { "model": "opencode-go/minimax-m3", "variant": "thinking" },
+      "orchestrator": {
+        "model": "opencode-go/minimax-m3",
+        "variant": "thinking",
+      },
       "oracle": { "model": "opencode-go/qwen3.8-max", "variant": "xhigh" },
-      "explorer": { "model": "opencode-go/deepseek-v4.1-flash", "variant": "high" },
+      "explorer": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "variant": "high",
+      },
       "designer": { "model": "opencode-go/kimi-k2.7-code" },
-      "fixer": { "model": "opencode-go/deepseek-v4.1-flash", "variant": "high" },
-      "observer": { "model": "opencode-go/mimo-v2.5" }
-    }
-  }
+      "fixer": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "variant": "high",
+      },
+      "observer": { "model": "opencode-go/mimo-v2.5" },
+    },
+  },
 }
 ```
 
@@ -502,6 +513,7 @@ ping all agents
       <b>模型选用指南：</b> 如果您希望智能体读取屏幕截图、图片、PDF 和其他视觉文件，请选择具备视觉能力的模型。
     </td>
   </tr>
+
 </table>
 
 ---
@@ -523,7 +535,7 @@ Skills 是注入智能体系统提示词的、基于提示词的指令，用于�
 | <img src="img/skills/reflect.webp" width="120" alt="Reflect artifact"><br>[`reflect`](src/skills/reflect/SKILL.md) | 将重复的工作流摩擦转化为可复用的 Skill、智能体或配置 | `orchestrator` | `/reflect` |
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | 配置并安全改进插件设置本身 | `orchestrator` | 请求调整您的设置 |
 
-Skill 分配即权限授予——智能体只能激活被授予的 Skill。请在 `~/.config/opencode/oh-my-opencode-slim.json` 中通过每个智能体的 `skills` 数组进行配置：显式列表、`"*"` 表示全部，或 `"!skill-name"` 用于拒绝某个 Skill。
+Skill 分配即权限授予——智能体只能激活被授予的 Skill。每个智能体都有默认的角色授予；请用原生 `permission.skill` 规则按智能体调整，并在 `opencode.json[c]` 中添加 OpenCode `skill.use` 策略以全局拒绝某个 Skill。
 
 完整文档请参阅 **[Skills](docs/skills.md)**，或浏览图文概览 **[ohmyopencodeslim.com/skills](https://ohmyopencodeslim.com/skills)**。
 
@@ -583,7 +595,7 @@ bunx oh-my-opencode-slim@latest companion install
 | **[后台编排](docs/background-orchestration.md)** | 围绕原生后台子智能体构建的调度器优先 Orchestrator 模型 |
 | **[维护者指南](docs/maintainers.md)** | issue 分流规则、标签含义、支持路由和仓库维护工作流 |
 | **[Skills](docs/skills.md)** | `simplify`、`codemap`、`clonedeps`、`deepwork`、`verification-planning`、`reflect`、`worktrees` 和 `oh-my-opencode-slim` 等捆绑技能 |
-| **[MCPs](docs/mcps.md)** | `context7`、`gh_grep` 以及每个智能体的 MCP 权限机制 |
+| **[MCPs](docs/mcps.md)** | `context7`、`gh_grep` 以及如何用原生权限与策略控制各智能体的 MCP 访问 |
 | **[Tools](docs/tools.md)** | `webfetch`、LSP 工具、代码搜索和格式化工具等内置工具能力 |
 
 ### 💡 预设配置
@@ -604,6 +616,7 @@ bunx oh-my-opencode-slim@latest companion install
   <p><sub>每一次合并的贡献都在这片领域留下了印记。</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+
 [![All Contributors](https://img.shields.io/badge/all_contributors-76-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>

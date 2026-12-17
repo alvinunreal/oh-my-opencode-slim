@@ -5,8 +5,8 @@ import {
   type AgentOverrideConfig,
   loadAgentPrompt,
 } from '../config';
-import { parseList } from '../config/agent-mcps';
-import { splitListFilter } from '../config/list-filter';
+import { DEFAULT_AGENT_MCPS } from '../config/agent-mcps';
+import { matchesListFilter, splitListFilter } from '../config/list-filter';
 import { resolvePreset } from '../config/presets';
 import type { HostConfigSnapshot, RuntimeConfig } from '../config/runtime';
 import { hostLegacyAgent } from '../config/runtime';
@@ -20,7 +20,7 @@ import type {
   MarketplaceAgentMetadata,
   MarketplaceRegistryImplementation,
 } from '../marketplace/registry-runtime';
-import type { MarketplaceSkillRequirements } from '../marketplace/skills';
+import type { MarketplaceDependencyRequirements } from '../marketplace/skills';
 import { normalizeAgentName } from '../utils/agent-variant';
 import { adaptPermissions, v1PermKeyToV2 } from '../v2/adapters';
 import {
@@ -38,22 +38,11 @@ import {
 import { type AgentDefinition, resolvePrompt } from './orchestrator';
 import { mergeTaskStance } from './permissions';
 
-interface CompileChildPermissionsOptions {
-  /** Global permission rules from host config (`opencode.json[c]`). Used to
-   * tell a global MCP deny apart from an explicit per-agent restriction so an
-   * agent's `mcps` grant can outrank a global deny without reopening per-agent
-   * restrictions. */
-  readonly globalRules?: readonly V2PermissionRule[];
-  /** Explicit per-agent permission rules from host config (`opencode.json[c]`
-   * `agents.<id>.permissions` / `agent.<id>.permission`). */
-  readonly perAgentRules?: readonly V2PermissionRule[];
-}
-
 export interface ResolvedAgentRegistry {
   readonly agentNames: readonly string[];
   readonly marketplaceAgentNames: readonly string[];
   readonly marketplacePackages: readonly MarketplaceLivePackage[];
-  readonly marketplaceRequiredSkills: readonly MarketplaceSkillRequirements[];
+  readonly marketplaceRequiredDependencies: readonly MarketplaceDependencyRequirements[];
   readonly identities: Readonly<Record<string, string>>;
   readonly modelCandidates: Readonly<
     Record<string, readonly { id: string; variant?: string }[]>
@@ -95,7 +84,6 @@ export interface ResolvedAgentRegistry {
   compileChildPermissions(
     agent: string,
     rules: readonly V2PermissionRule[],
-    options?: CompileChildPermissionsOptions,
   ): readonly V2PermissionRule[];
   readonly mcpConfig: Readonly<Record<string, unknown>>;
   readonly managedMcpConfig: Readonly<Record<string, unknown>>;
@@ -207,15 +195,6 @@ function applyMarketplaceOwnerOverride(
       definition.config.permission,
     );
   }
-}
-
-function narrowCapabilities(
-  ceiling: readonly string[],
-  requested: readonly string[] | undefined,
-): string[] {
-  if (requested === undefined) return [...ceiling];
-  const allowed = new Set(parseList([...requested], [...ceiling]));
-  return ceiling.filter((name) => allowed.has(name));
 }
 
 function permissionEffect(
@@ -959,140 +938,45 @@ function followsSessionWithoutScalar(
   );
 }
 
-interface AgentMcpGrant {
-  readonly action: string;
-  readonly explicit: boolean;
-}
-
 function mcpPermissionKey(mcpName: string): string {
   return `${mcpName.replace(/[^a-zA-Z0-9_-]/g, '_')}_*`;
 }
 
-function mcpNamespaceProbe(mcpAction: string): string {
-  return `${mcpAction.slice(0, -1)}__probe__`;
+/** Role MCP defaults as native permission namespace keys. */
+function roleMcpDefaults(
+  agentName: string,
+  availableMcpNames: readonly string[],
+): Record<string, 'allow' | 'deny'> {
+  const canonical = AGENT_ALIASES[agentName] ?? agentName;
+  const mcps = agentName.startsWith('councillor-')
+    ? DEFAULT_AGENT_MCPS.councillor
+    : (DEFAULT_AGENT_MCPS[canonical as keyof typeof DEFAULT_AGENT_MCPS] ?? []);
+  const filter = splitListFilter(mcps);
+  return Object.fromEntries(
+    availableMcpNames.map((name) => [
+      mcpPermissionKey(name),
+      matchesListFilter(name, filter) ? 'allow' : 'deny',
+    ]),
+  );
 }
 
-function fillMcpPermissionKeys(
+/** Place role MCP defaults before authored permission entries, leaving any
+ * authored namespace key at its own position. */
+function applyRoleMcpDefaults(
   permission: Record<string, unknown>,
-  mcps: readonly string[],
+  agentName: string,
   availableMcpNames: readonly string[],
 ): void {
-  const allowedMcps = new Set(parseList(mcps, availableMcpNames));
-  for (const mcpName of availableMcpNames) {
-    const permissionKey = mcpPermissionKey(mcpName);
-    if (!(permissionKey in permission)) {
-      permission[permissionKey] = allowedMcps.has(mcpName) ? 'allow' : 'deny';
-    }
+  const authoredKeys = new Set(Object.keys(permission));
+  const merged: Record<string, unknown> = {};
+  for (const [key, effect] of Object.entries(
+    roleMcpDefaults(agentName, availableMcpNames),
+  )) {
+    if (!authoredKeys.has(key)) merged[key] = effect;
   }
-}
-
-function collectAgentMcpGrants(
-  mcps: readonly string[],
-  availableMcpNames: readonly string[],
-  sourcePermission: Record<string, unknown>,
-  policy: ReturnType<typeof compilePermissionPolicy>,
-): AgentMcpGrant[] {
-  const allowedMcps = parseList(mcps, availableMcpNames);
-  if (allowedMcps.length === 0) return [];
-  const { allow } = splitListFilter(mcps);
-  const explicitSet = new Set(allow);
-  const grants: AgentMcpGrant[] = [];
-  for (const mcpName of allowedMcps) {
-    const action = mcpPermissionKey(mcpName);
-    // Preserve explicit non-allow agent permission entries (e.g. ask/deny or
-    // nested resource maps) authored directly on the agent.
-    if (
-      Object.hasOwn(sourcePermission, action) &&
-      sourcePermission[action] !== 'allow'
-    ) {
-      continue;
-    }
-    // Preserve explicit per-agent native host rules that denied or asked for
-    // this MCP namespace prior to global config rules.
-    if (policy.decide(mcpNamespaceProbe(action), '*') !== 'allow') {
-      continue;
-    }
-    grants.push({
-      action,
-      explicit: explicitSet.has(mcpName),
-    });
-  }
-  return grants;
-}
-
-function findLastMatchingRule(
-  rules: readonly V2PermissionRule[],
-  action: string,
-  resource: string,
-): V2PermissionRule | undefined {
-  for (let index = rules.length - 1; index >= 0; index -= 1) {
-    const rule = rules[index];
-    if (
-      resourcePatternCovers(rule.action, action) &&
-      resourcePatternCovers(rule.resource, resource)
-    ) {
-      return rule;
-    }
-  }
-  return undefined;
-}
-
-/**
- * Re-assert per-agent `mcps` grants that were overridden by a global MCP deny
- * appended after plugin transforms (#1989), without reopening explicit
- * per-agent restrictions or narrower per-tool / per-resource rules.
- */
-function buildMcpGrantTail(
-  compiled: readonly V2PermissionRule[],
-  mcpGrants: readonly AgentMcpGrant[],
-  globalRules: readonly V2PermissionRule[],
-  perAgentRules: readonly V2PermissionRule[],
-): V2PermissionRule[] {
-  if (mcpGrants.length === 0 || globalRules.length === 0) return [];
-  const policy = compilePermissionPolicy({
-    baselineRules: [],
-    hostRules: compiled,
-  });
-  const tail: V2PermissionRule[] = [];
-  for (const grant of mcpGrants) {
-    const probe = mcpNamespaceProbe(grant.action);
-    if (policy.decide(probe, '*') === 'allow') continue;
-    const globalMatch = findLastMatchingRule(globalRules, probe, '*');
-    if (globalMatch?.effect !== 'deny') continue;
-    // Wildcard `mcps: ["*"]` outranks a catch-all `*` global deny; a specific
-    // global `<mcp>_*` deny requires an explicit MCP entry.
-    if (globalMatch.action !== '*' && !grant.explicit) continue;
-    const perAgentMatch = findLastMatchingRule(perAgentRules, probe, '*');
-    if (perAgentMatch && perAgentMatch.effect !== 'allow') continue;
-    // Incomparable action globs can intersect without either covering the
-    // other (github_* and *_delete_*). We cannot clip their restriction to
-    // the grant, so retain the original policy rather than widen access.
-    if (
-      compiled.some(
-        (rule) =>
-          rule.effect !== 'allow' &&
-          resourcePatternsOverlap(rule.action, grant.action) &&
-          !resourcePatternCovers(rule.action, grant.action) &&
-          !resourcePatternCovers(grant.action, rule.action),
-      )
-    )
-      continue;
-    tail.push({ action: grant.action, resource: '*', effect: 'allow' });
-    for (const rule of compiled) {
-      const narrowerAction =
-        rule.action !== grant.action &&
-        resourcePatternCovers(grant.action, rule.action);
-      if (narrowerAction) {
-        tail.push({ ...rule });
-      } else if (
-        resourcePatternCovers(rule.action, grant.action) &&
-        rule.resource !== '*'
-      ) {
-        tail.push({ ...rule, action: grant.action });
-      }
-    }
-  }
-  return tail;
+  for (const [key, effect] of Object.entries(permission)) merged[key] = effect;
+  for (const key of Object.keys(permission)) delete permission[key];
+  Object.assign(permission, merged);
 }
 
 function effectiveScalars(config: Record<string, unknown>): {
@@ -1111,10 +995,8 @@ function effectiveScalars(config: Record<string, unknown>): {
 function compileChildPermissionPolicy(
   constraintsByAgent: Readonly<Record<string, PermissionCeilings | undefined>>,
   denyCeilingsByAgent: Readonly<Record<string, readonly V2PermissionRule[]>>,
-  mcpGrantsByAgent: Readonly<Record<string, readonly AgentMcpGrant[]>>,
   agent: string,
   rules: readonly V2PermissionRule[],
-  options?: CompileChildPermissionsOptions,
 ): readonly V2PermissionRule[] {
   const constraints = constraintsByAgent[agent];
   // Presence, not truthiness: a plain (non-marketplace) agent is stored as
@@ -1176,37 +1058,11 @@ function compileChildPermissionPolicy(
         (rule) => rule.action !== 'external_directory',
       )
     : denyCeilingsByAgent[agent];
-  const mcpGrants = constraints ? [] : (mcpGrantsByAgent[agent] ?? []);
-  const globalRules = options?.globalRules ?? [];
-  const perAgentRules = options?.perAgentRules ?? [];
-  const preDenyMcpTail = buildMcpGrantTail(
-    compiled,
-    mcpGrants,
-    globalRules,
-    perAgentRules,
-  );
-  const withPreDenyGrants =
-    preDenyMcpTail.length > 0
-      ? keepLastRules([...compiled, ...preDenyMcpTail])
-      : compiled;
   const withDenyCeiling =
     denyCeiling && denyCeiling.length > 0
-      ? keepLastRules([
-          ...withPreDenyGrants,
-          ...buildChildTail(withPreDenyGrants, denyCeiling),
-        ])
-      : withPreDenyGrants;
-  // Handle prefix-overlapping MCP namespaces (e.g. `github` denied in the
-  // deny ceiling while `github_admin` is explicitly granted): if the deny
-  // ceiling re-covered a granted MCP namespace, re-assert that grant after it.
-  const postDenyMcpTail = buildMcpGrantTail(
-    withDenyCeiling,
-    mcpGrants,
-    globalRules,
-    perAgentRules,
-  );
-  if (postDenyMcpTail.length === 0) return withDenyCeiling;
-  return keepLastRules([...withDenyCeiling, ...postDenyMcpTail]);
+      ? keepLastRules([...compiled, ...buildChildTail(compiled, denyCeiling)])
+      : compiled;
+  return withDenyCeiling;
 }
 
 /** Finalize existing agents from the actual, pre-mutation host config. */
@@ -1233,9 +1089,7 @@ export function buildResolvedAgentRegistry(
   // Pass-local derived inputs: the merged plugin-layer overrides and the
   // configured model arrays are pure derivations of the frozen plugin config
   // that cannot change during a single build, so every projection below
-  // reads these hoisted copies instead of re-deriving per agent. The
-  // marketplace-defaults flavor (`agents(marketplaceSkillDefaults)`) stays a
-  // separate derivation for package capability folds.
+  // reads these hoisted copies instead of re-deriving per agent.
   const runtimeAgentOverrides = runtime.agents();
   const modelArrays = runtime.modelArrays;
   let definitions = options.definitions
@@ -1250,9 +1104,8 @@ export function buildResolvedAgentRegistry(
     }
   }
   const marketplaceMetadata = new Map<string, MarketplaceAgentMetadata>();
-  let marketplaceSkillDefaults: Record<string, readonly string[]> = {};
   let marketplacePackages: MarketplaceLivePackage[] = [];
-  let marketplaceRequiredSkills: MarketplaceSkillRequirements[] = [];
+  let marketplaceRequiredDependencies: MarketplaceDependencyRequirements[] = [];
   if (options.marketplace?.selectedPackageIds.length) {
     const customOwnerNames = new Set(runtime.customAgentNames);
     const reservedAgentNames = new Set<string>([
@@ -1274,7 +1127,6 @@ export function buildResolvedAgentRegistry(
         .map(([name]) => name),
       ...Object.keys(pluginMcps),
     ]);
-    for (const disabled of runtime.disabledMcps) mcpNames.delete(disabled);
     const plan =
       options.marketplace.implementation.resolveMarketplaceActivation({
         selectedPackageIds: options.marketplace.selectedPackageIds,
@@ -1282,12 +1134,12 @@ export function buildResolvedAgentRegistry(
         pluginVersion: options.marketplace.pluginVersion,
         availableSkillNames: options.marketplace.availableSkillNames,
         availableMcpNames: [...mcpNames],
-        disabledMcpNames: runtime.disabledMcps,
         reservedAgentNames,
       });
-    marketplaceRequiredSkills = plan.agents.map((admission) => ({
+    marketplaceRequiredDependencies = plan.agents.map((admission) => ({
       packageId: admission.packageId,
       skills: [...admission.requiredSkills],
+      mcps: [...admission.requiredMcps],
     }));
     marketplacePackages = plan.agents.map((admission) => ({
       id: admission.packageId,
@@ -1300,12 +1152,6 @@ export function buildResolvedAgentRegistry(
       options.marketplace.implementation.createMarketplaceAgentDefinitions(
         plan,
       );
-    marketplaceSkillDefaults = Object.fromEntries(
-      constructed.metadata.map((metadata) => [
-        metadata.runtimeName,
-        metadata.capabilities.skills,
-      ]),
-    );
     const admittedNames = new Set(
       constructed.agents.map((agent) => agent.name),
     );
@@ -1460,7 +1306,7 @@ export function buildResolvedAgentRegistry(
       ...marketplaceAgents,
     ];
   }
-  const baseline = getAgentConfigsFromDefinitions(runtime, definitions);
+  const baseline = getAgentConfigsFromDefinitions(definitions);
   const sdk = clone(baseline) as Record<
     string,
     SDKAgentConfig & Record<string, unknown>
@@ -1477,32 +1323,34 @@ export function buildResolvedAgentRegistry(
   const childPolicyConstraints: Record<string, PermissionCeilings | undefined> =
     {};
   const childDenyCeilings: Record<string, V2PermissionRule[]> = {};
-  const childMcpGrants: Record<string, AgentMcpGrant[]> = {};
-  const canonicalSourcePermissions: Record<
-    string,
-    Record<string, unknown>
-  > = {};
-  const recordPolicy = (
-    key: string,
-    result: ReturnType<typeof finalizeAgentPolicy>,
-    mcpGrants: AgentMcpGrant[] = [],
-  ) => {
-    const { baselineRules, ceilings, policy } = result;
-    policyMap[key] = policy;
-    childPolicyConstraints[key] = ceilings;
-    childDenyCeilings[key] = denyCeilingTail(baselineRules);
-    childMcpGrants[key] = mcpGrants;
-  };
 
   // User/host entries win over plugin-injected built-ins on a key
   // collision (issue #1290).
   const mcpConfig = { ...pluginMcps, ...(host.mcp ?? {}) };
   const availableMcpNames = Object.keys(mcpConfig);
-  const selectableMcpNames = availableMcpNames.filter(
-    (name) =>
-      isMcpEnabled(mcpConfig[name]) && !runtime.disabledMcps.includes(name),
+  const selectableMcpNames = availableMcpNames.filter((name) =>
+    isMcpEnabled(mcpConfig[name]),
   );
-  const configuredAgents = runtime.agents(marketplaceSkillDefaults);
+  const selectableMcpSet = new Set(selectableMcpNames);
+  const knownMcpPermissionActions = new Set(
+    availableMcpNames.map(mcpPermissionKey),
+  );
+  const recordPolicy = (
+    key: string,
+    result: ReturnType<typeof finalizeAgentPolicy>,
+  ) => {
+    const { baselineRules, ceilings, policy } = result;
+    policyMap[key] = policy;
+    childPolicyConstraints[key] = ceilings;
+    const denyCeiling = denyCeilingTail(baselineRules);
+    childDenyCeilings[key] = ceilings
+      ? denyCeiling
+      : denyCeiling.filter(
+          (rule) =>
+            rule.action !== 'skill' &&
+            !knownMcpPermissionActions.has(rule.action),
+        );
+  };
   const preset = resolvedPreset(runtime);
   const overrideFor = (name: string) =>
     lookupWithAliases(runtimeAgentOverrides, name);
@@ -1720,10 +1568,8 @@ export function buildResolvedAgentRegistry(
     const packageMetadata = marketplaceMetadata.get(name);
     let permission = normalizePermission(finalEntry.permission);
     const sourcePermission = clone(permission);
-    canonicalSourcePermissions[name] = sourcePermission;
-    const agentMcps = (sdk[name] as { mcps?: string[] }).mcps ?? [];
     if (!packageMetadata) {
-      fillMcpPermissionKeys(permission, agentMcps, availableMcpNames);
+      applyRoleMcpDefaults(permission, name, availableMcpNames);
     }
     // Finalized package capabilities (empty for non-marketplace agents); they
     // feed the marketplace metadata, the projected permission map, and the
@@ -1738,27 +1584,8 @@ export function buildResolvedAgentRegistry(
       packageTools = packageMetadata.capabilities.tools.filter(
         (tool) => requestedTools?.[tool] !== false,
       );
-      packageSkills =
-        configuredAgents[name]?.skills ?? packageMetadata.capabilities.skills;
-      const requestedMcps =
-        configuredAgents[name]?.mcps ?? packageMetadata.capabilities.mcps;
-      const selectableMcpSet = new Set(selectableMcpNames);
-      packageMcps = parseList(requestedMcps, selectableMcpNames).filter(
-        // A `*` expansion must not brick the registry over an MCP the user
-        // never named: drop wildcard-only picks with ambiguous namespaces
-        // (fail closed). Explicitly named ones still throw below.
-        (mcp) =>
-          requestedMcps.includes(mcp) ||
-          ambiguousMcpNamespaces([mcp], selectableMcpSet).length === 0,
-      );
-      const displayHostName = definition.displayName
-        ? normalizeAgentName(definition.displayName)
-        : name;
-      const hostMcps =
-        hostEntries[name]?.mcps ?? hostEntries[displayHostName]?.mcps;
-      if (Array.isArray(hostMcps)) {
-        packageMcps = narrowCapabilities(packageMcps, hostMcps as string[]);
-      }
+      packageSkills = packageMetadata.capabilities.skills;
+      packageMcps = packageMetadata.capabilities.mcps;
       const ambiguous = ambiguousMcpNamespaces(packageMcps, selectableMcpSet);
       if (ambiguous.length > 0) {
         throw new Error(
@@ -1778,7 +1605,6 @@ export function buildResolvedAgentRegistry(
       finalEntry.tools = Object.fromEntries(
         packageTools.map((tool) => [tool, true]),
       );
-      finalEntry.mcps = packageMcps;
       permission = projectMarketplacePermission(
         sourcePermission,
         packageTools,
@@ -1807,18 +1633,7 @@ export function buildResolvedAgentRegistry(
       hostRules: hostRuleSet,
       packageMetadata,
     });
-    recordPolicy(
-      name,
-      finalizedPolicy,
-      packageMetadata
-        ? []
-        : collectAgentMcpGrants(
-            agentMcps,
-            availableMcpNames,
-            sourcePermission,
-            finalizedPolicy.policy,
-          ),
-    );
+    recordPolicy(name, finalizedPolicy);
     finalAgentConfig[name] = clone(finalEntry);
     sdk[name] = clone(finalEntry) as SDKAgentConfig & Record<string, unknown>;
   }
@@ -1833,8 +1648,6 @@ export function buildResolvedAgentRegistry(
       childPolicyConstraints[alias] = childPolicyConstraints[canonical];
     if (childDenyCeilings[canonical])
       childDenyCeilings[alias] = childDenyCeilings[canonical];
-    if (childMcpGrants[canonical])
-      childMcpGrants[alias] = childMcpGrants[canonical];
   }
   for (const definition of definitions) {
     const display = identities[definition.name];
@@ -1868,24 +1681,6 @@ export function buildResolvedAgentRegistry(
         );
       }
       let visiblePermission = normalizePermission(visibleConfig.permission);
-      const visibleMcps = (visibleConfig.mcps as string[] | undefined) ?? [];
-      if (aliasHost && Array.isArray(aliasHost.mcps)) {
-        const aliasExplicitPermission = normalizePermission(
-          aliasHost.permission,
-        );
-        const canonicalExplicitPermission =
-          canonicalSourcePermissions[definition.name] ?? {};
-        for (const mcpName of availableMcpNames) {
-          const permissionKey = mcpPermissionKey(mcpName);
-          if (
-            !(permissionKey in aliasExplicitPermission) &&
-            !(permissionKey in canonicalExplicitPermission)
-          ) {
-            delete visiblePermission[permissionKey];
-          }
-        }
-      }
-      fillMcpPermissionKeys(visiblePermission, visibleMcps, availableMcpNames);
       const packageMetadata = marketplaceMetadata.get(definition.name);
       const sourceVisiblePermission = {
         ...normalizePermission(
@@ -1907,11 +1702,15 @@ export function buildResolvedAgentRegistry(
       const visibleSkills = packageMetadata
         ? packageMetadata.capabilities.skills
         : [];
-      let cappedMcps = packageMetadata
+      const cappedMcps = packageMetadata
         ? packageMetadata.capabilities.mcps
-        : visibleMcps;
-      if (packageMetadata && Array.isArray(aliasHost?.mcps)) {
-        cappedMcps = narrowCapabilities(cappedMcps, aliasHost.mcps as string[]);
+        : [];
+      if (!packageMetadata) {
+        applyRoleMcpDefaults(
+          visiblePermission,
+          definition.name,
+          availableMcpNames,
+        );
       }
       if (packageMetadata) {
         marketplaceMetadata.set(definition.name, {
@@ -1926,7 +1725,6 @@ export function buildResolvedAgentRegistry(
         visibleConfig.tools = Object.fromEntries(
           visibleTools.map((tool) => [tool, true]),
         );
-        visibleConfig.mcps = cappedMcps;
         visiblePermission = projectMarketplacePermission(
           visiblePermission,
           visibleTools,
@@ -1955,18 +1753,7 @@ export function buildResolvedAgentRegistry(
         hostRules: visibleRules,
         packageMetadata,
       });
-      recordPolicy(
-        display,
-        visiblePolicy,
-        packageMetadata
-          ? []
-          : collectAgentMcpGrants(
-              visibleMcps,
-              availableMcpNames,
-              sourceVisiblePermission,
-              visiblePolicy.policy,
-            ),
-      );
+      recordPolicy(display, visiblePolicy);
       if (definition.name === 'orchestrator') {
         appendMarketplaceRouting(
           { orchestrator: visibleConfig },
@@ -1987,7 +1774,6 @@ export function buildResolvedAgentRegistry(
   const frozenPolicies = Object.freeze({ ...policyMap });
   const frozenChildConstraints = freeze(clone(childPolicyConstraints));
   const frozenDenyCeilings = freeze(clone(childDenyCeilings));
-  const frozenMcpGrants = freeze(clone(childMcpGrants));
   const frozenMcps = freeze(clone(mcpConfig));
   const frozenPluginMcps = freeze(clone(pluginMcps));
   const managedAgentConfig: Record<string, unknown> = {};
@@ -2030,7 +1816,9 @@ export function buildResolvedAgentRegistry(
     agentNames: Object.freeze(definitions.map((definition) => definition.name)),
     marketplaceAgentNames: Object.freeze([...marketplaceMetadata.keys()]),
     marketplacePackages: freeze(clone(frozenMarketplacePackages)),
-    marketplaceRequiredSkills: freeze(clone(marketplaceRequiredSkills)),
+    marketplaceRequiredDependencies: freeze(
+      clone(marketplaceRequiredDependencies),
+    ),
     identities: frozenIdentities,
     modelCandidates: frozenCandidates,
     marketplaceManifestChains: freeze(marketplaceManifestChains),
@@ -2042,15 +1830,12 @@ export function buildResolvedAgentRegistry(
     compileChildPermissions: (
       agent: string,
       rules: readonly V2PermissionRule[],
-      compileOptions?: CompileChildPermissionsOptions,
     ) =>
       compileChildPermissionPolicy(
         frozenChildConstraints,
         frozenDenyCeilings,
-        frozenMcpGrants,
         agent,
         rules,
-        compileOptions,
       ),
     mcpConfig: frozenMcps,
     managedMcpConfig: frozenPluginMcps,

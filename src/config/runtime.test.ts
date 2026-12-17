@@ -1,5 +1,4 @@
-import { describe, expect, spyOn, test } from 'bun:test';
-import * as effectiveOverrides from './effective-agent-overrides';
+import { describe, expect, test } from 'bun:test';
 import { RuntimeConfig } from './runtime';
 import type { PluginConfig } from './schema';
 
@@ -10,7 +9,7 @@ function resetRegistry(): void {
 }
 
 describe('RuntimeConfig', () => {
-  test('reuses agent resolution until a preset switch or reseed', () => {
+  test('hands out isolated agent snapshots until a preset switch or reseed', () => {
     resetRegistry();
     const runtime = RuntimeConfig.init(DIRECTORY, {
       agents: {
@@ -18,46 +17,37 @@ describe('RuntimeConfig', () => {
           model: ['provider/first', 'provider/next'],
           inheritModelFrom: 'session',
         },
-        oracle: { skills_add: ['project-skill'] },
+        oracle: { model: 'test/oracle' },
       },
       presets: {
         fast: { explorer: { model: ['provider/fast', 'provider/backup'] } },
       },
     });
-    const resolve = spyOn(effectiveOverrides, 'resolveEffectiveAgentOverrides');
-    try {
-      expect(runtime.agent('explorer')?.model).toEqual([
-        'provider/first',
-        'provider/next',
-      ]);
-      expect(runtime.combinedModelInheritanceSource('explorer')).toBe(
-        'session',
-      );
-      expect(runtime.modelArrays.explorer[0].id).toBe('provider/first');
-      expect(resolve).toHaveBeenCalledTimes(1);
+    expect(runtime.agent('explorer')?.model).toEqual([
+      'provider/first',
+      'provider/next',
+    ]);
+    expect(runtime.combinedModelInheritanceSource('explorer')).toBe('session');
+    expect(runtime.modelArrays.explorer[0].id).toBe('provider/first');
 
-      const snapshot = runtime.agents();
-      snapshot.explorer.model = 'provider/changed-by-caller';
-      expect(runtime.agent('explorer')?.model).toEqual([
-        'provider/first',
-        'provider/next',
-      ]);
-      expect(
-        runtime.agents({ oracle: ['marketplace-skill'] }).oracle.skills,
-      ).toContain('marketplace-skill');
-      expect(runtime.agents().oracle.skills).not.toContain('marketplace-skill');
-      runtime.setRuntimePreset('fast');
-      expect(runtime.agent('explorer')?.model).toEqual([
-        'provider/fast',
-        'provider/backup',
-      ]);
-      RuntimeConfig.init(DIRECTORY, {
-        agents: { explorer: { model: 'provider/reseeded' } },
-      });
-      expect(runtime.agent('explorer')?.model).toBe('provider/reseeded');
-    } finally {
-      resolve.mockRestore();
-    }
+    const snapshot = runtime.agents();
+    snapshot.explorer.model = 'provider/changed-by-caller';
+    snapshot.oracle.model = 'test/changed-by-caller';
+    expect(runtime.agent('explorer')?.model).toEqual([
+      'provider/first',
+      'provider/next',
+    ]);
+    expect(runtime.agents().oracle?.model).toBe('test/oracle');
+
+    runtime.setRuntimePreset('fast');
+    expect(runtime.agent('explorer')?.model).toEqual([
+      'provider/fast',
+      'provider/backup',
+    ]);
+    RuntimeConfig.init(DIRECTORY, {
+      agents: { explorer: { model: 'provider/reseeded' } },
+    });
+    expect(runtime.agent('explorer')?.model).toBe('provider/reseeded');
   });
   test('init seeds a frozen plugin snapshot and get returns it', () => {
     resetRegistry();
@@ -558,7 +548,6 @@ describe('RuntimeConfig', () => {
     const runtime = RuntimeConfig.init(DIRECTORY, {});
     expect(runtime.disabledAgents).toEqual(new Set(['observer']));
     expect(runtime.disabledTools).toEqual([]);
-    expect(runtime.disabledMcps).toEqual([]);
     expect(runtime.disabledHooks).toEqual(new Set());
     expect(runtime.disabledCommands).toEqual(new Set());
   });
@@ -610,7 +599,6 @@ describe('RuntimeConfig', () => {
       image_routing: 'auto',
       disabled_agents: ['observer', 'orchestrator'],
       disabled_tools: ['webfetch'],
-      disabled_mcps: ['context7'],
       disabled_hooks: ['foreground-fallback'],
       disabled_commands: ['interview', 'deepwork'],
       fallback: { enabled: false, maxRetries: 5 },
@@ -627,7 +615,6 @@ describe('RuntimeConfig', () => {
       new Set(['observer', 'orchestrator']),
     );
     expect(runtime.disabledTools).toEqual(['webfetch']);
-    expect(runtime.disabledMcps).toEqual(['context7']);
     expect(runtime.disabledHooks).toEqual(new Set(['foreground-fallback']));
     expect(runtime.disabledCommands).toEqual(
       new Set(['interview', 'deepwork']),

@@ -42,7 +42,7 @@ project, never an ancestor.
 | `OPENCODE_CONFIG_DIR` | Preferred user configuration directory |
 | `XDG_CONFIG_HOME` | Base of the default user configuration directory |
 | `OH_MY_OPENCODE_SLIM_PRESET` | Override the configured preset selection |
-| `OPENCODE_DISABLE_PROJECT_CONFIG` | Skip project configuration, prompts and local-skill discovery |
+| `OPENCODE_DISABLE_PROJECT_CONFIG` | Skip project configuration, prompts and project Skill discovery |
 | `OH_MY_OPENCODE_SLIM_DISABLE` | `1`, `true`, `yes` or `on` skips all Slim setup; OpenCode still loads the package |
 
 Run `oh-my-opencode-slim doctor` from the project to inspect discovered layers
@@ -71,27 +71,32 @@ Observer model and `council.presets`:
   "marketplace": { "enabled": false },
   "companion": { "enabled": false },
   "disabled_agents": [
-    "orchestrator", "explorer", "oracle", "designer", "fixer", "councillor"
+    "orchestrator",
+    "explorer",
+    "oracle",
+    "designer",
+    "fixer",
+    "councillor",
   ],
   "replaceBuiltinSubagents": false,
-  "agents": {
-    "observer": { "skills": [] },
-    "council": { "skills": [] },
-    "councillor": { "skills": [] }
-  },
-  "disabled_mcps": ["context7", "gh_grep"],
   "disabled_commands": ["deepwork", "reflect"],
-  "disabled_skills": [
-    "simplify", "codemap", "clonedeps", "deepwork", "verification-planning",
-    "step-back", "deanchor", "ai-estimates", "reflect", "oh-my-opencode-slim",
-    "worktrees"
-  ],
   "disabled_hooks": [
-    "phase-reminder", "foreground-fallback", "deepwork-goal", "chat-headers",
-    "cache-monitor", "tool-loop-guard", "search-path-guard",
-    "absolute-path-rescue", "apply-patch"
+    "phase-reminder",
+    "foreground-fallback",
+    "deepwork-goal",
+    "chat-headers",
+    "cache-monitor",
+    "tool-loop-guard",
+    "search-path-guard",
+    "absolute-path-rescue",
+    "apply-patch",
   ],
-  "disabled_tools": ["webfetch", "ast_grep_search", "ast_grep_replace", "acp_run"]
+  "disabled_tools": [
+    "webfetch",
+    "ast_grep_search",
+    "ast_grep_replace",
+    "acp_run",
+  ],
 }
 ```
 
@@ -104,6 +109,12 @@ invocation. Observer's `auto` relay works from a non-vision primary; set
 `image_routing: "direct"` to leave images inline and delegate files manually.
 Restarts are required to measure cold-start savings: an already evaluated ESM
 module stays loaded even after its hooks are disposed.
+
+Observer, Council, and Councillor deny every Skill by default because they hold
+no role grants. To deny a Skill or MCP for all agents, add an OpenCode
+`skill.use` or `mcp.use` policy to `opencode.json[c]`; per-agent Skill and MCP
+access uses native `permission` rules. See [Skills](skills.md#skills-assignment)
+and [MCPs](mcps.md).
 
 ### Implied switches
 
@@ -175,14 +186,15 @@ saved by this relay.
 | `disabled_tools` | Skip Slim tool registration and implementation loading; native tools are unaffected |
 | `disabled_hooks` | Stop the named interception/injection/observation hooks; see [Hooks](#hooks) |
 | `disabled_commands` | Remove only the named Slim command; see [Slash Commands](#slash-commands) |
-| `disabled_mcps` | Do not register the selected built-in MCP servers |
-| `disabled_skills` | Omit selected bundled Skill registrations; use OpenCode `skill.use` policies for global denial |
 | `autoinvoke_skills` | Control whether registered bundled skills are advertised in the model's `<available_skills>` prompt list (`boolean`, `"*"` / `"!name"` filter list, or `{ "<skill>": boolean }`); `false` entries remain manually invocable |
 
 Disabling Slim `webfetch` preserves the native tool. Disabling `acp_run` also
 removes wrapper agents that cannot execute. Council is absent when unconfigured;
 explicitly disabling `council` removes its seat chain too. Individual dynamic
 `councillor-<seat>` agents can be disabled by exact name.
+
+The retired `disabled_mcps` key is ignored with a warning; use an OpenCode
+`mcp.use` policy in `opencode.json[c]` to deny MCP servers globally.
 
 ## Agent Settings and Presets
 
@@ -201,9 +213,13 @@ presets when it should vary by lineup; root `agents` overrides every preset.
 | `description` | Short description of when to delegate, shown in the native `subagent` roster |
 | `displayName` | Unique user-facing alias, not a new canonical agent name |
 | `color` | Six-digit hex or `primary`, `secondary`, `accent`, `success`, `warning`, `error`, `info` |
-| `skills`, `skills_add`, `skills_remove`, `skills_include_local` | Native skill grants and inherited-list adjustments; see [Skills](skills.md#skills-assignment) |
-| `mcps` | Plugin MCP selection (`*`, `!name`, explicit list); not a native agent property |
 | `permission` | Ordered permission map or scalar action; see [Agent Permissions](#agent-permissions) |
+
+Per-agent Skill and MCP access uses the native `permission` map: `skill` rules
+for Skill IDs and `<mcp>_*` keys for MCP namespaces. See
+[Skills](skills.md#skills-assignment) and [MCPs](mcps.md). The removed
+`skills`, `skills_add`, `skills_remove`, `skills_include_local` and `mcps`
+fields are dropped with warnings.
 
 ### Preset inheritance
 
@@ -245,7 +261,7 @@ executor wrapper without disabling static presets or global editing. With
 routing off, children use registered agent settings. `disabled_commands:
 ["preset"]` removes command/RPC/editor entry points but is not the internal
 routing switch. Live refresh only updates inference fields, not prompts,
-permissions, skills, MCPs or registration; those require a new host generation.
+permissions or registration; those require a new host generation.
 
 For Orchestrator model precedence and session overrides, see
 [Orchestrator model selection](#orchestrator-model-selection).
@@ -399,8 +415,8 @@ Unknown safe names under `agents` create specialist agents, not new primaries:
 Custom agents need a model and cannot collide with built-in, ACP, display or
 reserved Council-seat identities. Missing models are reported and skipped.
 `librarian` remains a reserved alias for Explorer: explicit Explorer fields win;
-use `explorer` in new configuration. Legacy generated MCP-pair repairs are
-reported by `doctor`; customized permissions are not inferred or rewritten.
+use `explorer` in new configuration. Customized permissions are not inferred or
+rewritten.
 
 ## Agent Permissions
 
@@ -441,13 +457,14 @@ apply at their own execution seams.
 ### Merge semantics
 
 1. Explicit `permission` supplies the base.
-2. Resolved `skills` grants own `permission.skill`; native `skill.use` policies can still deny use.
-3. MCP selections fill only missing `<mcp>_*` keys; explicit action entries win.
+2. Registration defaults fill `permission.skill` and missing `<mcp>_*` keys.
+3. Native `skill.use` and `mcp.use` policies can still deny use.
 4. Native host rules and role/package capability ceilings can further restrict
    the resulting grants.
 
-Use Skills/MCP arrays for those selections and permission rules for file,
-shell, delegation and other actions. See [MCPs](mcps.md) and
+Native permission keys carry Skill and MCP access: `skill` maps Skill IDs,
+`<mcp>_*` maps MCP server namespaces, and other actions map file, shell and
+delegation permissions. See [MCPs](mcps.md) and
 [Marketplace](marketplace.md#customize-an-installed-agent) for their ceilings.
 
 ### Native Delegation Permissions
@@ -571,8 +588,8 @@ for `/preset`.
 | Feature | Authoritative details |
 |---|---|
 | Council lineup, synthesis and failures | [Council](council.md) |
-| Skills and inherited-list adjustments | [Skills](skills.md) |
-| Built-in MCP selection | [MCPs](mcps.md) |
+| Skills and per-agent Skill permissions | [Skills](skills.md) |
+| MCP servers and per-agent MCP permissions | [MCPs](mcps.md) |
 | ACP process configuration and inner models | [ACP Agents](acp-agents.md) |
 | Interview server/dashboard and questions | [Interview](interview.md) |
 | Marketplace activation and package restrictions | [Marketplace](marketplace.md) |
@@ -592,6 +609,8 @@ startup because the native host does not enforce them for Slim.
 
 Some older keys are discarded with warnings, and `managed` task mode is read as
 `native` by the existing loader. This is not an equivalent implementation of
-the retired feature. Review all inherited layers and remove obsolete settings;
-see [Upgrading](installation.md#upgrading). Other unknown or invalid fields make
-their configuration layer invalid.
+the retired feature. The removed `disabled_mcps` switch and the per-agent
+`skills`, `skills_add`, `skills_remove`, `skills_include_local` and `mcps`
+fields fall into this class. Review all inherited layers and remove obsolete
+settings; see [Upgrading](installation.md#upgrading). Other unknown or invalid
+fields make their configuration layer invalid.

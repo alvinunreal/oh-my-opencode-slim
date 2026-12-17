@@ -67,7 +67,6 @@ export interface ResolveMarketplaceActivationOptions {
   readonly pluginVersion: string;
   readonly availableSkillNames?: readonly string[];
   readonly availableMcpNames: readonly string[];
-  readonly disabledMcpNames?: readonly string[];
   /**
    * Complete pre-mutation runtime identity set: builtins, aliases, custom/ACP,
    * and host agent names. Entries are normalized with normalizeAgentName.
@@ -198,11 +197,7 @@ export function resolveMarketplaceActivation(
     }
   }
   const skills = new Set(options.availableSkillNames ?? []);
-  const mcps = new Set(
-    options.availableMcpNames.filter(
-      (name) => !options.disabledMcpNames?.includes(name),
-    ),
-  );
+  const mcps = new Set(options.availableMcpNames);
   const claimed = new Set<string>();
   const reservedNames = new Set(
     [...options.reservedAgentNames].map(normalizeAgentName),

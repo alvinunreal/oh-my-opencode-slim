@@ -1,7 +1,6 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from 'bun:test';
-import { CUSTOM_SKILLS } from './custom-skills-registry';
 import { generateLiteConfig, MODEL_MAPPINGS } from './providers';
 
 describe('providers', () => {
@@ -111,56 +110,30 @@ describe('providers', () => {
     expect(config.companion).toBeUndefined();
   });
 
-  test('generateLiteConfig includes default skills', () => {
+  test('generated presets carry only model and variant per agent', () => {
     const config = generateLiteConfig({
       reset: false,
     });
 
-    const agents = (config.presets as any).openai;
-    // Orchestrator should always have '*'
-    expect(agents.orchestrator.skills).toEqual(['*']);
-
-    // Oracle should only have bundled simplify
-    expect(agents.oracle.skills).toEqual(['simplify']);
-
-    // Orchestrator should implicitly cover bundled codemap via '*'
-    expect(agents.orchestrator.skills).toContain('*');
-
-    // Designer should have no bundled skills by default
-    expect(agents.designer.skills).toEqual([]);
-
-    // Explorer should have no bundled skills by default
-    expect(agents.explorer.skills).toEqual([]);
-
-    // Fixer should have no bundled skills by default
-    expect(agents.fixer.skills).toEqual([]);
-  });
-
-  test('generateLiteConfig only grants skills the plugin bundles', () => {
-    const config = generateLiteConfig({
-      reset: false,
+    const presets = config.presets as Record<
+      string,
+      Record<string, Record<string, unknown>>
+    >;
+    expect(Object.keys(presets).sort()).toEqual(['openai', 'opencode-go']);
+    for (const preset of Object.values(presets)) {
+      for (const agent of Object.values(preset)) {
+        expect(Object.keys(agent).sort()).toEqual(['model', 'variant']);
+        expect(agent.skills).toBeUndefined();
+        expect(agent.mcps).toBeUndefined();
+      }
+    }
+    expect(presets.openai.orchestrator).toEqual({
+      model: 'openai/gpt-6.1-sol',
+      variant: 'medium',
     });
-
-    // The install provides only bundled skills, so any other name in a
-    // generated preset can point at a skill that does not exist (#1867).
-    const bundled = new Set(CUSTOM_SKILLS.map((skill) => skill.name));
-    const granted = Object.values(config.presets as any).flatMap(
-      (preset: any) =>
-        Object.values(preset).flatMap((agent: any) => agent.skills),
-    );
-    expect(
-      granted.filter((name) => name !== '*' && !bundled.has(name)),
-    ).toEqual([]);
-  });
-
-  test('generateLiteConfig omits mcps (runtime defaults apply)', () => {
-    const config = generateLiteConfig({
-      reset: false,
+    expect(presets['opencode-go'].designer).toEqual({
+      model: 'opencode-go/kimi-k2.7-code',
+      variant: undefined,
     });
-
-    const agents = (config.presets as any).openai;
-    expect(agents.orchestrator.mcps).toBeUndefined();
-    expect(agents.explorer.mcps).toBeUndefined();
-    expect(agents.designer.mcps).toBeUndefined();
   });
 });

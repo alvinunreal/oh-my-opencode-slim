@@ -457,6 +457,7 @@ export interface V2Context {
   };
   /** v2 mcp domain (present on hosts ≥ #45408; probe before use). */
   mcp?: {
+    list?: (input?: { location?: { directory?: string } }) => Promise<unknown>;
     transform(cb: (draft: V2McpDraft) => void): Promise<V2Registration>;
     reload(): Promise<void>;
   };

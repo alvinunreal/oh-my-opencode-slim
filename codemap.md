@@ -29,9 +29,9 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 | Directory | Responsibility Summary | Detailed Map |
 |---|---|---|
 | `src/` | Main application surface that composes plugin bootstrap, runtime model chains, hook orchestration, native task controls, and installer-facing code. | [View Map](src/codemap.md) |
-| `src/agents/` | Agent factory layer for orchestrator and specialists (incl. dynamic `councillor-<name>` agents from council presets), including prompt/model overrides, task-rejection instruction, display-name normalization, MCP assignment, and permission shaping. | [View Map](src/agents/codemap.md) |
+| `src/agents/` | Agent factory layer for orchestrator and specialists (incl. dynamic `councillor-<name>` agents from council presets), including prompt/model overrides, task-rejection instruction, display-name normalization, permission shaping, and role default Skill/MCP grants. | [View Map](src/agents/codemap.md) |
 | `src/cli/` | Installer, config editing, provider preset generation, and built-in skill installation. | [View Map](src/cli/codemap.md) |
-| `src/config/` | Configuration schema, layered loaders, the depth-first preset resolver, compatibility migrations, constant tables, provider/model-ID schema, project-local skill discovery, the `RuntimeConfig` runtime-state singleton, and agent/MCP policy helpers. | [View Map](src/config/codemap.md) |
+| `src/config/` | Configuration schema, layered loaders, the depth-first preset resolver, compatibility migrations, constant tables, provider/model-ID schema, the `RuntimeConfig` runtime-state singleton, and role default grant tables. | [View Map](src/config/codemap.md) |
 
 | `src/hooks/` | Aggregated runtime hook surface: prompt transforms, cache-safe injection, recovery logic, task-session aliasing, cache monitoring, orchestrator wake, and lifecycle policies. | [View Map](src/hooks/codemap.md) |
 | `src/hooks/absolute-path-rescue/` | Rewrites misguessed absolute tool paths (read/list/glob/grep) by re-anchoring the longest workspace-suffix match; ENOENT-only, unambiguous existing candidates, never invents paths. | [View Map](src/hooks/absolute-path-rescue/codemap.md) |
@@ -92,7 +92,7 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 ## Key Cross-Module Integration Points
 
 - `src/index.ts` is the central composition root for nearly every runtime subsystem.
-- `src/config/` feeds `src/agents/`, session/delegation utilities, and MCP registration.
+- `src/config/` feeds `src/agents/`, session/delegation utilities, and MCP type definitions.
 - `src/cli/skills.ts` and `src/cli/custom-skills.ts` bridge install-time skill packaging with runtime permission policy.
 - `src/multiplexer/` is client-only: `src/tui.ts` wires the per-client pane lifecycle, while the server entry must not reach `src/multiplexer/client/*` or the adapters (enforced by `src/dependency-contract.test.ts`, invariant I1).
 - `src/multiplexer/cmux/` is a plain adapter: readiness polling, retry/mutation queues, orphan cooldowns, close budgets, and global pane registries no longer exist in the module.
@@ -108,7 +108,7 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 - `src/tui-kill.ts` interrupts active children through the host.
 - `src/hooks/cache-monitor/` watches `message.updated` cache telemetry across all sessions and logs prompt-cache-bust/plateau warnings; it is observation-only and never mutates messages.
 - `src/v2/` wraps the v1 factory for the v2 host: `setup(ctx)` shims a v1 `PluginInput`, runs the v1 `config()` hook, and adapts agent/tool/command/hook registrations into v2 domains.
-- Skill permissions are projected into agent/session configuration; native v1/v2 hosts discover and filter skills from those finalized permissions, denying hidden skills and asking for discoverable ones. OpenCode `skill.use` policies filter the final Skill registry globally. The plugin does not rewrite `<available_skills>` in conversation text.
+- Skill and MCP access is projected into agent/session configuration from built-in role defaults (`permission.skill` and `<mcp>_*` keys); native OpenCode `skill.use`/`mcp.use` policies and agent `permission` rules are the user controls. The removed `disabled_skills`/`disabled_mcps` and per-agent `skills*`/`mcps` selectors are dropped with warnings; built-in role defaults, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings are retained. The plugin does not rewrite `<available_skills>` in conversation text.
 - `src/interview/` hooks into plugin command/event surfaces exposed by `src/index.ts`.
   `patch.ts` applies body-relative unified diffs, `history.ts` performs the
   active-interview kickoff collapse, and `service.ts` handles quiet state turns

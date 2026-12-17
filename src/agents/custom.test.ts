@@ -444,12 +444,11 @@ describe('custom-agent permission passthrough', () => {
     });
   });
 
-  test('user edit/bash survive merge with skills config', () => {
+  test('user edit/bash survive default skill permission merge', () => {
     const config: PluginConfig = {
       agents: {
         planner: {
           model: 'openai/gpt-5.5',
-          skills: ['my-skill'],
           permission: { edit: 'deny', bash: 'ask' },
         },
       },
@@ -464,13 +463,13 @@ describe('custom-agent permission passthrough', () => {
       edit: 'deny',
       bash: 'ask',
     });
-    // Plugin generates skill rule (overrides any user skill key)
+    // Plugin keeps role defaults alongside authored permissions
     expect(
       (planner?.config.permission as Record<string, unknown>)?.skill,
     ).toBeDefined();
   });
 
-  test('passes permission through unchanged without skills or mcps', () => {
+  test('passes permission through unchanged without custom selectors', () => {
     const config: PluginConfig = {
       agents: {
         researcher: {

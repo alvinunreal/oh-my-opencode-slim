@@ -139,25 +139,23 @@ configuration as a built-in or custom OMOS agent. Use the manifest's runtime
 {
   "agents": {
     "chronicler": {
-      "skills_add": ["writing-auditor", "pretty-mermaid"],
-      "mcps": ["context7", "gh_grep", "serena"]
-    }
-  }
+      "permission": {
+        "skill": { "*": "deny", "writing-auditor": "allow" },
+        "context7_*": "allow",
+      },
+    },
+  },
 }
 ```
 
-Without an override, marketplace skills and MCPs retain the package's defaults.
-An explicit `skills` or `mcps` list replaces that dimension's defaults;
-`[]` denies all. `skills_add`, `skills_remove`, and
-`skills_include_local` adjust the package's skill defaults without copying
-them into user configuration. Skill grants use native OpenCode skill IDs;
-`["*", "!name"]` grants all skills except `name`. MCP selections similarly
-accept `*` and `!name`, but only enabled, available MCP servers are selected.
-Unknown skills cannot be loaded until the host registers them. A missing
-optional user-selected capability does not make package activation fail.
-Manifest-declared dependencies still undergo the existing activation checks.
+packages still see only Skill and MCP capabilities declared by their manifest;
+native permission rules can narrow the package ceiling but cannot expand it. If
+a global policy removes a manifest-required dependency from the native
+inventory, model requests to that package are rejected. The removed `skills`,
+`skills_add`, `skills_remove`, `skills_include_local` and `mcps` fields are
+dropped with warnings; use the permission rules above.
 
-Local skill and MCP selections do **not** expand the marketplace package's
+Local skill and MCP rules do **not** expand the marketplace package's
 core-tool permissions. Effective native rules can further restrict grants,
 and ambiguous MCP namespaces are rejected.
 
@@ -169,11 +167,11 @@ This admits the dispatcher for supported packages through the existing tool
 ceiling; it does not grant shell, file-edit, delegation, or unselected MCP
 capabilities. Agent permissions and native host rules can further restrict
 `execute`. Packages that omit it remain denied, even if a local permission
-sets `execute: allow`. Selecting an MCP alone does not grant the dispatcher.
+sets `execute: allow`. An MCP permission alone does not grant the dispatcher.
 
 This grants the host's Code Mode runtime, not an MCP-only wrapper. In
 OpenCode 2.1.4, that runtime also exposes a global `fetch` for HTTP requests
-which does not check the `webfetch` tool permission or MCP selection. Denying
+which does not check the `webfetch` tool permission or MCP permissions. Denying
 `webfetch` therefore does not disable those requests. The host controls this
 behavior; see [OpenCode PR #59354](https://github.com/anomalyco/opencode/pull/59354)
 for the proposed permission check. Evaluate the target host version before

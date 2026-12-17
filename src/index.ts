@@ -20,7 +20,9 @@ import type { RegistryFactoryBridge } from './agents/registry-bridge';
 import type { CompanionManager } from './companion/manager';
 import { normalizeCompanionSessionStatus } from './companion/status';
 import { deepMerge, type loadPluginConfig, type Preset } from './config';
+import { DEFAULT_AGENT_MCPS } from './config/agent-mcps';
 import {
+  AGENT_ALIASES,
   BUILTIN_OPENCODE_SUBAGENTS_TO_DISABLE,
   DEFAULT_MAX_SESSION_METADATA_ENTRIES,
   TOAST_DURATION_MS,
@@ -59,7 +61,7 @@ import type { createInterviewService } from './interview/service';
 import { retryMarketplaceLeases } from './marketplace/lease';
 import type { MarketplaceRegistryImplementation } from './marketplace/registry-runtime';
 import type { MarketplaceService } from './marketplace/service';
-import { missingMarketplaceSkills } from './marketplace/skills';
+import { missingMarketplaceDependencies } from './marketplace/skills';
 import { resolveDesiredMarketplacePackageIds } from './marketplace/status';
 import { createBuiltinMcps, getOverriddenBuiltinMcpKeys } from './mcp';
 import type { createAcpRunTool } from './tools/acp-run';
@@ -245,44 +247,6 @@ export type V2ProfileRefreshResult =
  */
 export const HARD_PROFILE_REFRESH_WARNING_KINDS: ReadonlySet<ConfigLoadWarningKind> =
   new Set(['invalid-json', 'invalid-schema', 'read-error']);
-
-function logUnmatchedAgentMcps(
-  registry: ResolvedAgentRegistry,
-  runtime: RuntimeConfig,
-): void {
-  // Later host transforms can add names that Slim's registry did not see.
-  const known = new Set(Object.keys(registry.mcpConfig));
-  for (const name of runtime.disabledMcps) known.add(name);
-  const marketplaceAgents = new Set(registry.marketplaceAgentNames);
-  // Unfiltered plugin-layer overrides hold marketplace explicit selections.
-  const configuredAgents =
-    marketplaceAgents.size > 0 ? runtime.agents() : undefined;
-  // Loader-resolved presets omit failed chains, so membership is the actual
-  // resolution: a raw `preset` name that never applied is not reported.
-  const presetName = runtime.preset;
-  const presets = runtime.plugin?.presets;
-  const preset =
-    presetName && presets && Object.hasOwn(presets, presetName)
-      ? presetName
-      : null;
-  for (const agent of registry.agentNames) {
-    const mcps = marketplaceAgents.has(agent)
-      ? configuredAgents?.[agent]?.mcps
-      : (registry.managedAgentConfig[agent] as { mcps?: unknown } | undefined)
-          ?.mcps;
-    if (!Array.isArray(mcps)) continue;
-    for (const literal of new Set(mcps)) {
-      if (typeof literal !== 'string' || literal === '*') continue;
-      if (literal.startsWith('!')) continue;
-      if (known.has(literal)) continue;
-      log('[plugin] MCP not found in Slim agent registry', {
-        agent,
-        preset,
-        mcp: literal,
-      });
-    }
-  }
-}
 
 export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   initLogger();
@@ -725,9 +689,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     agentDefs = createAgents(runtime, {
       projectDirectory: ctx.directory,
     });
-    agents = getAgentConfigsFromDefinitions(runtime, agentDefs);
+    agents = getAgentConfigsFromDefinitions(agentDefs);
 
-    mcps = createBuiltinMcps(runtime.disabledMcps);
+    mcps = createBuiltinMcps();
     const acpAgentEntries = Object.keys(runtime.acpAgents ?? {});
     acpRunTools =
       acpAgentEntries.length > 0
@@ -1051,6 +1015,9 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let nativeSkillReader = async (): Promise<readonly string[]> => {
     throw new Error('Native skill inventory unavailable');
   };
+  let nativeMcpReader = async (): Promise<readonly string[]> => {
+    throw new Error('Native MCP inventory unavailable');
+  };
   const readNativeSkillIds = async (): Promise<readonly string[]> => {
     try {
       return await withTimeout(
@@ -1060,6 +1027,17 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       );
     } catch (cause) {
       throw new Error('Could not verify the native skill inventory', { cause });
+    }
+  };
+  const readNativeMcpIds = async (): Promise<readonly string[]> => {
+    try {
+      return await withTimeout(
+        nativeMcpReader(),
+        5_000,
+        'MCP inventory timed out',
+      );
+    } catch (cause) {
+      throw new Error('Could not verify the native MCP inventory', { cause });
     }
   };
   let marketplaceImplementation: MarketplaceRegistryImplementation | undefined;
@@ -1081,7 +1059,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         return registryBridge.requireRegistry().marketplacePackages;
       },
       getPresetOverride: () => runtime.getRuntimePreset() ?? undefined,
-      getDesiredState: (packageInspection, availableSkillNames) => {
+      getDesiredState: (packageInspection, inventory) => {
         const snapshot = readPluginConfigSnapshot(ctx.directory);
         const freshConfig = snapshot.config;
         const runtimePreset = runtime.resolveRuntimePreset(freshConfig);
@@ -1118,34 +1096,58 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           };
         }
         const liveRequirements =
-          resolvedAgentRegistry?.marketplaceRequiredSkills ?? [];
+          resolvedAgentRegistry?.marketplaceRequiredDependencies ?? [];
         const desiredRequirements = packageInspection.packages
           .filter(({ manifest }) => desiredPackageIds.includes(manifest.id))
-          .map(({ manifest }) => ({
-            packageId: manifest.id,
-            skills: manifest.skills,
-          }));
+          .flatMap(({ manifest }) => {
+            const builtin = manifest.extends
+              ? (AGENT_ALIASES[manifest.extends.builtin] ??
+                manifest.extends.builtin)
+              : undefined;
+            const inheritedMcps = builtin
+              ? (
+                  DEFAULT_AGENT_MCPS[
+                    builtin as keyof typeof DEFAULT_AGENT_MCPS
+                  ] ?? []
+                ).filter((name) => name !== '*')
+              : [];
+            return [
+              {
+                packageId: manifest.id,
+                skills: manifest.skills,
+                mcps: [...new Set([...inheritedMcps, ...manifest.mcps])],
+              },
+            ];
+          });
+        const requirements = [...liveRequirements, ...desiredRequirements];
         if (
-          [...liveRequirements, ...desiredRequirements].some(
-            ({ skills }) => skills.length > 0,
-          )
+          requirements.some(({ skills }) => skills.length > 0) &&
+          inventory?.skills === undefined
         ) {
-          if (availableSkillNames === undefined) {
-            return {
-              packageIds: desiredPackageIds,
-              error: 'Could not verify the native skill inventory',
-            };
-          }
-          const missing = missingMarketplaceSkills(
-            liveRequirements,
-            availableSkillNames,
-          );
-          if (missing.length) {
-            return {
-              packageIds: desiredPackageIds,
-              error: `Live marketplace skills unavailable: ${missing.join(', ')}`,
-            };
-          }
+          return {
+            packageIds: desiredPackageIds,
+            error: 'Could not verify the native skill inventory',
+          };
+        }
+        if (
+          requirements.some(({ mcps }) => mcps.length > 0) &&
+          inventory?.mcps === undefined
+        ) {
+          return {
+            packageIds: desiredPackageIds,
+            error: 'Could not verify the native MCP inventory',
+          };
+        }
+        const missing = missingMarketplaceDependencies(
+          requirements,
+          inventory?.skills ?? [],
+          inventory?.mcps ?? [],
+        );
+        if (missing.length) {
+          return {
+            packageIds: desiredPackageIds,
+            error: `Live marketplace dependencies unavailable: ${missing.join(', ')}`,
+          };
         }
         if (desiredPackageIds.length === 0) {
           return { packageIds: desiredPackageIds, packages: [] };
@@ -1175,7 +1177,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         );
         freshRuntime.captureHostConfig(latestHostSnapshot ?? {});
         if (runtimePreset) freshRuntime.setRuntimePreset(runtimePreset);
-        const freshPluginMcps = createBuiltinMcps(freshRuntime.disabledMcps);
+        const freshPluginMcps = createBuiltinMcps();
         try {
           const freshRegistry = buildResolvedAgentRegistry(freshRuntime, {
             hostSnapshot: latestHostSnapshot,
@@ -1187,7 +1189,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               selectedPackageIds: desiredPackageIds,
               store: readOnlyActivationStore,
               pluginVersion: getBuildInfo().version,
-              availableSkillNames,
+              availableSkillNames: inventory?.skills,
             },
           });
           return {
@@ -1223,18 +1225,28 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     setNativeSkillReader(reader) {
       nativeSkillReader = reader;
     },
-    async verifyMarketplaceSkills() {
+    setNativeMcpReader(reader) {
+      nativeMcpReader = reader;
+    },
+    async verifyMarketplaceDependencies() {
       if (selectedMarketplacePackageIds.length === 0) return;
       const requirements =
-        registryBridge.requireRegistry().marketplaceRequiredSkills;
-      if (!requirements.some(({ skills }) => skills.length > 0)) return;
-      const missing = missingMarketplaceSkills(
+        registryBridge.requireRegistry().marketplaceRequiredDependencies;
+      const needsSkills = requirements.some(({ skills }) => skills.length > 0);
+      const needsMcps = requirements.some(({ mcps }) => mcps.length > 0);
+      if (!needsSkills && !needsMcps) return;
+      const [skills, mcps] = await Promise.all([
+        needsSkills ? readNativeSkillIds() : Promise.resolve([]),
+        needsMcps ? readNativeMcpIds() : Promise.resolve([]),
+      ]);
+      const missing = missingMarketplaceDependencies(
         requirements,
-        await readNativeSkillIds(),
+        skills,
+        mcps,
       );
       if (missing.length)
         throw new Error(
-          `Marketplace skills unavailable: ${missing.join(', ')}`,
+          `Marketplace dependencies unavailable: ${missing.join(', ')}`,
         );
     },
     getMarketplaceService: marketplaceEnabled
@@ -1271,7 +1283,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
             runtime.everModelSwitched(agentName);
           },
         });
-        logUnmatchedAgentMcps(resolvedAgentRegistry, runtime);
         // Publish the finalized chain generation: marketplace candidates and
         // model-switch disables are merged by the shared publisher — the same
         // path every profile refresh republishes.
@@ -1323,6 +1334,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     const marketplaceTools = createMarketplaceTools({
       service: getMarketplaceService,
       readSkillIds: readNativeSkillIds,
+      readMcpIds: readNativeMcpIds,
       cwd: ctx.directory,
       getOrchestratorIdentities: () => {
         const registry = registryBridge.requireRegistry();
@@ -1340,7 +1352,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   const agentCount = Object.keys(agents).length;
   const toolCount = Object.keys(tools).length;
   const mcpCount = Object.keys(mcps).length;
-  const mcpThreshold = runtime.disabledMcps.length > 0 ? 0 : 1;
+  const mcpThreshold = 1;
   const minAgents = minimumExpectedAgentCount(
     [...runtime.disabledAgents],
     Boolean(runtime.council),
@@ -1474,10 +1486,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       const freshAgentViews = createAgentInferenceViews(freshRuntime, {
         projectDirectory: ctx.directory,
       });
-      const freshAgents = getAgentConfigsFromDefinitions(
-        freshRuntime,
-        freshAgentViews,
-      );
+      const freshAgents = getAgentConfigsFromDefinitions(freshAgentViews);
       // Keep the finalized roster (including marketplace agents), but resolve
       // only inference overrides. No package/resource activation occurs here.
       const registered = resolvedAgentRegistry?.managedAgentConfig;

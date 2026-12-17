@@ -20,7 +20,6 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as agentFactory from '../agents';
-import { CUSTOM_SKILLS } from '../cli/custom-skills-registry';
 import { DISABLED_HOOKS_VALUES } from '../config/schema';
 import { MarketplaceStore } from '../marketplace/store';
 import * as configWatch from './config-watch';
@@ -735,7 +734,6 @@ describe('v2 setup feature gates', () => {
         ],
         disabled_hooks: DISABLED_HOOKS_VALUES,
         disabled_commands: ['deepwork', 'reflect'],
-        disabled_skills: CUSTOM_SKILLS.map(({ name }) => name),
         image_routing: auto ? 'auto' : 'direct',
       });
       const { ctx, hooks, skillCallbacks } = makeCtx(projectDir);
@@ -746,7 +744,7 @@ describe('v2 setup feature gates', () => {
         );
         expect(hooks).not.toContain('tool:execute.before');
         expect(hooks).not.toContain('tool:execute.after');
-        expect(skillCallbacks.size).toBe(0);
+        expect(skillCallbacks.size).toBe(1);
       } finally {
         await cleanup();
       }

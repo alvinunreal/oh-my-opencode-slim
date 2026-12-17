@@ -100,14 +100,12 @@ describe('descriptions and inheritance', () => {
         variant: 'thinking',
         temperature: 0.5,
         options: { a: 1 },
-        skills: ['x'],
-        mcps: ['m'],
         prompt: 'p',
         permission: {},
         displayName: 'Visible',
       }),
     ).toBe(
-      'openai/gpt-5, variant=thinking, temp=0.5, options, skills=[x], mcps=[m], prompt, permission, name=Visible',
+      'openai/gpt-5, variant=thinking, temp=0.5, options, prompt, permission, name=Visible',
     );
     expect(describeOverride({})).toBe('(unset)');
   });

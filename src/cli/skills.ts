@@ -1,18 +1,13 @@
 import { AGENT_ALIASES } from '../config/constants';
-import {
-  normalizeListFilterEntries,
-  splitListFilter,
-} from '../config/list-filter';
 import { CUSTOM_SKILLS } from './custom-skills-registry';
 
 /**
- * Names of the skills an agent is granted by default when no explicit
- * `skills` list is configured: bundled skills whose `allowedAgents`
+ * Names of the bundled skills granted to an agent by default: skills whose `allowedAgents`
  * includes `'*'` or the canonical agent name, in CUSTOM_SKILLS order.
  * Skills the plugin does not bundle get no named default grant, since
  * nothing guarantees they are installed.
  */
-export function getDefaultGrantedSkillNames(agentName: string): string[] {
+function getDefaultGrantedSkillNames(agentName: string): string[] {
   const canonicalAgentName = AGENT_ALIASES[agentName] ?? agentName;
   const names: string[] = [];
   for (const skill of CUSTOM_SKILLS) {
@@ -26,134 +21,32 @@ export function getDefaultGrantedSkillNames(agentName: string): string[] {
   return names;
 }
 
-/**
- * Get permission presets for a specific agent based on bundled skills.
- * @param agentName - The name of the agent
- * @param skillList - Optional explicit list of skills to allow (overrides defaults)
- * @returns Permission rules for the skill permission type
- */
+/** Default Skill permissions for an OMOS role or a package capability list. */
 export function getSkillPermissionsForAgent(
   agentName: string,
-  skillList?: readonly string[],
+  skills?: readonly string[],
 ): Record<string, 'allow' | 'ask' | 'deny'> {
-  // Orchestrator gets all skills by default, others are restricted
   const permissions: Record<string, 'allow' | 'ask' | 'deny'> = {
-    '*': agentName === 'orchestrator' ? 'allow' : 'deny',
+    '*':
+      skills === undefined
+        ? agentName === 'orchestrator'
+          ? 'allow'
+          : 'deny'
+        : skills.includes('*')
+          ? 'allow'
+          : 'deny',
   };
-
-  // If the user provided an explicit skill list (even empty), honor it.
-  // Exclusions win regardless of list order (docs/skills.md), so allows
-  // are applied first and denies second: a single in-order pass let a
-  // later plain name overwrite an earlier `!name`/`!*` exclusion.
-  if (skillList) {
-    const { allow, deny } = splitListFilter(skillList);
-    // A wildcard exclusion (`!*`) blocks every grant, named ones
-    // included: leaving a named allow in the map would let the last
-    // matching rule re-grant that skill despite `'*': 'deny'`.
-    const wildcardDenied = deny.includes('*');
-    permissions['*'] =
-      !wildcardDenied && allow.includes('*') ? 'allow' : 'deny';
-    for (const name of allow) {
-      if (!wildcardDenied && name !== '*') permissions[name] = 'allow';
+  const names = skills ?? getDefaultGrantedSkillNames(agentName);
+  if (!names.includes('!*')) {
+    for (const name of names) {
+      if (name !== '*' && !name.startsWith('!')) permissions[name] = 'allow';
     }
-    for (const name of deny) {
-      permissions[name] = 'deny';
+  }
+  for (const name of names) {
+    if (name.startsWith('!') && name.length > 1) {
+      permissions[name.slice(1)] = 'deny';
     }
-    return permissions;
   }
-
-  // Apply permissions for the bundled skills the agent is granted by default
-  for (const name of getDefaultGrantedSkillNames(agentName)) {
-    permissions[name] = 'allow';
-  }
-
+  if (names.includes('!*')) permissions['*'] = 'deny';
   return permissions;
-}
-
-/**
- * Fold per-agent skill directives into an effective skills list.
- *
- * 1. Without a base `skills` list the working base is the agent's default
- *    grants (orchestrator defaults to allow-all, so its working base is
- *    `['*']`), so `skills_add` alone keeps the defaults and appends, and
- *    `skills_remove` alone prunes from the defaults.
- * 2. Explicit token removals are applied to the working base first. This
- *    lets `skills_remove: ['!name']` lift an inherited exclusion before
- *    additions are evaluated.
- * 3. Remaining exclusion (`'!name'`) tokens prevent `skills_add` from
- *    re-granting the excluded skill. Plain-name removals also suppress an
- *    addition of the same name, so removal wins over addition.
- * 4. If the result contains `'*'`, a plain-name removal is granted
- *    implicitly by the wildcard, so it is made explicit by appending the
- *    existing `'!name'` exclusion token - unless already present.
- *
- * The returned token list is consumed by the existing skill permission
- * resolver (`getSkillPermissionsForAgent`), which continues to interpret
- * `'*'` and `'!name'` as before.
- *
- * Returns `undefined` when nothing is configured to resolve (no base, no
- * additions, no removals) so the agent keeps its default skill behavior.
- */
-export function resolveEffectiveSkills(
-  agentName: string,
-  base: readonly string[] | undefined,
-  add: readonly string[] | undefined,
-  remove: readonly string[] | undefined,
-  defaultSkills?: readonly string[],
-): string[] | undefined {
-  const addList = Array.isArray(add) ? normalizeListFilterEntries(add) : [];
-  const removeList = Array.isArray(remove)
-    ? normalizeListFilterEntries(remove)
-    : [];
-  if (base === undefined && addList.length === 0 && removeList.length === 0) {
-    return undefined;
-  }
-
-  // Without a base list the working base is the agent's default grants
-  // (orchestrator defaults to allow-all), so additions build on top of
-  // what the agent already gets and removals prune from it.
-  const workingBase =
-    base ??
-    defaultSkills ??
-    (agentName === 'orchestrator'
-      ? ['*']
-      : getDefaultGrantedSkillNames(agentName));
-
-  // Apply explicit token removals before deriving active exclusions. This
-  // is what makes removing '!foo' genuinely lift that inherited exclusion.
-  const removeSet = new Set(removeList);
-  const baseAfterRemoval = normalizeListFilterEntries(workingBase).filter(
-    (token) => !removeSet.has(token),
-  );
-
-  // Additions must not override exclusions that remain after removals.
-  const excluded = new Set(
-    baseAfterRemoval
-      .filter((token) => token.startsWith('!'))
-      .map((token) => token.slice(1)),
-  );
-
-  const list = [
-    ...new Set([
-      ...baseAfterRemoval,
-      ...addList.filter((name) => !excluded.has(name) && !removeSet.has(name)),
-    ]),
-  ];
-
-  // A plain-name removal that the list grants implicitly via '*' must be
-  // made explicit with the existing '!name' exclusion token, unless the
-  // exclusion is already present.
-  if (list.includes('*')) {
-    for (const name of new Set(removeList)) {
-      if (name.startsWith('!')) {
-        continue;
-      }
-      const exclusion = `!${name}`;
-      if (!list.includes(exclusion)) {
-        list.push(exclusion);
-      }
-    }
-  }
-
-  return list;
 }

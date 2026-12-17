@@ -27,19 +27,24 @@ keeps no child-job ledger or secondary completion path.
 - `adapters.ts` maps ordered `bash`/`task` declarations to native `shell`/`subagent`
   rules, retaining order. `execute` is a separate Code Mode action, not an inner
   tool grant. Dynamic asks use native `permission.assert`; a reduced host without
-  it cannot enforce those asks. Configured host MCP entries win their namespace.
+  it cannot enforce those asks. Configured host MCP entries win their
+  namespace; built-in servers fill missing keys and are not filtered by any
+  registration-time selector.
 - `permission-rules-bridge.ts` and the prompt bridge apply child policy before
   first inference via `session.update({sessionID, permissions})`, which replaces
   the session rules. Project the finalized host policy and Slim-owned ceilings;
   do not replay old allows over stricter rules or widen resource exceptions.
   Host `experimental.policies` denies remain final. Identity/agent changes can
   trigger reprojection; unresolved required identity or policy admission fails.
-- Prompts, permissions, registrations, and Skill/MCP grants are frozen for a
-  generation. Foreign agents keep their native configuration. Startup and
-  refreshed profiles share config snapshots; a failed refresh retains the last
-  valid state. Marketplace reports desired/live differences, not a claimed host
-  reload. A native reload creates a new generation and disposes owned resources;
-  ESM module state can survive. See [Runtime efficiency](../../docs/runtime-efficiency.md).
+- Prompts, Slim-projected permissions, and agent/MCP/Skill registrations are
+  frozen for a generation. Native OpenCode `skill.use`/`mcp.use` policies and
+  agent `permission` rules remain the user controls for Skill/MCP access; role
+  defaults and Marketplace manifest ceilings still narrow them. Foreign agents
+  keep their native configuration. Startup and refreshed profiles share config
+  snapshots; a failed refresh retains the last valid state. Marketplace reports
+  desired/live differences, not a claimed host reload. A native reload creates
+  a new generation and disposes owned resources; ESM module state can survive.
+  See [Runtime efficiency](../../docs/runtime-efficiency.md).
 
 ## Host session calls
 

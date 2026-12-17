@@ -2079,108 +2079,6 @@ describe('createV2Setup e2e', () => {
     }
   }, 20_000);
 
-  test('warns once for each unmatched explicit agent MCP in the Slim registry scope', async () => {
-    const configPath = path.join(
-      projectDir,
-      '.opencode',
-      'oh-my-opencode-slim.json',
-    );
-    const pluginConfig = {
-      companion: { enabled: false },
-      preset: 'disk-choice',
-      disabled_mcps: ['gh_grep'],
-      presets: {
-        'disk-choice': {
-          explorer: { mcps: ['disk-typo'] },
-        },
-        'runtime-choice': {
-          explorer: { mcps: ['context7', 'runtime-typo', 'runtime-typo'] },
-          designer: { mcps: ['designer-typo'] },
-          fixer: {
-            mcps: ['host-tool', 'host-off', 'host-off-flag', 'gh_grep'],
-          },
-          oracle: { mcps: ['*', '!missing-negated'] },
-        },
-      },
-    };
-    await Bun.write(configPath, JSON.stringify(pluginConfig));
-    RuntimeConfig.reset(projectDir);
-    RuntimeConfig.init(projectDir, pluginConfig as never).setRuntimePreset(
-      'runtime-choice',
-    );
-
-    const mcpInventory: Array<[string, Record<string, unknown>]> = [
-      ['host-tool', { type: 'local', command: ['host-tool'] }],
-      ['host-off', { type: 'local', command: ['host-off'], enabled: false }],
-      [
-        'host-off-flag',
-        { type: 'local', command: ['host-off-flag'], disabled: true },
-      ],
-    ];
-    const expectedWarnings = [
-      { agent: 'explorer', preset: 'runtime-choice', mcp: 'runtime-typo' },
-      { agent: 'designer', preset: 'runtime-choice', mcp: 'designer-typo' },
-    ];
-    const warningRecords = () =>
-      readPluginLog()
-        .split('\n')
-        .filter((line) => line.includes('MCP not found in Slim agent registry'))
-        .map(
-          (line) =>
-            JSON.parse(line.slice(line.indexOf('{'))) as {
-              agent: string;
-              preset: string | null;
-              mcp: string;
-            },
-        );
-
-    const { ctx, calls } = makeMockV2Context(projectDir, true, {
-      mcpInventory,
-    });
-    const cleanupFirst = await createV2Setup()(ctx);
-    let cleanupSecond: (() => Promise<void>) | undefined;
-    let firstDisposed = false;
-    try {
-      await flushLoggerForTesting();
-      expect(warningRecords()).toEqual(expectedWarnings);
-      // The removed built-in is never injected by Slim, and host-owned keys
-      // stay untouched.
-      expect(calls.mcpSets.map((m) => m.name)).toEqual(['context7']);
-
-      const permissionActions = (agent: string) =>
-        (
-          (calls.agentDrafts.get(agent)?.permissions ?? []) as Array<
-            Record<string, unknown>
-          >
-        ).map((rule) => rule.action);
-      expect(permissionActions('explorer')).toContain('context7_*');
-      expect(permissionActions('explorer')).not.toContain('runtime-typo_*');
-      expect(permissionActions('designer')).not.toContain('designer-typo_*');
-
-      await ctx.agent.reload?.();
-      calls.replayMcp();
-      calls.replayMcp();
-      await flushLoggerForTesting();
-      expect(warningRecords()).toEqual(expectedWarnings);
-      await cleanupFirst();
-      firstDisposed = true;
-
-      // A new registry setup is a new diagnostic scope. A live profile
-      // refresh reuses the existing registry and does not re-run this check.
-      const second = makeMockV2Context(projectDir, true, { mcpInventory });
-      cleanupSecond = await createV2Setup()(second.ctx);
-      await flushLoggerForTesting();
-      expect(warningRecords()).toEqual([
-        ...expectedWarnings,
-        ...expectedWarnings,
-      ]);
-    } finally {
-      if (!firstDisposed) await cleanupFirst();
-      await cleanupSecond?.();
-      RuntimeConfig.reset(projectDir);
-    }
-  }, 20_000);
-
   const configureOffModeCouncil = () =>
     Bun.write(
       path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
@@ -2728,7 +2626,7 @@ describe('createV2Setup e2e', () => {
     expect(calls.disposed).toContain('skill.transform');
   }, 20_000);
 
-  test('disabled_skills only skips bundled registration and keeps customized legacy skills', async () => {
+  test('removed disabled_skills still registers bundled skills and keeps customized legacy skills', async () => {
     await Bun.write(
       path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
       JSON.stringify({ disabled_skills: ['reflect'] }),
@@ -2753,7 +2651,7 @@ describe('createV2Setup e2e', () => {
     const cleanup = await createV2Setup()(ctx);
     try {
       calls.rebuildSkills();
-      expect(calls.skillAdds.map((skill) => skill.id)).not.toContain('reflect');
+      expect(calls.skillAdds.map((skill) => skill.id)).toContain('reflect');
       expect(calls.skillAdds.map((skill) => skill.id)).toContain('deepwork');
       expect(await Bun.file(path.join(skillDir, 'SKILL.md')).text()).toBe(
         'Customized reflect skill',
@@ -2767,11 +2665,7 @@ describe('createV2Setup e2e', () => {
     }
   }, 20_000);
 
-  test('reflect execution follows the native Skill inventory when bundled registration is disabled', async () => {
-    await Bun.write(
-      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
-      JSON.stringify({ disabled_skills: ['reflect'] }),
-    );
+  test('reflect execution follows the native Skill inventory', async () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
     let inventory: Array<{ id: string }> = [];
     ctx.skill.list = async () => inventory;
@@ -3525,7 +3419,7 @@ describe('createV2Setup e2e', () => {
 
   test.each([
     {
-      name: 'array global deny preserves per-agent mcps grants across display and canonical identities',
+      name: 'array global MCP deny stays final across display and canonical identities',
       opencodeConfig: {
         permission: [
           { action: 'github_*', resource: '*', effect: 'deny' },
@@ -3533,11 +3427,10 @@ describe('createV2Setup e2e', () => {
           { action: 'personal_github_*', resource: '*', effect: 'deny' },
         ],
       },
-      expectedWayfinderPersonal: 'allow' as const,
       overlapping: false,
     },
     {
-      name: 'object global deny preserves granted mcps while explicit per-agent deny still restricts',
+      name: 'object global MCP deny stays final while finalized native MCP rules remain authoritative',
       opencodeConfig: {
         permission: {
           'github_*': 'deny',
@@ -3548,15 +3441,16 @@ describe('createV2Setup e2e', () => {
           wayfinder: {
             permissions: [
               { action: 'personal_github_*', resource: '*', effect: 'deny' },
+              { action: 'context7_*', resource: '*', effect: 'allow' },
+              { action: 'local_mcp_*', resource: '*', effect: 'deny' },
             ],
           },
         },
       },
-      expectedWayfinderPersonal: 'deny' as const,
       overlapping: false,
     },
     {
-      name: 'overlapping action consent survives restored MCP grants on child admission',
+      name: 'overlapping action consent keeps the global MCP namespace deny final on child admission',
       opencodeConfig: {
         permission: [
           { action: 'github_*', resource: '*', effect: 'deny' },
@@ -3565,12 +3459,11 @@ describe('createV2Setup e2e', () => {
           { action: '*_delete_*', resource: 'private/*', effect: 'ask' },
         ],
       },
-      expectedWayfinderPersonal: 'deny' as const,
       overlapping: true,
     },
   ])(
     '#1989 $name',
-    async ({ opencodeConfig, expectedWayfinderPersonal, overlapping }) => {
+    async ({ opencodeConfig, overlapping }) => {
       await mkdir(path.join(projectDir, '.opencode'), { recursive: true });
       await Bun.write(
         path.join(projectDir, '.opencode', 'opencode.jsonc'),
@@ -3586,10 +3479,13 @@ describe('createV2Setup e2e', () => {
               model: 'opencode-go/deepseek-v4.1-flash',
               description: 'GitHub specialist',
               prompt: 'You are Wayfinder.',
-              mcps: ['github', 'personal_github'],
-              skills: [],
+              permission: {
+                'github_*': 'allow',
+                'personal_github_*': 'allow',
+                'context7_*': 'deny',
+                'local_mcp_*': 'allow',
+              },
             },
-            explorer: { mcps: [] },
           },
         }),
       );
@@ -3608,6 +3504,27 @@ describe('createV2Setup e2e', () => {
       const { ctx, calls, events } = makeMockV2Context(projectDir);
       const registered = new Map<string, Record<string, unknown>>();
       const childUpdates = new Map<string, V2PermissionRule[]>();
+      const nativeWayfinderPermissions =
+        (
+          opencodeConfig as {
+            agents?: {
+              wayfinder?: { permissions?: V2PermissionRule[] };
+            };
+          }
+        ).agents?.wayfinder?.permissions ?? [];
+      const hasNativeWayfinderRules = nativeWayfinderPermissions.length > 0;
+      const nativeAgents: Record<string, Record<string, unknown>> = {
+        build: { id: 'build', mode: 'primary', permissions: [] },
+        ...(hasNativeWayfinderRules
+          ? {
+              wayfinder: {
+                id: 'wayfinder',
+                mode: 'subagent',
+                permissions: nativeWayfinderPermissions,
+              },
+            }
+          : {}),
+      };
       (
         ctx.mcp as unknown as {
           transform: (callback: (draft: unknown) => void) => Promise<{
@@ -3621,6 +3538,7 @@ describe('createV2Setup e2e', () => {
             ['personal_github', { type: 'local', codemode: true }],
             ['gh_grep', { type: 'remote' }],
             ['context7', { type: 'remote' }],
+            ['local_mcp', { type: 'local' }],
           ],
           get: () => undefined,
           set: () => {},
@@ -3631,9 +3549,8 @@ describe('createV2Setup e2e', () => {
       };
       ctx.agent.transform = async (callback) => {
         callback({
-          list: () => [{ id: 'build' }],
-          get: (id: string) =>
-            id === 'build' ? { id, mode: 'primary' } : undefined,
+          list: () => Object.keys(nativeAgents).map((id) => ({ id })),
+          get: (id: string) => nativeAgents[id],
           update: (
             id: string,
             mutate: (draft: Record<string, unknown>) => void,
@@ -3690,17 +3607,18 @@ describe('createV2Setup e2e', () => {
               []) as V2PermissionRule[],
             hostRules: sessionRules ?? [],
           });
-          expect(policy.decide('github_list_issues', '*')).toBe(
-            overlapping ? 'deny' : 'allow',
-          );
+          expect(policy.decide('github_list_issues', '*')).toBe('deny');
           expect(policy.decide('github_delete_repo', 'private/repo')).toBe(
-            overlapping ? 'ask' : 'allow',
+            overlapping ? 'ask' : 'deny',
           );
-          expect(policy.decide('personal_github_get_repo', '*')).toBe(
-            expectedWayfinderPersonal,
-          );
+          expect(policy.decide('personal_github_get_repo', '*')).toBe('deny');
           expect(policy.decide('gh_grep_search', '*')).toBe('deny');
-          expect(policy.decide('context7_query', '*')).toBe('deny');
+          expect(policy.decide('context7_query', '*')).toBe(
+            hasNativeWayfinderRules ? 'allow' : 'deny',
+          );
+          expect(policy.decide('local_mcp_query', '*')).toBe(
+            hasNativeWayfinderRules ? 'deny' : 'allow',
+          );
         }
 
         const explorerSessionRules = childUpdates.get('child-explorer');
@@ -3940,7 +3858,10 @@ describe('createV2Setup e2e', () => {
       JSON.stringify({
         companion: { enabled: false },
         agents: {
-          explorer: { displayName: 'Scout', mcps: ['context7'] },
+          explorer: {
+            displayName: 'Scout',
+            permission: { 'context7_*': 'deny' },
+          },
         },
       }),
     );
@@ -4017,6 +3938,16 @@ describe('createV2Setup e2e', () => {
       ).filter((rule) => rule.action === 'context7_*');
       expect(visibleMcpRules.at(-1)?.effect).toBe('deny');
       expect(canonicalMcpRules.at(-1)?.effect).toBe('allow');
+      const visiblePolicy = compilePermissionPolicy({
+        baselineRules: (visible?.permissions ?? []) as V2PermissionRule[],
+        hostRules: [],
+      });
+      const canonicalPolicy = compilePermissionPolicy({
+        baselineRules: (canonical?.permissions ?? []) as V2PermissionRule[],
+        hostRules: [],
+      });
+      expect(visiblePolicy.decide('context7_query', '*')).toBe('deny');
+      expect(canonicalPolicy.decide('context7_query', '*')).toBe('allow');
     } finally {
       await cleanup();
     }
@@ -4680,6 +4611,14 @@ describe('createV2Setup e2e', () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
     ctx.session.update = async () => {};
     let skillReads = 0;
+    let mcpReads = 0;
+    (ctx.mcp as unknown as { list: () => Promise<unknown> }).list =
+      async () => {
+        mcpReads++;
+        throw new Error(
+          'mcp.list must not be required for skill-only packages',
+        );
+      };
     let inventory:
       | Array<{
           id: string;
@@ -4722,11 +4661,13 @@ describe('createV2Setup e2e', () => {
       };
       await calls.modelRequestHookCb?.(request);
       expect(skillReads).toBe(1);
+      expect(mcpReads).toBe(0);
       inventory = [];
       includeBundled = false;
       await expect(calls.modelRequestHookCb?.(request)).rejects.toThrow(
         'team/skills',
       );
+      expect(mcpReads).toBe(0);
       inventory = undefined;
       const inspect = calls.toolAdds.find(
         (item) => item.name === 'marketplace_inspect',
@@ -4743,6 +4684,92 @@ describe('createV2Setup e2e', () => {
       await cleanup();
     }
   });
+
+  test('marketplace MCP dependencies check the final native inventory before model requests', async () => {
+    new MarketplaceStore({ pluginVersion: '2.2.25' }).install({
+      manifest: {
+        schemaVersion: 2,
+        id: 'team/mcp-dependency',
+        version: '1.0.0',
+        displayName: 'MCP dependency user',
+        description: 'MCP dependency fixture',
+        agentName: 'mcp-dependency-user',
+        prompt: 'Use the required MCP.',
+        skills: [],
+        mcps: ['package-mcp'],
+        tools: ['read'],
+        author: { name: 'Test' },
+        tags: [],
+        license: 'MIT',
+        compatibility: { plugin: '>=2.0.0' },
+        model: { source: 'explicit', candidates: ['provider/model'] },
+        routing: {
+          description: 'MCP dependency user',
+          when: 'Testing MCP dependencies',
+          keywords: ['mcp'],
+        },
+      } as never,
+    });
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        companion: { enabled: false },
+        disabled_hooks: ['chat-headers'],
+        preset: 'marketplace-mcp-test',
+        presets: {
+          'marketplace-mcp-test': {
+            marketplace: { agents: ['team/mcp-dependency'] },
+          },
+        },
+      }),
+    );
+    const { ctx, calls } = makeMockV2Context(projectDir, true, {
+      mcpInventory: [['package-mcp', { type: 'local' }]],
+    });
+    ctx.session.update = async () => {};
+    let mcpReads = 0;
+    let nativeInventory: Array<Record<string, unknown>> = [
+      { name: 'package-mcp', status: { status: 'connected' } },
+    ];
+    (ctx.mcp as unknown as { list: () => Promise<unknown> }).list =
+      async () => {
+        mcpReads++;
+        return { data: nativeInventory };
+      };
+
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      await calls.activatePlugins();
+      expect(calls.modelRequestHookCb).toBeDefined();
+      const request = {
+        sessionID: 'ses_mcp_dependency',
+        agent: 'orchestrator',
+        model: { id: 'model', providerID: 'provider' },
+        kind: 'primary',
+        headers: {},
+        body: {},
+      };
+      await calls.modelRequestHookCb?.(request);
+      expect(mcpReads).toBe(1);
+
+      nativeInventory = [
+        { name: 'package-mcp', status: { status: 'disabled' } },
+      ];
+      await expect(calls.modelRequestHookCb?.(request)).rejects.toThrow(
+        'team/mcp-dependency: MCP package-mcp',
+      );
+
+      nativeInventory = [];
+      await expect(calls.modelRequestHookCb?.(request)).rejects.toThrow(
+        'team/mcp-dependency: MCP package-mcp',
+      );
+
+      nativeInventory = [{ name: 'package-mcp' }];
+      await calls.modelRequestHookCb?.(request);
+    } finally {
+      await cleanup();
+    }
+  }, 20_000);
 
   test('publishes marketplace agents after the startup store lease is released', async () => {
     const store = new MarketplaceStore({ pluginVersion: '2.2.25' });
@@ -5030,9 +5057,6 @@ describe('createV2Setup e2e', () => {
         presets: {
           'marketplace-test': {
             marketplace: { agents: ['team/v2-marketplace'] },
-            'v2-marketplace-agent': {
-              mcps: ['package-mcp', 'explicit-typo'],
-            },
           },
         },
       }),
@@ -5110,25 +5134,6 @@ describe('createV2Setup e2e', () => {
     const cleanup = await createV2Setup()(ctx);
     try {
       await calls.activatePlugins();
-      await flushLoggerForTesting();
-      const warnings = readPluginLog()
-        .split('\n')
-        .filter((line) => line.includes('MCP not found in Slim agent registry'))
-        .map(
-          (line) =>
-            JSON.parse(line.slice(line.indexOf('{'))) as {
-              agent: string;
-              preset: string | null;
-              mcp: string;
-            },
-        );
-      expect(warnings).toEqual([
-        {
-          agent: 'v2-marketplace-agent',
-          preset: 'marketplace-test',
-          mcp: 'explicit-typo',
-        },
-      ]);
       expect(packageAgent).toBeDefined();
       expect(packageAgent?.model).toMatchObject({
         providerID: 'provider',
@@ -5164,12 +5169,18 @@ describe('createV2Setup e2e', () => {
             rule.action === 'host-only-mcp_*' && rule.effect === 'allow',
         ),
       ).toBe(false);
-      expect(
-        packageRules.some(
-          (rule) =>
-            rule.action === 'explicit-typo_*' && rule.effect === 'allow',
+      expect([
+        ...new Set(
+          packageRules
+            .filter(
+              (rule) =>
+                typeof rule.action === 'string' &&
+                rule.action.endsWith('_*') &&
+                rule.effect === 'allow',
+            )
+            .map((rule) => rule.action),
         ),
-      ).toBe(false);
+      ]).toEqual(['package-mcp_*']);
 
       events.push({
         type: 'session.created',
@@ -5230,6 +5241,8 @@ describe('createV2Setup e2e', () => {
               ...packageRules,
               { action: 'bash', resource: '*', effect: 'allow' },
               { action: 'read', resource: '/global/*', effect: 'deny' },
+              { action: 'package-mcp_*', resource: '*', effect: 'deny' },
+              { action: 'host-only-mcp_*', resource: '*', effect: 'allow' },
             ],
           },
         ] as never;
@@ -5253,6 +5266,8 @@ describe('createV2Setup e2e', () => {
       expect(childPolicy.decide('bash', 'ls')).toBe('deny');
       expect(childPolicy.decide('read', '/global/secret')).toBe('deny');
       expect(childPolicy.decide('read', 'src/index.ts')).toBe('allow');
+      expect(childPolicy.decide('package-mcp_query', '*')).toBe('deny');
+      expect(childPolicy.decide('host-only-mcp_query', '*')).toBe('deny');
     } finally {
       await cleanup();
     }

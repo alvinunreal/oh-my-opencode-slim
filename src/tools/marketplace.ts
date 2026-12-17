@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { type ToolDefinition, tool } from '@opencode-ai/plugin';
 import { retryMarketplaceLeases } from '../marketplace/lease';
 import type { MarketplaceService } from '../marketplace/service';
+import type { MarketplaceNativeInventory } from '../marketplace/skills';
 import type { StoredMarketplacePackage } from '../marketplace/store';
 import { normalizeAgentName } from '../utils/agent-variant';
 
@@ -39,6 +40,7 @@ export interface MarketplaceToolOptions {
   readonly getOrchestratorIdentities?: () => ReadonlySet<string>;
   readonly cwd?: string;
   readonly readSkillIds?: () => Promise<readonly string[]>;
+  readonly readMcpIds?: () => Promise<readonly string[]>;
 }
 
 export function resolveFinalizedOrchestratorIdentities(input: {
@@ -133,13 +135,16 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
       }
       context?.abort?.throwIfAborted();
       const service = await options.service();
-      let availableSkillNames: readonly string[] | undefined;
+      let inventory: MarketplaceNativeInventory | undefined;
       if (args.action === 'status' || args.action === 'request_reload') {
-        try {
-          availableSkillNames = await options.readSkillIds?.();
-        } catch {
-          // An unavailable inventory remains unknown, not an empty catalog.
-        }
+        const [skills, mcps] = await Promise.all([
+          options.readSkillIds?.().catch(() => undefined),
+          options.readMcpIds?.().catch(() => undefined),
+        ]);
+        inventory = {
+          ...(skills === undefined ? {} : { skills }),
+          ...(mcps === undefined ? {} : { mcps }),
+        };
       }
       return retryMarketplaceLeases(() => {
         switch (args.action) {
@@ -158,13 +163,9 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
           case 'verify':
             return JSON.stringify(service.verify(args.target?.trim()), null, 2);
           case 'status':
-            return JSON.stringify(service.status(availableSkillNames), null, 2);
+            return JSON.stringify(service.status(inventory), null, 2);
           case 'request_reload':
-            return JSON.stringify(
-              service.requestReload(availableSkillNames),
-              null,
-              2,
-            );
+            return JSON.stringify(service.requestReload(inventory), null, 2);
         }
       }, context?.abort);
     },

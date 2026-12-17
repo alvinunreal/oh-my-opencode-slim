@@ -14,81 +14,78 @@ This is the exact configuration the author runs day-to-day.
   "companion": {
     "enabled": true,
     "position": "bottom-left",
-    "size": "small"
+    "size": "small",
   },
   "presets": {
     "openai": {
       "orchestrator": {
         "model": "openai/gpt-6-sol-fast",
-        "skills": [
-          "*",
-          "!make-interfaces-feel-better"
-        ],
-        "mcps": [
-          "*",
-          "!context7",
-          "!gh_app"
-        ]
+        "permission": {
+          "skill": { "*": "allow", "make-interfaces-feel-better": "deny" },
+          "context7_*": "deny",
+          "gh_app_*": "deny",
+        },
       },
       "oracle": {
         "model": "openai/gpt-6-sol-fast",
         "variant": "high",
-        "skills": [
-          "ce-brainstorm",
-          "workers-best-practices",
-          "web-perf"
-        ],
-        "mcps": [
-          "codegraph",
-          "searxng",
-          "crawl4ai"
-        ]
+        "permission": {
+          "skill": {
+            "*": "deny",
+            "ce-brainstorm": "allow",
+            "workers-best-practices": "allow",
+            "web-perf": "allow",
+          },
+          "codegraph_*": "allow",
+          "searxng_*": "allow",
+          "crawl4ai_*": "allow",
+        },
       },
       "explorer": {
         "model": "openai/gpt-5.3-codex-spark",
         "variant": "low",
-        "skills": [
-          "customer-research"
-        ],
-        "mcps": [
-          "codegraph",
-          "context7",
-          "gh_app",
-          "searxng",
-          "crawl4ai"
-        ]
+        "permission": {
+          "skill": { "*": "deny", "customer-research": "allow" },
+          "codegraph_*": "allow",
+          "gh_grep_*": "deny",
+          "gh_app_*": "allow",
+          "searxng_*": "allow",
+          "crawl4ai_*": "allow",
+        },
       },
       "designer": {
         "model": "omniroute/antigravity/gemini-3-flash-agent",
-        "skills": [
-          "make-interfaces-feel-better",
-          "better-icons",
-          "vue",
-          "nuxt",
-          "motion",
-          "image",
-          "marketing-psychology",
-          "video"
-        ],
-        "mcps": [
-          "codegraph"
-        ]
+        "permission": {
+          "skill": {
+            "*": "deny",
+            "make-interfaces-feel-better": "allow",
+            "better-icons": "allow",
+            "vue": "allow",
+            "nuxt": "allow",
+            "motion": "allow",
+            "image": "allow",
+            "marketing-psychology": "allow",
+            "video": "allow",
+          },
+          "codegraph_*": "allow",
+        },
       },
       "fixer": {
         "model": "xai/grok-4.5",
-        "skills": [
-          "vitest",
-          "pnpm",
-          "vite",
-          "tsdown"
-        ],
-        "mcps": [
-          "codegraph",
-          "searxng",
-          "crawl4ai"
-        ]
-      }
-    }
+        "permission": {
+          "skill": {
+            "*": "deny",
+            "vitest": "allow",
+            "pnpm": "allow",
+            "vite": "allow",
+            "tsdown": "allow",
+          },
+          "codegraph_*": "allow",
+          "searxng_*": "allow",
+          "crawl4ai_*": "allow",
+        },
+      },
+    },
   },
   "agents": {
     "fast-generic": {
@@ -96,9 +93,7 @@ This is the exact configuration the author runs day-to-day.
       "variant": "low",
       "prompt": "You are a fast generic execution agent for routine mechanical command work. Run requested shell commands, inspect results, and report concise outcomes. For git commits or pushes, inspect git status, git diff, and recent log first; stage only intended files; avoid secrets; preserve repository commit-message style; never amend, rebase, reset --hard, clean, force-push, delete branches, or perform destructive history operations unless the user explicitly requested that exact operation. Do not edit code or make architecture/design decisions.",
       "orchestratorPrompt": "Delegate to @fast-generic for routine mechanical command work: git status/diff/log reconnaissance, normal commit preparation, creating commits, pushing commits, and no-edit command validation such as lint, typecheck, static verification, tests, builds, or package-manager equivalents. Ask it to inspect diffs before committing, stage only intended files, avoid secrets, preserve repository commit-message style, and report final commit hashes or push results. Do not use it for code edits, design work, architecture, debugging strategy, docs research, or destructive git history operations such as amend, rebase, reset --hard, clean, force-push, or deleting branches unless the user explicitly requested that exact operation.",
-      "skills": [],
-      "mcps": []
-    }
+    },
   },
   "acpAgents": {
     "claude-acp": {
@@ -107,21 +102,23 @@ This is the exact configuration the author runs day-to-day.
       "description": "Claude ACP agent for launching Claude Code",
       "wrapperModel": "openai/gpt-6-luna-fast",
       "permissionMode": "allow",
-      "timeoutMs": 0
-    }
+      "timeoutMs": 0,
+    },
   },
   "multiplexer": {
     "type": "tmux",
     "layout": "main-vertical",
-    "main_pane_size": 60
-  }
+    "main_pane_size": 60,
+  },
 }
-
 ```
 
 ## Skill Reference
 
-Each skill is listed with a short description and its source. The config block above shows which agent uses it. `author` means the author's own third party skill (not part of the plugin); `public` means a public tool, framework, or MCP server.
+Each skill is listed with a short description and its source. The config block
+above expresses grants as `permission.skill` rules and MCP access as `<name>_*`
+permission keys; `author` means the author's own third party skill (not part of
+the plugin); `public` means a public tool, framework, or MCP server.
 
 | Skill | Description | Source |
 | --- | --- | --- |

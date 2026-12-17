@@ -51,47 +51,42 @@ setting the top-level `preset` field:
       "orchestrator": {
         "model": "openai/gpt-6.1-sol",
         "variant": "medium",
-        "skills": ["*"]
       },
       "oracle": {
         "model": "openai/gpt-6.1-sol",
         "variant": "high",
-        "skills": ["simplify"]
       },
       "explorer": {
         "model": "openai/gpt-6-luna",
         "variant": "low",
-        "skills": []
       },
       "designer": {
         "model": "openai/gpt-6-luna",
         "variant": "medium",
-        "skills": []
       },
       "fixer": {
         "model": "openai/gpt-6.1-sol",
         "variant": "low",
-        "skills": []
-      }
-    }
-  }
+      },
+    },
+  },
 }
 ```
 
-Per-agent MCP defaults (e.g. `explorer` gets `context7` and `gh_grep`) are
-applied at runtime; generated configs omit them so they never pin stale
-values.
+Per-agent Skill and MCP defaults (the Orchestrator gets every bundled Skill,
+Oracle gets `simplify`, and Explorer gets `context7` and `gh_grep`) are applied
+at runtime; generated configs omit them so they never pin stale values. Change
+them with native `permission` rules.
 
 ## Skill Reference
 
-Each skill is listed with a short description and its source. The config block
-above shows which agent uses it. `author` means the author's own third party
-skill (not part of the plugin); `public` means a public tool, framework, or MCP
-server.
+Each skill is listed with a short description and its source. Role defaults
+supply the grants below. `author` means the author's own third party skill (not
+part of the plugin); `public` means a public tool, framework, or MCP server.
 
 | Skill | Description | Source |
 | --- | --- | --- |
-| `*` | All installed skills (wildcard) | `public` |
+| `*` | Every registered skill granted | `public` |
 | `simplify` | Code simplification | `public` |
 
 For the complete configuration reference, see

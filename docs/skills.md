@@ -5,17 +5,18 @@ eligible skill metadata and loads the full body when invoked. Slim assigns
 permissions and registers bundled skills in-process; it does not maintain a
 second skill catalog or copy new skills into the user directory.
 
-Plugin changes apply after restart/reload. `disabled_skills` omits selected
-bundled registrations. `autoinvoke_skills` controls whether
+Plugin changes apply after restart/reload. Bundled Skills always register;
+OpenCode policies control their global availability. `autoinvoke_skills` controls whether
 registered bundled skills appear in OpenCode's `<available_skills>` system
 prompt list (`false`, a `"*"` / `"!name"` filter list such as
 `["*", "!deepwork"]`, or a `{ "<skill>": boolean }` map) while keeping them
 registered for manual invocation. A same-named user skill directory overrides
 the bundled version. Legacy unedited copies are cleaned up; edited copies are
-retained regardless of `disabled_skills`.
+retained.
 
 To deny a Skill ID from every source, including user and plugin Skills, add an
-OpenCode `skill.use` policy to `opencode.json[c]`:
+OpenCode `skill.use` policy to `opencode.json[c]`. The removed `disabled_skills`
+option is ignored with a warning and is not migrated:
 
 ```jsonc
 {
@@ -27,8 +28,8 @@ OpenCode `skill.use` policy to `opencode.json[c]`:
 
 OpenCode applies this policy to the final Skill registry. Slim's Marketplace
 dependency checks use that same native inventory, so a policy-denied required
-Skill still prevents package use. `disabled_skills` does not add per-agent
-denies or override explicit agent grants.
+Skill still prevents package use. Per-agent Skill permissions remain independent;
+Slim does not synthesize global Skill denies.
 
 ## Available Skills
 
@@ -48,64 +49,40 @@ denies or override explicit agent grants.
 
 The Orchestrator's default wildcard permits all registered skills subject to
 native `skill.use` policies and permissions. Specialist defaults are the named
-grants above; grant other installed skills explicitly. Full workflow instructions
-have one source: the corresponding [`src/skills/*/SKILL.md`](../src/skills/) files.
+grants above; open other installed skills with the permission rules below. Full
+workflow instructions have one source: the corresponding
+[`src/skills/*/SKILL.md`](../src/skills/) files.
 
 ## Skills Assignment
 
-Configure `agents.<agent>.skills`, including agent entries in a preset:
-
-| Syntax | Grant |
-|---|---|
-| `["*"]` | Registered skills, subject to native `skill.use` policies and permissions |
-| `["*", "!codemap"]` | All except the named skill |
-| `["simplify"]` | Only that skill |
-| `[]` or `["!*"]` | None |
-
-Exclusions win. OpenCode filters each agent's skill guidance and tool access
-using its own permissions, not a second catalog in the Orchestrator prompt.
-
-### Adding or removing skills on top of an inherited list
-
-Ordinary `skills` arrays replace inherited lists. Use these fields to adjust an
-existing list without copying it:
-
-| Field | Meaning |
-|---|---|
-| `skills_add` | Add names after the resolved list |
-| `skills_remove` | Remove names after additions; removal wins |
-| `skills_include_local` | Add valid current/ancestor project skill names before removals |
+OpenCode decides which skills each agent may activate. Skill registration owns
+the ID, and the agent's `permission.skill` rules decide whether that agent uses
+it. Put ordered rules in the agent's `permission` map under the `skill` key:
 
 ```jsonc
 {
   "agents": {
     "oracle": {
-      "skills_add": ["project-architecture"],
-      "skills_remove": ["deepwork"]
+      "permission": {
+        "skill": { "*": "deny", "simplify": "allow" }
+      }
     }
   }
 }
 ```
 
-Directives fold into one plain `skills` list at resolution. Duplicates retain
-the first occurrence. With `*`, a removal becomes `!name`; the wildcard is not
-expanded. Adding a name cannot lift an inherited exclusion: remove the `!name`
-token with `skills_remove: ["!name"]` to lift it. Without an explicit list,
-adjustments start from the agent's default grants.
+**Key order is precedence: the last matching rule wins.** Start from a base rule
+and name the grants or denials after it. The same agent fields work under root
+`agents` and inside a preset.
 
-### Project-local discovery
+Slim keeps role default permission grants (the table above), so an agent
+receives the skills its role expects without configuration. Native
+`permission.skill` rules narrow those defaults or open other registered skills.
 
-`skills_include_local` considers `.opencode/skills/**/SKILL.md` and
-`.agents/skills/**/SKILL.md` in the current directory and ancestors through the
-host discovery limit. It honors `OPENCODE_DISABLE_PROJECT_CONFIG`; siblings,
-global directories, URL sources and other external/compatibility roots are not
-included. Duplicate names are granted once and OpenCode selects the actual
-source.
-
-Identity is read from frontmatter. On V2, keep the name equal to the directory's
-path-derived native ID. Symlinked roots escaping their ancestor and symlinked
-entries are skipped. Newly added files are discovered on reload. Permission and
-registration remain native host responsibilities.
+The removed per-agent `skills`, `skills_add`, `skills_remove` and
+`skills_include_local` fields are ignored with a warning and are not migrated:
+use `permission.skill` rules (or a global `skill.use` policy) instead.
+`OPENCODE_DISABLE_PROJECT_CONFIG` still prevents project skill discovery.
 
 ## codemap
 
@@ -178,8 +155,8 @@ Each pass uses disjoint lanes, focused evidence, proportionate final checks and
 risk-triggered Oracle review. Small or routine changes do not need this workflow.
 
 The resident skill is independently optional. `/deepwork <task>` is
-self-contained and injects the bundled body even when `deepwork` is in
-`disabled_skills`; use `disabled_commands` to remove the command.
+self-contained and injects the bundled body; use `disabled_commands` to remove
+the command.
 
 Resume state stays small:
 

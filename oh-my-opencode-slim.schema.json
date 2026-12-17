@@ -193,36 +193,6 @@
                     "variant": {
                       "type": "string"
                     },
-                    "skills": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "skills_add": {
-                      "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "skills_remove": {
-                      "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "skills_include_local": {
-                      "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                      "type": "boolean"
-                    },
-                    "mcps": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
                     "prompt": {
                       "type": "string",
                       "minLength": 1
@@ -438,36 +408,6 @@
                       "variant": {
                         "type": "string"
                       },
-                      "skills": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_add": {
-                        "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_remove": {
-                        "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_include_local": {
-                        "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                        "type": "boolean"
-                      },
-                      "mcps": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
                       "prompt": {
                         "type": "string",
                         "minLength": 1
@@ -614,36 +554,6 @@
                 },
                 "variant": {
                   "type": "string"
-                },
-                "skills": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_add": {
-                  "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_remove": {
-                  "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_include_local": {
-                  "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                  "type": "boolean"
-                },
-                "mcps": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
                 },
                 "prompt": {
                   "type": "string",
@@ -821,36 +731,6 @@
                       "variant": {
                         "type": "string"
                       },
-                      "skills": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_add": {
-                        "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_remove": {
-                        "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_include_local": {
-                        "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                        "type": "boolean"
-                      },
-                      "mcps": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
                       "prompt": {
                         "type": "string",
                         "minLength": 1
@@ -994,36 +874,6 @@
                 },
                 "variant": {
                   "type": "string"
-                },
-                "skills": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_add": {
-                  "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_remove": {
-                  "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_include_local": {
-                  "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                  "type": "boolean"
-                },
-                "mcps": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
                 },
                 "prompt": {
                   "type": "string",
@@ -1175,36 +1025,6 @@
           "variant": {
             "type": "string"
           },
-          "skills": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "skills_add": {
-            "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "skills_remove": {
-            "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "skills_include_local": {
-            "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-            "type": "boolean"
-          },
-          "mcps": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "prompt": {
             "type": "string",
             "minLength": 1
@@ -1312,22 +1132,8 @@
         "direct"
       ]
     },
-    "disabled_mcps": {
-      "description": "MCP server names to disable completely. Disabled servers are not started and cannot be used by agents.",
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
     "disabled_tools": {
       "description": "Tool names to disable completely. Disabled tools are not registered with OpenCode and cannot be used by agents.",
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "disabled_skills": {
-      "description": "Bundled skill names to omit from registration. To deny a skill ID from every source, including user and plugin skills, add an OpenCode policy: { action: \"skill.use\", resource: \"<id>\", effect: \"deny\" }.",
       "type": "array",
       "items": {
         "type": "string"

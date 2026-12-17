@@ -32,7 +32,7 @@ The CLI follows a command pattern with two primary commands:
 ### Permission and Skill Management
 
 - **custom-skills.ts**: Bundled skill discovery and safe cleanup of legacy copies
-- **skills.ts**: Agent permission management for skills (allow/ask/deny rules; default grants come from the bundled skill registry only)
+- **skills.ts**: Role default Skill grants from the bundled registry; per-agent Skill/MCP access uses native OpenCode `permission.skill`/`<mcp>_*` rules and global `skill.use`/`mcp.use` policies
 
 ### Integration Management
 
@@ -87,7 +87,7 @@ the plugin itself (#1582); the installer no longer writes config entries.
    - explorer → low variant
    - designer → medium variant
    - fixer → low variant
-3. Apply skill permissions based on agent role
+3. Write only model/variant per agent; no Skill/MCP selectors are written
 4. Generate final configuration with schema URL
 ```
 
@@ -105,12 +105,11 @@ the plugin itself (#1582); the installer no longer writes config entries.
 ### Skill Permissions Flow (skills.ts)
 
 ```
-1. Resolve agent skill permissions based on:
-   - Default granted skills per agent type (getDefaultGrantedSkillNames)
-   - User-configured skill lists (skillList parameter)
-2. Build effective permissions using skill directives:
-   - Base skills + added skills - removed skills (resolveEffectiveSkills)
-3. Return permission grants as 'allow' | 'ask' | 'deny' for each skill
+1. Resolve bundled default grants per role (getDefaultGrantedSkillNames)
+2. Build `permission.skill` from an `allow`/`deny` wildcard plus named grants
+   (getSkillPermissionsForAgent); an explicit capability list replaces defaults
+3. Native `permission.skill` rules and OpenCode `skill.use` policies are the
+   user controls; removed `skills*`/`disabled_skills` selectors are not read
 ```
 
 ## Integration
@@ -138,7 +137,8 @@ the plugin itself (#1582); the installer no longer writes config entries.
 
 - **Orchestrator agent**: Granted all skills by default
 - **Other agents**: Restricted permissions, explicit allow rules from custom skills registry
-- **External skills**: Not granted to specialists by default; add them per agent with `skills` or `skills_add`
+- **External skills**: Not granted to specialists by default; open them per agent with native `permission.skill` rules (deny globally with an OpenCode `skill.use` policy)
+- **MCP access**: Role defaults from `DEFAULT_AGENT_MCPS` become `<mcp>_*` permission keys; override per agent in the native `permission` map, or deny globally with an `mcp.use` policy. Removed `mcps`/`disabled_mcps`/`disabled_skills` selectors are not read.
 
 ### Configuration Files
 
@@ -187,4 +187,3 @@ bunx oh-my-opencode-slim doctor [OPTIONS]
 - JSON schema validation
 - File existence and permissions
 - Multiplexer block validation
-- Agent skill permissions

@@ -30,55 +30,31 @@ describe('skills permissions', () => {
     expect(orchestratorPerms['oh-my-opencode-slim']).toBe('allow');
   });
 
-  it('should honor explicit skill list overrides', () => {
-    // Override with empty list
-    const emptyPerms = getSkillPermissionsForAgent('orchestrator', []);
-    expect(emptyPerms['*']).toBe('deny');
-    expect(Object.keys(emptyPerms).length).toBe(1);
-
-    // Override with specific list
-    const specificPerms = getSkillPermissionsForAgent('designer', [
-      'my-skill',
-      '!bad-skill',
-    ]);
-    expect(specificPerms['*']).toBe('deny');
-    expect(specificPerms['my-skill']).toBe('allow');
-    expect(specificPerms['bad-skill']).toBe('deny');
+  it('uses an explicit capability list without inheriting the role wildcard', () => {
+    expect(getSkillPermissionsForAgent('orchestrator', [])).toEqual({
+      '*': 'deny',
+    });
+    expect(getSkillPermissionsForAgent('designer', ['my-skill'])).toEqual({
+      '*': 'deny',
+      'my-skill': 'allow',
+    });
   });
 
-  it('should honor wildcard in explicit list', () => {
-    const wildcardPerms = getSkillPermissionsForAgent('designer', ['*']);
-    expect(wildcardPerms['*']).toBe('allow');
+  it('allows a wildcard only when the capability list contains it', () => {
+    expect(getSkillPermissionsForAgent('designer', ['*'])).toEqual({
+      '*': 'allow',
+    });
   });
 
-  it('exclusions win regardless of their position in the list', () => {
-    // Regression: a single in-order pass let a later plain name
-    // overwrite an earlier exclusion for the same skill.
+  it('keeps exclusions authoritative for package capability lists', () => {
     expect(
-      getSkillPermissionsForAgent('oracle', ['!simplify', 'simplify']).simplify,
-    ).toBe('deny');
+      getSkillPermissionsForAgent('__marketplace__', ['*', '!simplify']),
+    ).toEqual({ '*': 'allow', simplify: 'deny' });
     expect(
-      getSkillPermissionsForAgent('oracle', ['simplify', '!simplify']).simplify,
-    ).toBe('deny');
-    expect(getSkillPermissionsForAgent('oracle', ['!*', '*'])['*']).toBe(
-      'deny',
-    );
-    expect(getSkillPermissionsForAgent('oracle', ['*', '!*'])['*']).toBe(
-      'deny',
-    );
-    // A named exclusion still carves out of a wildcard allow.
-    const carved = getSkillPermissionsForAgent('oracle', ['!simplify', '*']);
-    expect(carved['*']).toBe('allow');
-    expect(carved.simplify).toBe('deny');
-    // A wildcard exclusion blocks named grants too, in either order:
-    // no named allow may survive for the last matching rule to grant.
-    for (const list of [
-      ['!*', 'simplify'],
-      ['simplify', '!*'],
-    ]) {
-      const blocked = getSkillPermissionsForAgent('oracle', list);
-      expect(blocked['*']).toBe('deny');
-      expect(blocked.simplify).not.toBe('allow');
-    }
+      getSkillPermissionsForAgent('__marketplace__', ['simplify', '!simplify']),
+    ).toEqual({ '*': 'deny', simplify: 'deny' });
+    expect(
+      getSkillPermissionsForAgent('__marketplace__', ['!*', 'simplify']),
+    ).toEqual({ '*': 'deny' });
   });
 });

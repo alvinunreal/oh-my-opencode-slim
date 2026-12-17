@@ -9,7 +9,6 @@ import {
   PluginConfigSchema,
   SUBAGENT_NAMES,
 } from '../config';
-import { getAgentMcpList } from '../config/agent-mcps';
 import { RuntimeConfig } from '../config/runtime';
 import {
   createCouncilAgent,
@@ -75,7 +74,7 @@ describe('hot-refreshed runtime profiles', () => {
       },
     });
     const agentDefs = createAgents(runtime);
-    const agentConfigs = getAgentConfigsFromDefinitions(runtime, agentDefs);
+    const agentConfigs = getAgentConfigsFromDefinitions(agentDefs);
     const merged = mergeHostAgentConfigs(
       agentConfigs as Record<string, Record<string, unknown>>,
       {
@@ -114,7 +113,7 @@ describe('hot-refreshed runtime profiles', () => {
     });
     const agentDefs = createAgents(runtime);
     const merged = mergeHostAgentConfigs(
-      getAgentConfigsFromDefinitions(runtime, agentDefs) as Record<
+      getAgentConfigsFromDefinitions(agentDefs) as Record<
         string,
         Record<string, unknown>
       >,
@@ -1171,14 +1170,29 @@ describe('skill permissions', () => {
     expect(skillPerm?.clonedeps).toBe('allow');
   });
 
-  test('disabled_skills does not add per-agent skill denies', () => {
+  test('ordered permission.skill rules win over role defaults', () => {
     const agents = createAgents(
       runtimeFor({
-        disabled_skills: ['codemap', 'external-skill'],
-        agents: { fixer: { skills: ['codemap'] } },
+        agents: {
+          orchestrator: {
+            permission: { skill: { '*': 'allow', 'cod*': 'deny' } },
+          },
+          oracle: {
+            permission: { skill: { '*': 'ask' } },
+          },
+          fixer: {
+            permission: {
+              skill: { codemap: 'allow', 'external-skill': 'deny' },
+            },
+          },
+        },
       }),
     );
     const orchestrator = permissionsOf(agents, 'orchestrator').skill as Record<
+      string,
+      string
+    >;
+    const oracle = permissionsOf(agents, 'oracle').skill as Record<
       string,
       string
     >;
@@ -1188,10 +1202,15 @@ describe('skill permissions', () => {
     >;
 
     expect(orchestrator['*']).toBe('allow');
-    expect(orchestrator.codemap).toBe('allow');
-    expect(orchestrator['external-skill']).toBeUndefined();
+    expect(Object.keys(orchestrator).indexOf('cod*')).toBeGreaterThan(
+      Object.keys(orchestrator).indexOf('codemap'),
+    );
+    expect(orchestrator['cod*']).toBe('deny');
+    expect(oracle['*']).toBe('ask');
+    expect(oracle.simplify).toBe('allow');
+    expect(fixer['*']).toBe('deny');
     expect(fixer.codemap).toBe('allow');
-    expect(fixer['external-skill']).toBeUndefined();
+    expect(fixer['external-skill']).toBe('deny');
   });
 
   test('fixer does not get codemap skill allowed by default', () => {
@@ -1667,7 +1686,7 @@ describe('generated default permission availability', () => {
 test('council registers as a subagent, not a switchable primary', () => {
   const runtime = runtimeFor({ council: councilConfig() });
   const agents = createAgents(runtime);
-  const configs = getAgentConfigsFromDefinitions(runtime, agents) as Record<
+  const configs = getAgentConfigsFromDefinitions(agents) as Record<
     string,
     { mode?: string; hidden?: boolean }
   >;
@@ -2112,14 +2131,14 @@ describe('dynamic councillor shared overrides', () => {
     }
   });
 
-  test('shared skills grant seat skills without widening read-only or task roles', () => {
+  test('shared councillor permission does not widen seat read-only or task roles', () => {
     const configs = getAgentConfigs(
       runtimeFor({
         council: CouncilConfigSchema.parse(seats),
         agents: {
           councillor: {
-            skills: ['simplify'],
             permission: {
+              skill: { simplify: 'allow' },
               edit: 'allow',
               task: { '*': 'allow', explorer: 'allow' },
             },
@@ -2131,7 +2150,8 @@ describe('dynamic councillor shared overrides', () => {
       string,
       unknown
     >;
-    expect(permission.skill).toMatchObject({ simplify: 'allow' });
+    expect(permission.skill).toMatchObject({ '*': 'deny' });
+    expect(permission.skill).not.toHaveProperty('simplify');
     expect(permission.read).toBe('allow');
     expect(permission.edit).toBe('deny');
     expect(permission.write).toBe('deny');
@@ -3018,10 +3038,9 @@ function instrumentRuntimeDerivations() {
   let arraysCalls = 0;
   RuntimeConfig.prototype.agents = function (
     this: RuntimeConfig,
-    defaultSkills: Parameters<RuntimeConfig['agents']>[0] = {},
   ): ReturnType<RuntimeConfig['agents']> {
     agentsCalls += 1;
-    return agentsMethod.call(this, defaultSkills);
+    return agentsMethod.call(this);
   };
   Object.defineProperty(RuntimeConfig.prototype, 'modelArrays', {
     configurable: true,
@@ -3065,7 +3084,7 @@ function runtimeForRoster(
 }
 
 describe('projection derivation budget', () => {
-  test('createAgents and the SDK projection derive agents() once each, independent of the roster', () => {
+  test('createAgents derives agents() once and the SDK projection reuses definitions, independent of the roster', () => {
     const countsFor = (rostered: boolean) => {
       const runtime = runtimeForRoster(
         rostered
@@ -3075,7 +3094,7 @@ describe('projection derivation budget', () => {
       const instrumented = instrumentRuntimeDerivations();
       try {
         const definitions = createAgents(runtime);
-        getAgentConfigsFromDefinitions(runtime, definitions);
+        getAgentConfigsFromDefinitions(definitions);
       } finally {
         instrumented.restore();
       }
@@ -3085,9 +3104,9 @@ describe('projection derivation budget', () => {
     const baseline = countsFor(false);
     const rostered = countsFor(true);
     expect(rostered).toEqual(baseline);
-    // Pin the constant budget: one merged-override derivation in
-    // createAgents, one in the SDK projection pass.
-    expect(baseline).toEqual({ agentsCalls: 2, arraysCalls: 0 });
+    // Pin the constant budget: the SDK projection reads the constructed
+    // definitions, so only createAgents derives the merged overrides.
+    expect(baseline).toEqual({ agentsCalls: 1, arraysCalls: 0 });
   });
 
   test('projectAgentRuntimeState derives modelArrays once per pass, independent of the roster', () => {
@@ -3101,7 +3120,6 @@ describe('projection derivation budget', () => {
       );
       const agentDefs = createAgents(runtime);
       const agentConfigs = getAgentConfigsFromDefinitions(
-        runtime,
         agentDefs,
       ) as unknown as Record<string, Record<string, unknown>>;
       let projection: AgentModelProjection | undefined;
@@ -3131,26 +3149,20 @@ describe('projection derivation budget', () => {
     expect(rostered.projection?.agentModels.fixer).toBe('provider/fix-a');
   });
 
-  test('SDK projection MCP lists equal fresh per-agent derivations (default and configured paths)', () => {
+  test('SDK projection never carries an MCP selector list', () => {
     const runtime = runtimeFor({
       agents: {
         'custom-analyst': {
           model: 'provider/analyst',
-          mcps: ['analyst-mcp'],
         },
       },
     });
     const agentDefs = createAgents(runtime);
     const configs = getAgentConfigsFromDefinitions(
-      runtime,
       agentDefs,
-    ) as unknown as Record<string, { mcps?: string[] }>;
+    ) as unknown as Record<string, Record<string, unknown>>;
     for (const definition of agentDefs) {
-      expect(configs[definition.name].mcps).toEqual(
-        getAgentMcpList(definition.name, runtime),
-      );
+      expect('mcps' in configs[definition.name]).toBe(false);
     }
-    // The hoisted record keeps the per-agent default table fallback.
-    expect(configs.oracle.mcps).toEqual([]);
   });
 });

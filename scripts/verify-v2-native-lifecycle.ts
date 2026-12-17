@@ -453,7 +453,6 @@ function pluginConfig(mode: Mode) {
     companion: { enabled: false },
     fallback: { enabled: false },
     multiplexer: { type: 'none' },
-    disabled_mcps: ['context7', 'gh_grep'],
     disabled_tools: [
       'webfetch',
       'acp_run',
@@ -493,6 +492,10 @@ function hostConfig(installed: string, model: Model) {
     model: 'capture/parent',
     default_agent: 'orchestrator',
     plugins: [pathToFileURL(installed).href],
+    policies: [
+      { action: 'mcp.use', resource: 'context7', effect: 'deny' },
+      { action: 'mcp.use', resource: 'gh_grep', effect: 'deny' },
+    ],
     update: 'disable',
     share: 'disabled',
     snapshots: false,
@@ -1653,8 +1656,8 @@ async function nativePromptFidelity(
   await host.configure(installed, 'off', {
     ...base,
     agents: {
-      orchestrator: { skills: [] },
-      explorer: { displayName: research, skills: [] },
+      orchestrator: { model: 'test/orchestrator' },
+      explorer: { displayName: research },
     },
   });
   const agentDir = path.join(root, 'config', 'opencode', 'agent');
@@ -1761,9 +1764,9 @@ async function councilAndObserver(
     ),
     image_routing: 'auto',
     agents: {
-      observer: { skills: [] },
-      council: { displayName: 'judge', skills: [] },
-      councillor: { skills: [] },
+      observer: {},
+      council: { displayName: 'judge' },
+      councillor: {},
     },
     council: {
       presets: {
