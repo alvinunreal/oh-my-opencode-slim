@@ -45,6 +45,7 @@ import { flushLoggerForTesting } from '../utils/logger';
 import { tick } from '../utils/test-timers';
 import { FRESH_DELEGATION_POLICY } from './fresh-delegation';
 import { compilePermissionPolicy } from './permissions';
+import type { SessionPresetRecord } from './session-presets';
 import { createV2Setup } from './setup';
 import type {
   V2Context,
@@ -2015,6 +2016,249 @@ describe('createV2Setup e2e', () => {
       );
     } finally {
       await cleanup();
+    }
+  }, 20_000);
+
+  const prepareExplicitFallbackHarness = async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        companion: { enabled: false },
+        agents: {
+          explorer: {
+            model: [
+              { id: 'p/model', variant: 'high' },
+              { id: 'p/model', variant: 'low' },
+              'q/backup',
+            ],
+          },
+        },
+      }),
+    );
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const identities = new Map<string, any>([
+      [
+        'root',
+        {
+          id: 'root',
+          directory: projectDir,
+          agent: 'orchestrator',
+          model: { providerID: 'native', id: 'root-model' },
+        },
+      ],
+    ]);
+    ctx.session.get = async ({ sessionID }) => {
+      const info = identities.get(sessionID);
+      if (!info) return info;
+      return {
+        ...info,
+        location: { directory: info.directory },
+        ...(info.model
+          ? {
+              model: {
+                ...info.model,
+                variant: info.model.variant ?? 'default',
+              },
+            }
+          : {}),
+      };
+    };
+    let retryHook: ((event: any) => Promise<void>) | undefined;
+    const originalSessionHook = (ctx.session as any).hook;
+    (ctx.session as any).hook = (name: string, callback: any) => {
+      if (name === 'retry') retryHook = callback;
+      return originalSessionHook.call(ctx.session, name, callback);
+    };
+    const switches: Array<{ sessionID: string; model: any }> = [];
+    ctx.session.switchModel = async (input) => {
+      switches.push(input);
+      const identity = identities.get(input.sessionID);
+      if (identity) identity.model = input.model;
+    };
+    let nativeCalls = 0;
+    const native = {
+      description: 'native',
+      execute: async (input: any, context: any) => {
+        nativeCalls++;
+        const id = input.sessionID ?? `ses_child-${nativeCalls}`;
+        const [selection, variant] = String(input.model ?? '').split('#');
+        const [providerID, ...modelID] = selection.split('/');
+        identities.set(id, {
+          id,
+          directory: projectDir,
+          parentID: context.sessionID,
+          agent: 'explorer',
+          model: {
+            providerID,
+            id: modelID.join('/'),
+            ...(variant ? { variant } : {}),
+          },
+        });
+        await context.progress({ sessionID: id, status: 'running' });
+        await calls.promptHookCb?.({
+          sessionID: id,
+          messageID: `message-${nativeCalls}`,
+          prompt: { text: 'work' },
+        });
+        return { content: 'native-result', metadata: { sessionID: id } };
+      },
+    };
+    const nativeExecute = native.execute;
+    ctx.tool.transform = async (cb) => {
+      cb({
+        add: () => {},
+        update: (id, update) => {
+          if (id === 'subagent') update(native);
+        },
+        get: (id) => (id === 'subagent' ? native : undefined),
+      });
+      return { dispose() {} };
+    };
+    let cleanup = await createV2Setup()(ctx);
+    const dispose = async () => {
+      await cleanup();
+    };
+    try {
+      await calls.activatePlugins();
+      const promptHook = calls.promptHookCb;
+      if (!promptHook) throw new Error('prompt hook not registered');
+      await promptHook({
+        sessionID: 'root',
+        messageID: 'root-first',
+        prompt: { text: 'start' },
+      });
+      const call = {
+        tool: 'subagent',
+        sessionID: 'root',
+        id: 'explicit-launch',
+        input: {
+          agent: 'explorer',
+          prompt: 'work',
+          background: false,
+          model: 'p/model#high',
+        },
+      };
+      if (!calls.toolBeforeCb)
+        throw new Error('tool before hook not registered');
+      await calls.toolBeforeCb(call);
+      const result = (await native.execute(call.input, {
+        sessionID: 'root',
+        id: 'explicit-launch',
+        signal: new AbortController().signal,
+        progress: async () => {},
+      })) as any;
+      const childID = result.metadata.sessionID as string;
+      return {
+        identities,
+        switches,
+        childID,
+        readRecord: async () => {
+          const record = (await ctx.storage?.get(
+            `session-preset/v1/${childID}`,
+          )) as SessionPresetRecord | undefined;
+          if (!record) throw new Error('session preset record missing');
+          return record;
+        },
+        retry: async (event: unknown) => {
+          if (!retryHook) throw new Error('retry hook not registered');
+          await retryHook(event);
+        },
+        recreate: async () => {
+          retryHook = undefined;
+          await cleanup();
+          native.execute = nativeExecute;
+          cleanup = await createV2Setup()(ctx);
+          await calls.activatePlugins();
+        },
+        dispose,
+      };
+    } catch (error) {
+      await dispose();
+      throw error;
+    }
+  };
+
+  test('an explicit subagent launch advances same-model variants and cold-recovers its launch position', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      expect((await harness.readRecord()).explicitLaunch).toEqual({
+        agent: 'explorer',
+        start: 0,
+      });
+      await harness.retry({
+        sessionID: harness.childID,
+        agent: 'explorer',
+        model: { providerID: 'p', id: 'model', variant: 'high' },
+        error: { type: 'provider.content-filter', message: 'content filter' },
+        decision: { retry: true },
+      });
+      expect(harness.switches).toEqual([
+        {
+          sessionID: harness.childID,
+          model: { providerID: 'p', id: 'model', variant: 'low' },
+        },
+      ]);
+      expect(harness.identities.get(harness.childID).model).toEqual({
+        providerID: 'p',
+        id: 'model',
+        variant: 'low',
+      });
+      expect((await harness.readRecord()).explicitLaunch).toEqual({
+        agent: 'explorer',
+        start: 1,
+      });
+      // Recreate the plugin with the same storage and native identities, and
+      // fail again before any prompt admission reloads per-session state.
+      await harness.recreate();
+      await harness.retry({
+        sessionID: harness.childID,
+        agent: 'explorer',
+        model: { providerID: 'p', id: 'model', variant: 'low' },
+        error: { type: 'provider.content-filter', message: 'content filter' },
+        decision: { retry: true },
+      });
+      expect(harness.switches).toHaveLength(2);
+      expect(harness.switches.at(-1)).toEqual({
+        sessionID: harness.childID,
+        model: { providerID: 'q', id: 'backup' },
+      });
+      expect(harness.identities.get(harness.childID).model).toEqual({
+        providerID: 'q',
+        id: 'backup',
+      });
+      expect((await harness.readRecord()).explicitLaunch).toEqual({
+        agent: 'explorer',
+        start: 2,
+      });
+    } finally {
+      await harness.dispose();
+    }
+  }, 20_000);
+
+  test('a manual later selection with a successor does not switch or move the persisted launch position', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      // The user's native selection moved to a later entry that still has a
+      // successor, while the persisted launch position stays at the start.
+      harness.identities.get(harness.childID).model = {
+        providerID: 'p',
+        id: 'model',
+        variant: 'low',
+      };
+      await harness.retry({
+        sessionID: harness.childID,
+        agent: 'explorer',
+        model: { providerID: 'p', id: 'model', variant: 'low' },
+        error: { type: 'provider.content-filter', message: 'content filter' },
+        decision: { retry: true },
+      });
+      expect(harness.switches).toEqual([]);
+      expect((await harness.readRecord()).explicitLaunch).toEqual({
+        agent: 'explorer',
+        start: 0,
+      });
+    } finally {
+      await harness.dispose();
     }
   }, 20_000);
 

@@ -3087,12 +3087,16 @@ export class ForegroundFallbackManager {
     const exhaustion = this.chainExhaustion.get(sessionID) ?? 0;
     if (exhaustion === 2) return;
     if (currentModel) tried.add(currentModel);
-    if (observedModel && failoverScope(error) === 'request') {
+    // Explicit launches advance by persisted position; request rejections
+    // only gate the ordinary in-memory descent.
+    if (!operational && observedModel && failoverScope(error) === 'request') {
       const rejected = this.requestRejected.get(sessionID) ?? new Set();
       rejected.add(observedModel);
       this.requestRejected.set(sessionID, rejected);
     }
-    const rejected = this.requestRejected.get(sessionID);
+    const rejected = operational
+      ? undefined
+      : this.requestRejected.get(sessionID);
     // Re-mark after a re-arm above: the failing provider stays excluded.
     const quotaExhausted = this.markQuotaExhausted(
       sessionID,
@@ -3119,8 +3123,7 @@ export class ForegroundFallbackManager {
       : chain.find((model) => {
           const provider = parseModelReference(model)?.providerID ?? '';
           return (
-            (operational || !tried.has(model)) &&
-            !rejected?.has(model) &&
+            (operational || (!tried.has(model) && !rejected?.has(model))) &&
             (this.reprobeIntervalMs === undefined ||
               model !== blockedProbeOrigin) &&
             hasAllowance(model) &&
