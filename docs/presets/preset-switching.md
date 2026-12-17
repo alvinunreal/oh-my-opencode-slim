@@ -130,6 +130,14 @@ preset fallback chain. After a team is successfully adopted, further
 continuations of that team keep the child's current manual or fallback model
 selection.
 
+If a new child starts with an explicit model and variant that match its
+agent's configured chain, Slim can retry provider outages, transport errors
+and rate or quota limits on later entries in that chain. Only a confirmed
+Slim switch advances the chain, including after a restart. A content block
+or manual selection of a later model does not advance it. Apply inside the
+child leaves its own chain alone; an explicit resume or a different team
+can disable it.
+
 New subagents launched by the child during that continuation also use the
 adopted team. A preset separately applied inside that child takes precedence
 for its future delegations; the parent's continuation changes only the child's

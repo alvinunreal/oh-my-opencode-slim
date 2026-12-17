@@ -1757,6 +1757,8 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       foregroundFallback?.pendingRefusalOutcome.bind(foregroundFallback),
     'v2.refusalRecovery':
       foregroundFallback?.refusalRecovery.bind(foregroundFallback),
+    'v2.setFallbackPolicyLoader':
+      foregroundFallback?.setPolicyLoader.bind(foregroundFallback),
     'v2.hasPromptTags': Boolean(phaseReminder || councilInject || deepworkGoal),
     'v2.hasCouncilInject': Boolean(councilInject),
     'v2.session.retry': fallbackRetryHookEnabled
@@ -2588,11 +2590,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     'v2.refreshProfiles': typeof refreshProfilesFromDisk;
     'v2.resolveDelegatedModel': typeof resolveV2DelegatedModel;
     'v2.setSessionTeamResolver': (resolver: typeof sessionTeamFor) => void;
-    'v2.pinSessionChains': (
-      sessionID: string,
-      chains?: SessionTeamBundle['chains'],
-      enabled?: boolean,
-    ) => void;
+    'v2.pinSessionChains': ForegroundFallbackManager['pinSessionChains'];
     'v2.releaseSessionChains': (sessionID: string) => void;
     'v2.noteExternalPromptIntent'?: (
       sessionID: string,

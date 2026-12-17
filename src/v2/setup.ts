@@ -3361,35 +3361,45 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // `v2.pinSessionChains` / `v2.releaseSessionChains` are factory
       // extension hooks, not in Hooks.
       const pinSessionChainsHook = v1Hooks as {
-        'v2.pinSessionChains'?: (
-          sessionID: string,
-          chains?: SessionTeamBundle['chains'],
-          enabled?: boolean,
-        ) => void;
+        'v2.pinSessionChains'?: ForegroundFallbackManager['pinSessionChains'];
         'v2.releaseSessionChains'?: (sessionID: string) => void;
+        'v2.setFallbackPolicyLoader'?: ForegroundFallbackManager['setPolicyLoader'];
       };
       // Session-frozen profiles exist only with preset routing; `off` never
       // captures or switches a child profile, so the bridge is not built.
       let sessionProfileBridge: SessionProfileBridge | undefined;
+      const fallbackBinding = (sessionID: string) =>
+        sessionProfileBridge?.effectiveBinding(sessionID) ??
+        sessionPresets?.peek(sessionID);
       const pinBoundSessionChains = (sessionID: string) => {
-        const presets = sessionPresets;
-        const profiles = sessionProfileBridge;
-        if (!presets || !profiles) return;
-        const record =
-          profiles.effectiveBinding(sessionID) ?? presets.peek(sessionID);
+        const record = fallbackBinding(sessionID);
+        const execution = record?.execution ?? record?.bundle;
+        const explicit =
+          record?.explicitLaunch !== undefined || record?.explicitModel;
         pinSessionChainsHook['v2.pinSessionChains']?.(
           sessionID,
-          record?.explicitModel
-            ? {}
-            : (record?.execution ?? record?.bundle)?.chains,
-          record?.explicitModel
-            ? false
-            : (record?.execution ?? record?.bundle)?.fallbackEnabled,
+          explicit ? {} : execution?.chains,
+          explicit ? false : execution?.fallbackEnabled,
         );
       };
       if (presetRoutingEnabled) {
         const presets = sessionPresets;
         if (!presets) throw new Error('Session preset routing unavailable');
+        if (presets.available)
+          pinSessionChainsHook['v2.setFallbackPolicyLoader']?.(
+            presets.loadFallbackBinding,
+            (sessionID) => {
+              const record = fallbackBinding(sessionID);
+              const launch = record?.explicitLaunch;
+              if (launch === undefined && !record?.explicitModel) return;
+              const execution = record?.execution ?? record?.bundle;
+              return launch &&
+                pluginAgents.has(launch.agent) &&
+                execution?.fallbackEnabled
+                ? { ...launch, entries: execution.chains[launch.agent] ?? [] }
+                : false;
+            },
+          );
         const { modelExistsInCatalog } = await import(
           '../utils/model-image-capability'
         );
@@ -3724,12 +3734,29 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             const reg = await (
               ctx.session.hook as unknown as (
                 name: 'retry',
-                cb: (event: never) => Promise<void>,
+                cb: (
+                  event: Parameters<
+                    ForegroundFallbackManager['handleV2Retry']
+                  >[0],
+                ) => Promise<void>,
               ) => ReturnType<V2Context['session']['hook']>
             )('retry', (event) =>
-              retryHook(event, (id, model) =>
-                switchModel.call(ctx.session, { sessionID: id, model }),
-              ),
+              retryHook(event, async (id, model, operation) => {
+                const select = () =>
+                  switchModel.call(ctx.session, { sessionID: id, model });
+                if (!operation) return select();
+                const presets = sessionPresets;
+                if (!presets)
+                  throw new Error('Session fallback binding unavailable');
+                await presets.switchLaunchModel(
+                  id,
+                  event.model,
+                  model,
+                  select,
+                  operation.canAdvance,
+                  operation.signal,
+                );
+              }),
             );
             disposers.push(() => reg.dispose());
             log('[v2] retry hook registered');
