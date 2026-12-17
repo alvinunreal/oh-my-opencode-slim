@@ -1689,6 +1689,60 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     expect(toastCall?.body?.message).toContain('openai');
   });
 
+  test('relay 404 "Resource not found" switches model through the v2 retry path without a provider-wide skip', async () => {
+    const manager = new ForegroundFallbackManager(
+      makeOptions({
+        chains: { oracle: ['relay/model-a', 'relay/model-b', 'other/model-c'] },
+        maxRetries: 0,
+      }),
+    );
+    const switchModel = mock(async () => {});
+    const retry = {
+      sessionID: 'sess-relay-404',
+      agent: 'oracle',
+      model: { providerID: 'relay', id: 'model-a' },
+      error: {
+        status: 404,
+        data: {
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      },
+      decision: { retry: false } as { retry: boolean; delay?: number },
+    };
+    await manager.handleV2Retry(retry, switchModel);
+
+    // Request scope: only the rejected model is skipped, the same relay's
+    // next model is still tried instead of silently jumping providers.
+    expect(switchModel).toHaveBeenCalledTimes(1);
+    expect(switchModel).toHaveBeenCalledWith('sess-relay-404', {
+      providerID: 'relay',
+      id: 'model-b',
+    });
+    expect(retry.decision.retry).toBe(true);
+  });
+
+  test('bare 404 "Not Found" does not switch models through the v2 retry path', async () => {
+    const manager = new ForegroundFallbackManager(
+      makeOptions({
+        chains: { oracle: ['relay/model-a', 'relay/model-b'] },
+        maxRetries: 0,
+      }),
+    );
+    const switchModel = mock(async () => {});
+    const retry = {
+      sessionID: 'sess-bare-404',
+      agent: 'oracle',
+      model: { providerID: 'relay', id: 'model-a' },
+      error: { status: 404, message: 'Not Found' },
+      decision: { retry: false },
+    };
+    await manager.handleV2Retry(retry, switchModel);
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(retry.decision.retry).toBe(false);
+  });
+
   test('falls back from an out-of-chain live model to the configured chain head', async () => {
     const manager = new ForegroundFallbackManager(
       makeOptions({
