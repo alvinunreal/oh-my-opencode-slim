@@ -2280,7 +2280,10 @@ describe('clickable sidebar sessions', () => {
     const [sessionID, setSessionID] = createSignal(opts.sessionID);
     const dispose = await tuiPlugin.setup({
       location: { directory: opts.projectDir },
-      data: opts.data,
+      data: {
+        ...opts.data,
+        location: { model: { list: () => [], sync: async () => {} } },
+      },
       renderer: {
         requestRender: () => {
           didRefresh();
@@ -2306,6 +2309,12 @@ describe('clickable sidebar sessions', () => {
         warning: '#ffcc00',
       },
       ui: {
+        dialog: {
+          select: async () => undefined,
+          prompt: async () => undefined,
+          confirm: async () => undefined,
+        },
+        toast: { show: () => {} },
         ...(opts.forceSelectedModel
           ? {
               model: {
@@ -3956,7 +3965,7 @@ describe('clickable sidebar sessions', () => {
         }
       }
     }
-    // Session-preset baseline: one preset row; a differing session binding
+    // Native 2.6 dialogs keep the preset row clickable; a differing binding
     // renders inline as `<session> · default <name>`.
     // Review updates with OMO_REVIEW_SIDEBAR_FRAMES=1 bun test src/tui.test.ts
     // -t 'sidebar frame text and colors remain byte-identical'; inspect frames

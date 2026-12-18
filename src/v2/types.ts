@@ -22,8 +22,7 @@ export interface V2AgentDraft {
  * only promotes `codemode === false` tools to direct model-visible tool
  * definitions — everything else is reachable only inside the `execute`
  * tool's confined JS runtime, so session tool catalogs yield
- * `Unknown tool: <name>` even though registration succeeded. The field
- * is additive: hosts that don't recognize the field ignore it. */
+ * `Unknown tool: <name>` even though registration succeeded. */
 interface V2ToolOptions {
   codemode?: boolean;
   namespace?: string;
@@ -84,12 +83,8 @@ export interface V2SessionContextEvent {
   readonly sessionID: string;
   readonly agent: string;
   readonly model: Record<string, unknown>;
-  /** Mutable request options (official `SessionContext.options`): typed
-   * generation settings (e.g. `temperature`) and arbitrary provider options.
-   * The runtime-profile bridge applies captured child profiles here — it
-   * never touches `system`, `messages`, or `tools`. Optional: reduced hosts
-   * may omit the record. */
-  options?: Record<string, unknown>;
+  /** Mutable request options; runtime profiles are applied here. */
+  options: Record<string, unknown>;
   system: Array<{ type: 'text'; text: string }>;
   messages: Array<{
     id?: string;
@@ -203,7 +198,7 @@ interface V2PermissionRequest {
   readonly resources: readonly string[];
   readonly message?: string;
 }
-/** v2 mcp transform draft (used after capability probing; RemoteConfig
+/** v2 mcp transform draft (RemoteConfig
  * shape see packages/schema/src/mcp.ts — no `enabled`, it uses
  * `disabled?: boolean`; the name is the map key, not in the config). */
 interface V2McpDraft {
@@ -250,7 +245,7 @@ interface V2EventSubscribeOptions {
 }
 
 export interface V2Context {
-  readonly rpc?: {
+  readonly rpc: {
     readonly register: (
       definition: typeof sessionPresetRpc,
       handlers: V2SessionPresetRpcHandlers,
@@ -258,8 +253,8 @@ export interface V2Context {
   };
   readonly app: { readonly name: string; readonly version: string };
   readonly options: Record<string, unknown>;
-  /** Host location (probe before use; fall back to process.cwd()). */
-  readonly location?: {
+  /** Host project location. */
+  readonly location: {
     directory: string;
     workspaceID?: string;
     project: { id: string; directory: string; canonical: string };
@@ -281,14 +276,12 @@ export interface V2Context {
     transform(cb: (draft: V2CommandDraft) => void): Promise<V2Registration>;
     list(): Promise<unknown>;
   };
-  /** v2 model registry domain (`ctx.model`) — runtime-probed; older hosts
-   * expose no domain and callers must degrade. `list()` resolves the full
-   * catalog ⊕ config view with per-model capabilities. */
-  readonly model?: {
-    readonly list?: (input?: unknown) => Promise<unknown>;
+  /** Host model registry; `list()` resolves catalog and config capabilities. */
+  readonly model: {
+    readonly list: (input?: unknown) => Promise<unknown>;
   };
-  skill?: {
-    list?: () => Promise<unknown>;
+  skill: {
+    list: () => Promise<unknown>;
     transform(
       cb: (draft: {
         add(skill: unknown): void;
@@ -306,15 +299,14 @@ export interface V2Context {
       cb: (event: V2SessionContextEvent) => Promise<void>,
     ): Promise<V2Registration>;
     /** v2 session.prompt hook — once per admitted input (see
-     * V2SessionPromptEvent). Older v2 hosts reject the name; callers must
-     * keep a fallback path. */
+     * V2SessionPromptEvent). */
     hook(
       name: 'prompt',
       cb: (event: V2SessionPromptEvent) => Promise<void>,
     ): Promise<V2Registration>;
     /** v2 session.model.request hook — per provider request with mutable
      * `headers` (see V2SessionModelRequestEvent; the v1 `chat.headers`
-     * equivalent). Older v2 hosts reject the name; callers must degrade. */
+     * equivalent). */
     hook(
       name: 'model.request',
       cb: (event: V2SessionModelRequestEvent) => Promise<void>,
@@ -332,59 +324,46 @@ export interface V2Context {
       name: 'generate',
       cb: (event: V2SessionContextEvent) => Promise<void>,
     ): Promise<V2Registration>;
-    /** v2 session.get — SessionInfo by id (runtime-probed). */
-    get?(
+    /** v2 session.get — SessionInfo by id. */
+    get(
       input: { sessionID: string },
       options?: { signal?: AbortSignal },
     ): Promise<unknown>;
-    /** Wait for the session agent loop to become idle (runtime-probed). */
-    wait?(
+    /** Wait for the session agent loop to become idle. */
+    wait(
       input: { sessionID: string },
       options?: { signal?: AbortSignal },
     ): Promise<void>;
-    /** v2.1 session.list — cursor-paginated listing (runtime-probed).
-     * Root-only listing uses a real null. Cursors retain their filters. */
-    list?(input: {
+    /** Cursor-paginated listing; cursors retain their filters. */
+    list(input: {
       directory?: string;
       parentID?: string | null;
       limit?: number;
       cursor?: string;
     }): Promise<unknown>;
     /** v2 session.interrupt — `resume: false` aborts the active run. */
-    interrupt?(input: {
-      sessionID: string;
-      resume?: boolean;
-    }): Promise<unknown>;
+    interrupt(input: { sessionID: string; resume?: boolean }): Promise<unknown>;
     /** v2 session.update ({sessionID, title?, permissions?}) — sets the
      * session title and/or REPLACES the session-scoped rule list (see
      * createPermissionRulesBridge in setup.ts). */
-    update?(input: {
+    update(input: {
       sessionID: string;
       title?: string;
       permissions?: V2PermissionRule[];
     }): Promise<unknown>;
     /** v2 session.switchModel — v2 prompts carry no model, so a model
-     * change must precede the prompt (runtime-probed). */
-    switchModel?(input: {
+     * change must precede the prompt. */
+    switchModel(input: {
       sessionID: string;
       model: { id: string; providerID: string; variant?: string };
     }): Promise<unknown>;
     /** v2 session.context — active context, truncated by completed compaction. */
-    context?(
+    context(
       input: { sessionID: string },
       options?: { signal?: AbortSignal },
     ): Promise<Array<Record<string, unknown>>>;
-    /** v2 session.messages — paginated projected messages (runtime-probed).
-     * `order: 'desc'` + `limit` yields the LAST N items newest-first;
-     * callers reverse for the v1 ascending shape. */
-    messages?(input: {
-      sessionID: string;
-      limit?: number;
-      order?: 'asc' | 'desc';
-      cursor?: string;
-    }): Promise<unknown>;
     /** v2 session.prompt subset used here; resume:false admits without waking. */
-    prompt?(input: {
+    prompt(input: {
       sessionID: string;
       id?: string;
       text: string;
@@ -396,7 +375,7 @@ export interface V2Context {
     /** v2 session.synthetic — like prompt but not persisted as user
      * input. `delivery` routes the inbox entry ("steer" | "queue");
      * `resume: false` admits the input WITHOUT waking the session. */
-    synthetic?(input: {
+    synthetic(input: {
       sessionID: string;
       id?: string;
       text: string;
@@ -406,7 +385,7 @@ export interface V2Context {
       resume?: boolean;
     }): Promise<unknown>;
     /** v2 session.switchAgent ({sessionID, agent}). */
-    switchAgent?(input: Record<string, unknown>): Promise<unknown>;
+    switchAgent(input: Record<string, unknown>): Promise<unknown>;
   };
   event: {
     /** v2 event stream. Optional native `types` filter (host
@@ -418,15 +397,13 @@ export interface V2Context {
       options?: V2EventSubscribeOptions,
     ): AsyncIterable<Record<string, unknown>>;
   };
-  permission?: {
-    list?(input: {
-      sessionID: string;
-    }): Promise<readonly V2PermissionRequest[]>;
-    get?(input: {
+  permission: {
+    list(input: { sessionID: string }): Promise<readonly V2PermissionRequest[]>;
+    get(input: {
       sessionID: string;
       requestID: string;
     }): Promise<V2PermissionRequest>;
-    assert?(input: {
+    assert(input: {
       sessionID: string;
       agent?: string;
       action: string;
@@ -442,11 +419,8 @@ export interface V2Context {
       message?: string;
     }): Promise<unknown>;
   };
-  /** v2 storage domain (runtime-probed optional, like session.list —
-   * hosts without it keep plugin state process-local). Mirrors the
-   * upstream StorageDomain subset: `scan` is cursor-paginated via the
-   * optional `next` field. Values are JSON. */
-  readonly storage?: {
+  /** Host-owned plugin storage. */
+  readonly storage: {
     get(key: string): Promise<unknown>;
     set(key: string, value: unknown): Promise<void>;
     remove(key: string): Promise<void>;
@@ -455,15 +429,13 @@ export interface V2Context {
       next?: string;
     }>;
   };
-  /** v2 mcp domain (present on hosts ≥ #45408; probe before use). */
-  mcp?: {
+  mcp: {
     transform(cb: (draft: V2McpDraft) => void): Promise<V2Registration>;
     reload(): Promise<void>;
   };
 }
 
-/** The v2 session domain (context hook + runtime-probed methods), declared
- * once so adapters share the exact shape. */
+/** Session methods consumed by the v2 adapter. */
 export type V2Session = V2Context['session'];
 
 export type V2Cleanup = () => Promise<void> | void;

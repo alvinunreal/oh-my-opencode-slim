@@ -319,7 +319,9 @@ describe('ensureAdmission', () => {
 
   test('a continuation the host does not know reports absence, not a failure', async () => {
     const h = makeHarness();
-    // Advisory lookup must let the native host own its missing-ID refusal.
+    // The OpenCode 2.6 promise adapter throws its public SessionNotFoundError
+    // for an unknown id; surfacing it from the advisory lookup would reject
+    // the tool call before the host's own refusal can own the wording.
     h.setGetResponse(Promise.reject(publicSessionNotFound('ses_unused')));
     // Absent identity, so the caller keeps its own agent and the host's own
     // lookup owns the refusal wording.
@@ -336,6 +338,20 @@ describe('ensureAdmission', () => {
     );
     await expect(h.presets.ensureAdmission('ses_child')).rejects.toThrow(
       'host unavailable',
+    );
+  });
+
+  test('a cancelled continuation identity read still rejects', async () => {
+    const h = makeHarness();
+    h.setGetResponse(
+      Promise.reject(
+        Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError',
+        }),
+      ),
+    );
+    await expect(h.presets.ensureAdmission('ses_child')).rejects.toThrow(
+      'The operation was aborted',
     );
   });
 
@@ -371,7 +387,11 @@ describe('ensureAdmission', () => {
     // bindChild is strict: the parent link is verified, never inferred.
     await expect(
       h.presets.bindChild('ses_unused', 'root-1', BUNDLE),
-    ).rejects.toMatchObject({ _tag: 'SessionNotFoundError' });
+    ).rejects.toMatchObject({
+      _tag: 'SessionNotFoundError',
+      sessionID: 'ses_unused',
+      message: 'Session not found: ses_unused',
+    });
     expect([...h.storage.keys()]).toEqual([]);
   });
 });

@@ -31,7 +31,17 @@ describe('diagnostic tail and transcript', () => {
 
   test('real v2 compacted context reports omitted maintenance messages', async () => {
     const input = buildPluginInput({
+      app: { name: 'opencode', version: '2.6.0' },
+      location: { directory: '/test' },
+      model: { list: async () => ({ data: [] }) },
+      permission: {
+        list: async () => [],
+        get: async () => undefined,
+        reply: async () => {},
+        assert: async () => {},
+      },
       session: {
+        get: async () => undefined,
         context: async () => [
           { id: 'input', type: 'user', time: 10, content: [] },
           { id: 'compact', type: 'compaction', status: 'completed' },
@@ -42,6 +52,14 @@ describe('diagnostic tail and transcript', () => {
             content: [{ type: 'text', text: 'partial work' }],
           },
         ],
+        list: async () => ({ data: [], cursor: {} }),
+        prompt: async () => ({}),
+        synthetic: async () => ({}),
+        interrupt: async () => {},
+        wait: async () => {},
+        update: async () => {},
+        switchModel: async () => {},
+        switchAgent: async () => {},
       },
     } as unknown as V2Context);
     const transcript = await fetchChildTranscript(

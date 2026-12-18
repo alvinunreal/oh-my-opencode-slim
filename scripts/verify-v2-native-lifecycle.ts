@@ -280,10 +280,8 @@ function createModel() {
         body.model === 'backup' &&
         transcript.includes('REFUSAL_CHILD_PROMPT')
       ) {
-        // Second model in the chain also refuses: each new refusal must be
-        // allowed to advance rather than escape to the parent. In 2.5.0 a
-        // content-filter retry re-sends the original request; identify this
-        // fixture by its original prompt rather than a continuation reminder.
+        // Identify retries by the original prompt; each refusal must advance
+        // the model chain without escaping to the parent.
         requests.push({ body });
         return response({ text: '', finish: 'content_filter' }, 'refusal');
       }
@@ -2692,103 +2690,97 @@ async function councilAndObserver(
         return { attachmentRelayed: true, imageInObserverRequest: true, tools };
       },
     );
-    const [major, minor] = HOST_VERSION.split('.').map(Number);
-    if (major > 2 || (major === 2 && minor >= 6)) {
-      await checkCase(
-        results,
-        'off: OpenCode 2.6 default depth allows native Explorer to delegate Observer',
-        async () => {
-          const parent = await createParent('Observer at native depth two');
-          const file = path.join(host.workspace, 'observer-depth.png');
-          await writeFile(
-            file,
-            await Bun.file(path.join(REPO, 'img/ping.png')).bytes(),
-          );
-          const observerPlan = model.plan('child', [
-            { tool: 'read', input: { path: file } },
-            { text: 'NESTED_OBSERVER_READ_COMPLETE' },
-          ]);
-          const explorerPlan = model.plan('child', [
-            {
-              tool: 'subagent',
-              input: {
-                agent: 'observer',
-                description: 'Read image evidence',
-                prompt: `${observerPlan}\nRead ${file} and report visible text.`,
-              },
+    await checkCase(
+      results,
+      'off: default depth allows Slim Explorer to delegate Observer',
+      async () => {
+        const parent = await createParent('Observer at native depth two');
+        const file = path.join(host.workspace, 'observer-depth.png');
+        await writeFile(
+          file,
+          await Bun.file(path.join(REPO, 'img/ping.png')).bytes(),
+        );
+        const observerPlan = model.plan('child', [
+          { tool: 'read', input: { path: file } },
+          { text: 'NESTED_OBSERVER_READ_COMPLETE' },
+        ]);
+        const explorerPlan = model.plan('child', [
+          {
+            tool: 'subagent',
+            input: {
+              agent: 'observer',
+              description: 'Read image evidence',
+              prompt: `${observerPlan}\nRead ${file} and report visible text.`,
             },
-            { text: 'NESTED_EXPLORER_COMPLETE' },
-          ]);
-          assert(
-            !Object.hasOwn(nativeConfig, 'experimental'),
-            'The 2.6 depth case must use host defaults, not a depth override',
-          );
-          const requestOffset = model.requests.length;
-          await host.runTools(
-            parent.id,
-            [
-              subagent(
-                `${explorerPlan}\nDelegate reading ${file} to Observer.`,
-                { agent: 'explorer' },
-              ),
-            ],
-            'NESTED_OBSERVER_DELIVERY_COMPLETE',
-          );
-          const explorer = await poll('native Explorer child', async () =>
-            host
-              .children(parent.id)
-              .find((entry) => entry.agent === 'explorer'),
-          );
-          const observer = await poll('nested Observer child', async () =>
-            host
-              .children(String(explorer.id))
-              .find((entry) => entry.agent === 'observer'),
-          );
-          await host.contains(
-            String(observer.id),
-            'NESTED_OBSERVER_READ_COMPLETE',
-          );
-          await host.idle(String(observer.id));
-          await host.contains(String(explorer.id), 'NESTED_EXPLORER_COMPLETE');
-          await host.idle(String(explorer.id));
-          const requests = model.requests.slice(requestOffset);
-          const observerRequest = requests.find(
-            ({ plan, index }) =>
-              plan === observerPlan.slice(9, -1) && index === 1,
-          );
-          assert(observerRequest, 'Observer did not continue after its read');
-          assert.match(
-            JSON.stringify(observerRequest.body.messages),
-            /data:image\/png;base64,/,
-            'Native Observer read did not attach the PNG to its model request',
-          );
-          const explorerTools = requests.find(
-            ({ plan, index }) =>
-              plan === explorerPlan.slice(9, -1) && index === 0,
-          )?.body.tools;
-          assert(
-            explorerTools?.some((tool) => tool.function?.name === 'subagent'),
-            'Explorer did not receive the native subagent tool',
-          );
-          const observerTools = requests.find(
-            ({ plan, index }) =>
-              plan === observerPlan.slice(9, -1) && index === 0,
-          )?.body.tools;
-          assert(
-            observerTools?.some((tool) => tool.function?.name === 'read') &&
-              !observerTools.some((tool) => tool.function?.name === 'subagent'),
-            'Observer must read images without gaining nested dispatch',
-          );
-          return {
-            parentAgent: 'build',
-            childAgents: ['explorer', 'observer'],
-            depthOverride: false,
-            observerReadsImage: true,
-            observerCanDelegate: false,
-          };
-        },
-      );
-    }
+          },
+          { text: 'NESTED_EXPLORER_COMPLETE' },
+        ]);
+        assert(
+          !Object.hasOwn(nativeConfig, 'experimental'),
+          'Observer delegation must use the host default depth',
+        );
+        const requestOffset = model.requests.length;
+        await host.runTools(
+          parent.id,
+          [
+            subagent(`${explorerPlan}\nDelegate reading ${file} to Observer.`, {
+              agent: 'explorer',
+            }),
+          ],
+          'NESTED_OBSERVER_DELIVERY_COMPLETE',
+        );
+        const explorer = await poll('Slim Explorer child', async () =>
+          host.children(parent.id).find((entry) => entry.agent === 'explorer'),
+        );
+        const observer = await poll('nested Observer child', async () =>
+          host
+            .children(String(explorer.id))
+            .find((entry) => entry.agent === 'observer'),
+        );
+        await host.contains(
+          String(observer.id),
+          'NESTED_OBSERVER_READ_COMPLETE',
+        );
+        await host.idle(String(observer.id));
+        await host.contains(String(explorer.id), 'NESTED_EXPLORER_COMPLETE');
+        await host.idle(String(explorer.id));
+        const requests = model.requests.slice(requestOffset);
+        const observerRequest = requests.find(
+          ({ plan, index }) =>
+            plan === observerPlan.slice(9, -1) && index === 1,
+        );
+        assert(observerRequest, 'Observer did not continue after its read');
+        assert.match(
+          JSON.stringify(observerRequest.body.messages),
+          /data:image\/png;base64,/,
+          'Native Observer read did not attach the PNG to its model request',
+        );
+        const explorerTools = requests.find(
+          ({ plan, index }) =>
+            plan === explorerPlan.slice(9, -1) && index === 0,
+        )?.body.tools;
+        assert(
+          explorerTools?.some((tool) => tool.function?.name === 'subagent'),
+          'Explorer did not receive the native subagent tool',
+        );
+        const observerTools = requests.find(
+          ({ plan, index }) =>
+            plan === observerPlan.slice(9, -1) && index === 0,
+        )?.body.tools;
+        assert(
+          observerTools?.some((tool) => tool.function?.name === 'read') &&
+            !observerTools.some((tool) => tool.function?.name === 'subagent'),
+          'Observer must read images without gaining nested dispatch',
+        );
+        return {
+          parentAgent: 'build',
+          childAgents: ['explorer', 'observer'],
+          depthOverride: false,
+          observerReadsImage: true,
+          observerCanDelegate: false,
+        };
+      },
+    );
   } finally {
     await host.stop();
   }
@@ -3061,8 +3053,6 @@ async function refusalFallback(
         await host.contains(childID, 'CHILD_FALLBACK_DONE');
         await host.idle(childID);
         // Each refusal continued exactly once: one request per chain model.
-        // A 2.5.0 content-filter retry re-sends the original request instead
-        // of a synthetic continuation, so model identity carries the chain.
         const chain = model.requests
           .slice(requestOffset)
           .filter(
@@ -3078,17 +3068,13 @@ async function refusalFallback(
             1,
             `${id} was not continued exactly once`,
           );
-        // Zero-output retries in 2.5.0 retain the assistant and publish a
-        // retry event, not a failed step. Count the native refusal evidence
-        // in either form; duplicate events still fail the exact-count check.
+        // Zero-output content-filter refusals publish native retry events.
         const refusals = host.events.filter((event) => {
           const props = object(event.data);
           return (
             props.sessionID === childID &&
-            ((event.type === 'session.step.failed' &&
-              props.finish === 'content-filter') ||
-              (event.type === 'session.retry.scheduled' &&
-                object(props.error).type === 'provider.content-filter'))
+            event.type === 'session.retry.scheduled' &&
+            object(props.error).type === 'provider.content-filter'
           );
         });
         assert.equal(
@@ -3541,7 +3527,7 @@ async function main() {
       'Omitted background, explicit same-ID follow-ups, and direct child prompts are exercised in every requested mode; the host always returns a running background child.',
       'Direct-prompt later-period coverage holds the parent model call and asserts no host Job outbox row exists while the direct prompt runs, then checks the host subagent metadata on the single completion admission.',
       'Progress report real-host coverage proves idle-parent wake and reports held during the parent final step; interrupted and form-waiting parents are not exercised on a real host.',
-      'Refusal fallback coverage uses native mode with a three-model chain: exactly two consecutive content-filter refusals are asserted from native step-failure/retry events, each chain model is called once, and the single completion admission must carry host subagent metadata rather than a Slim duplicate.',
+      'Refusal fallback coverage uses native mode with a three-model chain: exactly two consecutive content-filter refusals are asserted from native retry events, each chain model is called once, and the single completion admission must carry host subagent metadata rather than a Slim duplicate.',
       `The harness asserts OpenCode ${HOST_VERSION} exactly; point V2_LIFECYCLE_HOST at a ${HOST_VERSION} binary.`,
       'Terminal-but-not-yet-admitted crash and admitted-but-unconsumed restart windows need a deterministic host-side fault seam. No host DB mutations or plugin recovery are used to fabricate those states.',
       ...(options.restart === 'none' || !options.modes.includes('native')

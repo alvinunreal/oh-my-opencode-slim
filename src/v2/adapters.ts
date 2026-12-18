@@ -109,7 +109,7 @@ export function adaptTool(
   v1Tool: Record<string, unknown>,
   directory: string,
   inputSchema: unknown,
-  permission?: Pick<NonNullable<V2Context['permission']>, 'assert'>,
+  permission: Pick<V2Context['permission'], 'assert'>,
   session?: Pick<V2Context['session'], 'get'>,
 ): V2ToolDefinition {
   const description =
@@ -127,8 +127,7 @@ export function adaptTool(
     // v2's Tool.snapshot() only turns `codemode: false` tools into direct
     // model-visible tool definitions. Without this flag the tool registers
     // cleanly but is confined to the `execute` tool's JS runtime — session
-    // tool catalogs then yield `Unknown tool: <name>`. Additive field;
-    // hosts that don't recognize the field ignore it.
+    // tool catalogs then yield `Unknown tool: <name>`.
     options: { codemode: false },
     execute: async (input: unknown, context: unknown) => {
       if (!execute) return { output: {} };
@@ -192,16 +191,6 @@ export function adaptTool(
           always: string[];
           metadata: Record<string, unknown>;
         }) {
-          // `permission.assert` landed in OpenCode v2.0.29; older supported
-          // hosts have no per-call authorization surface, so keep the
-          // pre-assert behavior there instead of breaking the tool.
-          if (!permission?.assert) {
-            log('[v2][tool] permission.assert unavailable; ask not enforced', {
-              tool: name,
-              permission: request.permission,
-            });
-            return;
-          }
           await permission.assert({
             sessionID: ctx.sessionID ?? '',
             agent: ctx.agent,

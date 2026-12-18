@@ -57,34 +57,31 @@ interface V2KeymapCommand {
 }
 
 /** A `ui.slot` render runs under the host's Keymap.Provider. */
-type V2SlotApi = (claim: {
-  append: string;
-  render: () => null;
-}) => (() => void) | undefined;
+type V2SlotApi = (claim: { append: string; render: () => null }) => () => void;
 
 /**
  * v2 TUI preset surface. Complements the sidebar context that `../tui`
- * mirrors (location/renderer/theme/ui.slot/ui.router); hosts may provide
- * either or both, so every field is optional and capability-guarded.
+ * mirrors (location/renderer/theme/ui.slot/ui.router); the 2.6 TUI contract
+ * requires the native router, session list, keymap and slot surfaces.
  */
 export interface V2PresetTuiContext extends V2PresetManagerContext {
-  data?: V2PresetManagerContext['data'] & {
-    session?: HostSessionViews['session'] & {
-      list?: () => Array<{
+  data: V2PresetManagerContext['data'] & {
+    session: HostSessionViews['session'] & {
+      list: () => Array<{
         id?: string;
         parentID?: string;
         time?: { created?: number };
       }>;
     };
   };
-  ui?: V2PresetUiSurface & {
-    router?: {
-      current?: () => unknown;
-      navigate?: (destination: { type: 'session'; sessionID: string }) => void;
+  ui: V2PresetUiSurface & {
+    router: {
+      current: () => TuiRouteView;
+      navigate: (destination: { type: 'session'; sessionID: string }) => void;
     };
-    slot?: V2SlotApi;
+    slot: V2SlotApi;
   };
-  keymap?: {
+  keymap: {
     layer: (
       layer: () => {
         mode?: string;
@@ -105,8 +102,7 @@ const PRESET_APP_SLOT = 'app';
 
 /** The session the current route shows; undefined on the home screen. */
 function currentSessionID(ctx: V2PresetTuiContext): string | undefined {
-  const route = ctx.ui?.router?.current?.() as TuiRouteView | undefined;
-  return route ? resolveRouteSessionId(route) : undefined;
+  return resolveRouteSessionId(ctx.ui.router.current());
 }
 
 /**
@@ -127,10 +123,7 @@ export async function runPresetFlow(
 ): Promise<void> {
   const directory = ctx.location?.directory ?? process.cwd();
   const toast = (message: string) => {
-    const toastApi = ctx.ui?.toast;
-    if (toastApi && typeof toastApi.show === 'function') {
-      toastApi.show({ message });
-    }
+    ctx.ui.toast.show({ message });
   };
   try {
     const requested = presetArg?.trim();
@@ -217,15 +210,7 @@ function buildPresetLayer(
  * Targets come from the host session overlay on the tui-state snapshot;
  * interrupts go through the shared `src/tui-kill.ts` helper.
  */
-function buildKillAllCommand(
-  ctx: V2PresetTuiContext & {
-    client?: unknown;
-    ui?: {
-      router?: { current?: () => unknown };
-      toast?: { show?: (toast: { message: string }) => void };
-    };
-  },
-): V2KeymapCommand {
+function buildKillAllCommand(ctx: V2PresetTuiContext): V2KeymapCommand {
   return {
     id: KILL_ALL_COMMAND_ID,
     title: 'OMO: kill all running subagents',
@@ -259,24 +244,20 @@ function buildOpenSubagentCommand(ctx: V2PresetTuiContext): V2KeymapCommand {
 
 /** Navigates to the newest child of the displayed session; never throws. */
 async function runOpenSubagentFlow(ctx: V2PresetTuiContext): Promise<void> {
-  const toast = (message: string) => ctx.ui?.toast?.show?.({ message });
+  const toast = (message: string) => ctx.ui.toast.show({ message });
   try {
-    const route = ctx.ui?.router?.current?.() as TuiRouteView | undefined;
-    const visible = route ? resolveRouteSessionId(route) : undefined;
+    const visible = resolveRouteSessionId(ctx.ui.router.current());
     if (visible === undefined) {
       toast('No session is displayed.');
       return;
     }
-    const children = (ctx.data?.session?.list?.() ?? [])
+    const children = ctx.data.session
+      .list()
       .filter((entry) => entry.parentID === visible)
       .sort((a, b) => (b.time?.created ?? 0) - (a.time?.created ?? 0));
     const child = children[0];
     if (!child || typeof child.id !== 'string') {
       toast('No subagent session found for this conversation.');
-      return;
-    }
-    if (!ctx.ui?.router?.navigate) {
-      toast('Session navigation is unavailable.');
       return;
     }
     ctx.ui.router.navigate({ type: 'session', sessionID: child.id });
@@ -291,28 +272,27 @@ async function runOpenSubagentFlow(ctx: V2PresetTuiContext): Promise<void> {
 async function runKillAllFlow(ctx: {
   client?: unknown;
   location?: { directory: string };
-  data?: { session?: HostSessionViews['session'] };
-  ui?: {
-    router?: { current?: () => unknown };
-    toast?: { show?: (toast: { message: string }) => void };
+  data: { session: HostSessionViews['session'] };
+  ui: {
+    router: { current: () => TuiRouteView };
+    toast: { show: (toast: { message: string }) => void };
   };
 }): Promise<void> {
   try {
     const directory = ctx.location?.directory ?? process.cwd();
-    const route = ctx.ui?.router?.current?.() as TuiRouteView | undefined;
-    const visible = route ? resolveRouteSessionId(route) : undefined;
+    const visible = resolveRouteSessionId(ctx.ui.router.current());
     const snapshot = overlayHostSessions(
       readTuiSnapshot(directory),
-      { visibleSessionID: visible, session: ctx.data?.session },
+      { visibleSessionID: visible, session: ctx.data.session },
       0,
     );
     const result = await killAllRunningSubagents(ctx.client, snapshot, visible);
-    ctx.ui?.toast?.show?.({
+    ctx.ui.toast.show({
       message: killAllSummaryMessage(result),
     });
   } catch (err) {
     log('[v2][tui] kill-all flow failed', String(err));
-    ctx.ui?.toast?.show?.({ message: 'Kill-all failed.' });
+    ctx.ui.toast.show({ message: 'Kill-all failed.' });
   }
 }
 
@@ -410,31 +390,22 @@ export async function runSetup(
       gatesRead.gates,
     );
 
-    const slotApi = (ctx.ui as { slot?: V2SlotApi } | undefined)?.slot;
-    if (typeof slotApi !== 'function') {
-      log('[v2][tui] ui.slot unavailable; /preset disabled on this build');
-    } else {
-      try {
-        const disposeSlot = slotApi({
+    try {
+      disposers.push(
+        ctx.ui.slot({
           append: PRESET_APP_SLOT,
           render: () => {
-            if (typeof ctx.keymap?.layer === 'function') {
-              try {
-                ctx.keymap.layer(buildPresetLayer(ctx, gates));
-              } catch (err) {
-                log('[v2][tui] keymap.layer failed', String(err));
-              }
+            try {
+              ctx.keymap.layer(buildPresetLayer(ctx, gates));
+            } catch (err) {
+              log('[v2][tui] keymap.layer failed', String(err));
             }
             return null;
           },
-        });
-        if (typeof disposeSlot === 'function') disposers.push(disposeSlot);
-      } catch (err) {
-        log(
-          '[v2][tui] ui.slot registration failed; /preset disabled',
-          String(err),
-        );
-      }
+        }),
+      );
+    } catch (err) {
+      log('[v2][tui] ui.slot registration failed', String(err));
     }
 
     // Update notice (issue #1655): the server-side checker detects updates

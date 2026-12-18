@@ -7,13 +7,11 @@
  *             Save & Apply)
  *   Level 3 — one agent's model → variant → temperature → options
  *
- * The v2 host exposes promise-based dialogs (`ui.dialog.select/prompt/confirm`)
- * instead of the v1 JSX dialog primitives, so this is a state-machine loop
+ * The 2.6 v2 host exposes promise-based dialogs (`ui.dialog.select/prompt/
+ * confirm`) and a required native toast, so this is a state-machine loop
  * rather than `dialog.replace`. The model list comes from the host's Solid
- * data collection (`data.location.model.list/sync`), with a guarded fallback
- * to the v2 client's `model.list({ location })` when the data layer is not
- * backed (older/reduced hosts); when neither yields models the flow toasts
- * guidance instead of failing.
+ * data collection (`data.location.model.list/sync`); when the catalog is empty
+ * the flow toasts guidance instead of failing.
  *
  * Apply explicitly chooses a scope. Global defaults and definition edits
  * persist to user config and request a refresh for future unbound roots.
@@ -24,8 +22,8 @@
  * A requested config refresh is not a confirmed watcher outcome; session
  * apply succeeds only when the RPC confirms its binding.
  *
- * UI capabilities are mirrored locally and guarded at runtime. The shared
- * RPC contract uses the official v2 plugin package; request options are mirrored.
+ * UI capabilities are required by the 2.6 TUI contract. The shared RPC
+ * contract uses the official v2 plugin package; request options are mirrored.
  */
 import type { AgentOverrideConfig, Preset, PresetDefinition } from '../config';
 import { resolvePreset } from '../config';
@@ -71,7 +69,7 @@ import {
 import { log } from '../utils/logger';
 import { type SessionPresetState, sessionPresetRpc } from './preset-rpc';
 
-// --- v2 host mirror types (subset consumed here, capability-guarded) ---
+// --- v2 host mirror types (subset consumed here) ---
 
 /** One `ui.dialog.select` option as consumed from the v2 host. */
 interface V2PresetDialogOption<Value> {
@@ -101,26 +99,23 @@ interface V2PresetConfirmInput {
   label?: { confirm?: string; cancel?: string };
 }
 
-/** v2 `ui.dialog` subset. Every method is optional: hosts that only expose
- * some of them still render the sidebar, and the manager degrades with a
- * toast instead of throwing. */
+/** v2 `ui.dialog` subset required by the 2.6 TUI contract. */
 interface V2PresetDialogApi {
-  select?: <Value>(
+  select: <Value>(
     options: V2PresetSelectInput<Value>,
   ) => Promise<Value | undefined>;
-  prompt?: (options: V2PresetPromptInput) => Promise<string | undefined>;
-  confirm?: (options: V2PresetConfirmInput) => Promise<boolean | undefined>;
-  alert?: (options: { title: string; message: string }) => Promise<void>;
+  prompt: (options: V2PresetPromptInput) => Promise<string | undefined>;
+  confirm: (options: V2PresetConfirmInput) => Promise<boolean | undefined>;
 }
 
 /** A `ui.toast.show` input (v2 `ToastOptions` subset). */
 interface V2PresetToastInput {
   title?: string;
   message: string;
-  variant?: string;
+  variant?: 'info' | 'success' | 'warning' | 'error';
 }
 interface V2PresetToastApi {
-  show?: (toast: V2PresetToastInput) => void;
+  show: (toast: V2PresetToastInput) => void;
 }
 
 /** One model entry as returned by the host model collection (v2 `ModelInfo`
@@ -132,32 +127,31 @@ interface V2PresetModelInfo {
   variants?: Array<{ id?: string } | string>;
 }
 
-/** v2 `LocationCollection<ModelInfo>` subset (`invalidate` is not needed). */
+/** v2 `LocationCollection<ModelInfo>` subset. `list` may return `undefined`
+ * until a `sync` for the location has completed. */
 interface V2PresetModelCollection {
   list: (location?: unknown) => V2PresetModelInfo[] | undefined;
-  sync?: (location?: unknown) => Promise<void>;
+  sync: (location?: unknown) => Promise<void>;
 }
 
 /** The v2 `ui` surface the manager consumes. */
 export interface V2PresetUiSurface {
-  dialog?: V2PresetDialogApi;
-  toast?: V2PresetToastApi;
+  dialog: V2PresetDialogApi;
+  toast: V2PresetToastApi;
 }
 
-/** Minimal v2 TUI manager context. `client` carries the v2 client for the
- * guarded `model.list` fallback; it is never required. `onConfigChanged` is
- * the host adapter's refresh seam (see `V2LiveRefreshResult`); the manager
- * never reloads the host agent registry itself (session/tool surfaces stay
- * frozen). */
+/** Minimal v2 TUI manager context. `onConfigChanged` is the host adapter's
+ * refresh seam (see `V2LiveRefreshResult`); the manager never reloads the
+ * host agent registry itself (session/tool surfaces stay frozen). */
 export interface V2PresetManagerContext {
   location?: { directory: string };
-  ui?: V2PresetUiSurface;
-  data?: {
-    location?: {
-      model?: V2PresetModelCollection;
+  ui: V2PresetUiSurface;
+  data: {
+    location: {
+      model: V2PresetModelCollection;
     };
   };
-  client?: unknown;
+  client: unknown;
   /** Live route accessor; no session on the home screen. */
   getSessionID?: () => string | undefined;
   /** Whether session-scoped binding are available. */
@@ -192,17 +186,10 @@ const ACTION_BACK = PRESET_ACTION.BACK;
 const ACTION_BASE_PRESET = PRESET_ACTION.BASE_PRESET;
 const ACTION_INHERIT_MODEL = PRESET_ACTION.INHERIT_MODEL;
 
-/** Dialog methods the manager requires; verified once at entry. */
-interface RequiredDialog {
-  select: NonNullable<V2PresetDialogApi['select']>;
-  prompt: NonNullable<V2PresetDialogApi['prompt']>;
-  confirm: NonNullable<V2PresetDialogApi['confirm']>;
-}
-
 interface ManagerRun {
   ctx: V2PresetManagerContext;
   directory: string;
-  dialog: RequiredDialog;
+  dialog: V2PresetDialogApi;
 }
 
 type ApplyTarget =
@@ -220,7 +207,9 @@ export interface V2PresetRpcCallOptions {
 /** Only the server owns session bindings. Never infer them from local config.
  * Exported for the `/preset <name>` fast path, which binds the visible
  * session without the manager UI. */
-export function sessionPresetClient(ctx: V2PresetManagerContext) {
+export function sessionPresetClient(
+  ctx: Pick<V2PresetManagerContext, 'client'>,
+) {
   const client = ctx.client as
     | {
         rpc?: (contract: typeof sessionPresetRpc) => {
@@ -244,7 +233,7 @@ export function sessionPresetClient(ctx: V2PresetManagerContext) {
 }
 
 export async function readSessionPreset(
-  ctx: V2PresetManagerContext,
+  ctx: Pick<V2PresetManagerContext, 'client' | 'location'>,
   sessionID: string,
   directory: string,
 ): Promise<SessionPresetState> {
@@ -382,19 +371,6 @@ type BackPick =
   | { kind: 'back' }
   | { kind: 'dismiss' };
 
-/**
- * True when the host exposes the promise dialogs the manager needs. The
- * sidebar row stays visible but non-clickable when this returns false.
- */
-export function canOpenPresetManagerV2(ctx: V2PresetManagerContext): boolean {
-  const dialog = ctx.ui?.dialog;
-  return (
-    typeof dialog?.select === 'function' &&
-    typeof dialog?.prompt === 'function' &&
-    typeof dialog?.confirm === 'function'
-  );
-}
-
 /** Entry point: open the preset manager at Level 1. Re-reads the config on
  * every level; never throws (failures become a warning toast). */
 export async function openPresetManagerV2(
@@ -402,23 +378,10 @@ export async function openPresetManagerV2(
   directory: string,
 ): Promise<void> {
   try {
-    const dialog = ctx.ui?.dialog;
-    if (!canOpenPresetManagerV2(ctx)) {
-      log(
-        '[v2][preset] ui.dialog select/prompt/confirm unavailable; manager disabled',
-      );
-      toast(
-        ctx,
-        'warning',
-        'Preset manager unavailable',
-        'This host does not expose the TUI dialog API (ui.dialog). Use /preset <name> to switch presets.',
-      );
-      return;
-    }
     await runPresetList({
       ctx,
       directory,
-      dialog: dialog as RequiredDialog,
+      dialog: ctx.ui.dialog,
     });
   } catch (err) {
     log('[v2][preset] manager failed', String(err));
@@ -426,16 +389,15 @@ export async function openPresetManagerV2(
   }
 }
 
-/** Best-effort toast; a missing surface is a no-op, a throwing one is
- * logged. */
+/** Native toast; a throwing host toast is logged without breaking the flow. */
 function toast(
   ctx: V2PresetManagerContext,
-  variant: string,
+  variant: V2PresetToastInput['variant'],
   title: string,
   message: string,
 ): void {
   try {
-    ctx.ui?.toast?.show?.({ variant, title, message });
+    ctx.ui.toast.show({ variant, title, message });
   } catch (err) {
     log('[v2][preset] toast failed', String(err));
   }
@@ -1435,52 +1397,21 @@ async function pickOptions(
   }
 }
 
-/** Fetch the model list through the host data layer, then the guarded
- * `client.model.list({ location })` fallback. Every step is
- * capability-guarded; no surface yields an empty list and the caller toasts
+/** Fetch the model list through the host data collection. A missing
+ * collection or failed sync yields an empty list and the caller toasts
  * guidance. */
 async function fetchModelOptions(run: ManagerRun): Promise<ModelOption[]> {
   const location = run.ctx.location ?? { directory: run.directory };
-
-  const collection = run.ctx.data?.location?.model;
-  let entries: unknown[] | undefined;
-  if (typeof collection?.list === 'function') {
-    entries = collection.list(location);
-    if ((!entries || entries.length === 0) && collection.sync) {
-      // The v2 data collections hydrate lazily: `list` returns undefined
-      // until a `sync` for the location has completed. Hosts that already
-      // hydrated return data directly, so sync only on a miss.
-      try {
-        await collection.sync(location);
-        entries = collection.list(location);
-      } catch (err) {
-        log('[v2][preset] model collection sync failed', String(err));
-      }
-    }
-  }
-
+  const collection = run.ctx.data.location.model;
+  let entries = collection.list(location);
   if (!entries || entries.length === 0) {
-    const client = run.ctx.client as
-      | {
-          model?: {
-            list?: (input: { location?: unknown }) => Promise<unknown>;
-          };
-        }
-      | undefined;
-    if (typeof client?.model?.list === 'function') {
-      try {
-        const response = await client.model.list.call(client.model, {
-          location,
-        });
-        if (Array.isArray(response)) {
-          entries = response;
-        } else {
-          const data = (response as { data?: unknown } | undefined)?.data;
-          if (Array.isArray(data)) entries = data;
-        }
-      } catch (err) {
-        log('[v2][preset] client model list failed', String(err));
-      }
+    // The v2 data collections hydrate lazily: `list` returns undefined
+    // until a `sync` for the location has completed.
+    try {
+      await collection.sync(location);
+      entries = collection.list(location);
+    } catch (err) {
+      log('[v2][preset] model collection sync failed', String(err));
     }
   }
 
