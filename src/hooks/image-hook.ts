@@ -203,13 +203,9 @@ export function processImageAttachments(args: {
   log: (msg: string) => void;
 }): boolean {
   const { messages, workDir, imageRouting, disabledAgents, log } = args;
-
-  // direct mode: never intercept attachments; the orchestrator handles them
-  // inline. @observer remains available for manual delegation.
+  // Direct mode always keeps attachments inline.
   if (imageRouting === 'direct') return false;
-
-  // auto + the turn's model accepts image input: native vision wins — keep
-  // the parts inline and let the model read them directly.
+  // Native vision wins when the host confirms the request model accepts images.
   if (args.modelAcceptsImages === true) return false;
 
   const view = resolveView(args.view, messages);
@@ -229,8 +225,7 @@ export function processImageAttachments(args: {
 
   // One seam for every host shape: v1 file/image data URLs, flat v2 media,
   // and v2.0.14+ Media.Asset instances (live or JSON-replayed). The view is
-  // computed once here and consumed by the save loop below, so each part is
-  // decoded exactly once per transform.
+  // computed once here and memoizes image extraction for the save loop below.
   const messagesWithImages: Array<{
     msg: MessageWithParts;
     imageParts: Array<{ part: unknown; imageView: ImagePartView }>;
@@ -344,7 +339,7 @@ export function processImageAttachments(args: {
     const nudgeSections: string[] = [];
     if (readablePaths.length > 0) {
       nudgeSections.push(
-        `Image saved to:\n${readablePaths.map((p) => `- ${p}`).join('\n')}\nDelegate to @observer with the path(s) and your goal — @observer reads images with its read tool.`,
+        `Image saved to:\n${readablePaths.map((p) => `- ${p}`).join('\n')}\nDelegate to @observer.`,
       );
     }
     if (oversizedPaths.size > 0) {

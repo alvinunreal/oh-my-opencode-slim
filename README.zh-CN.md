@@ -483,7 +483,7 @@ ping all agents
 > **`disabled_agents` 只跳过 Slim 注册。** 它不会删除同 ID 的宿主智能体（默认：`observer`）。若要将被禁用的智能体重建为主智能体，请使用精确的注册 ID 在宿主 `agent/<id>.md` 中定义，并在 `opencode.json[c]` 中添加 `agents.<id>.permissions`。同一目录下 Markdown frontmatter 在 JSON 之后应用，最后一个原生定义生效；若要抑制它，请在最后一个定义中设置 `disabled: true`。运行 `/reload` 并用 `/api/agent` 验证。
 
 > [!TIP]
-> **子代理读取图片。** 顾问型子代理（explorer、oracle、designer、councillor）可自行调度 `@observer` 读取磁盘上的图片文件。在 OpenCode v2 宿主上这需要放开一层嵌套，而宿主默认是关闭的——请在 opencode 配置中设置 `"experimental": { "subagent_depth": 2 }` 以启用。fixer 与 observer 自身按设计不可派生；council 合成代理可以使用只读工具核对仓库证据，但不能写文件、运行 shell 或继续派发子代理。
+> **子代理读取图片。** 顾问型子代理（explorer、oracle、designer、councillor）可自行调度 `@observer` 读取磁盘上的图片文件。OpenCode v2.6.0+ 默认允许两层子代理，无需覆盖配置。OpenCode v2.4.3–2.5.x 宿主需在 opencode 配置中设置 `"experimental": { "subagent_depth": 2 }` 以允许这一层嵌套。OMOS 仍会把这些代理的委派范围限定为 Observer。fixer 与 observer 自身按设计不可派生；council 合成代理可以使用只读工具核对仓库证据，但不能写文件、运行 shell 或继续派发子代理。
 
 <table>
   <tr>

@@ -93,9 +93,11 @@ hook, tool or utility barrels:
   management tools stay registered and resolve one shared service on the first
   validated, authorized, non-aborted call; failed initialization can be retried.
   This shifts startup work to first use, not an end-to-end speedup.
-- The image relay loads only for `image_routing: "auto"`. Phase reminders
-  require the Slim Orchestrator. Deepwork goal and Council injections load
-  only when enabled.
+- The image relay loads only for `image_routing: "auto"`. It checks image
+  identity before full payload extraction, skipping full-payload base64 decodes
+  for non-image PDF/audio attachments. Untyped media keeps signature-based
+  rescue, and non-image parts stay inline. Phase reminders require the Slim
+  Orchestrator. Deepwork goal and Council injections load only when enabled.
 - Without consumers, Slim skips the associated message and tool work.
   `generate` applies request options and does no work if the finalized agent
   roster needs none; `compaction` is registered for tagged

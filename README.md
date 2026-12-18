@@ -656,7 +656,7 @@ activation, and update flow.
 > **`disabled_agents` only skips Slim registration.** It does not delete a host agent with the same ID (default: `observer`). To recreate a disabled agent as a primary, define the exact registered ID in a host `agent/<id>.md` and add `agents.<id>.permissions` in `opencode.json[c]`. Markdown frontmatter is applied after JSON in the same directory, and the last native definition wins; put `disabled: true` in the last definition to suppress it. Run `/reload` and verify with `/api/agent`.
 
 > [!TIP]
-> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) read visual files directly when they can and can delegate to `@observer` when they need help. On OpenCode v2 hosts this needs one extra hop of nesting, which the host denies by default — set `"experimental": { "subagent_depth": 2 }` in your opencode config to enable it. Fixer and observer stay non-spawning by design; the council synthesizer can inspect repository evidence with read-only tools but cannot write, run shell commands, or delegate.
+> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) read visual files directly when they can and can delegate to `@observer` when they need help. OpenCode v2.6.0+ allows two levels of subagents by default, so this needs no override. OpenCode v2.4.3–2.5.x needs `"experimental": { "subagent_depth": 2 }` in opencode config for the extra hop. OMOS still scopes these agents to Observer-only delegation when Observer is enabled. Fixer and observer stay non-spawning by design; the council synthesizer can inspect repository evidence with read-only tools but cannot write, run shell commands, or delegate.
 
 <table>
   <tr>
