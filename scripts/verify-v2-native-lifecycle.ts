@@ -1018,6 +1018,18 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
         host.notices(main.id, childID).length === 2 ? true : undefined,
       );
       if (native) {
+        const parentRequest = model.requests
+          .slice(requestOffset)
+          .find((request) => request.body.model === 'parent' && request.plan);
+        const statusTool = parentRequest?.body.tools?.find(
+          (tool) => tool.function?.name === 'task_status',
+        );
+        const statusSchema = object(statusTool?.function?.parameters);
+        assert.deepEqual(object(statusSchema.properties).sessionID, {
+          type: 'string',
+          description: 'Exact child session ID',
+        });
+        assert.deepEqual(statusSchema.required, ['sessionID']);
         const childRequests = model.requests.filter(
           (request) => request.body.model === 'child' && request.plan,
         ).length;

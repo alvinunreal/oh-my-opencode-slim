@@ -54,6 +54,12 @@ import type {
 
 type CapturedTool = {
   name: string;
+  input: {
+    type: string;
+    properties: Record<string, Record<string, unknown>>;
+    required?: string[];
+    additionalProperties?: boolean;
+  };
   options?: { codemode?: boolean };
   execute: (input: unknown, context: unknown) => Promise<unknown>;
 };
@@ -685,6 +691,59 @@ describe('createV2Setup e2e', () => {
 
     await cleanup();
     expect(calls.disposed.length).toBeGreaterThan(0);
+  }, 20_000);
+
+  test('registered tool schemas preserve SDK argument descriptions and constraints', async () => {
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const input = (name: string) => {
+        const registered = calls.toolAdds.find((tool) => tool.name === name);
+        if (!registered) throw new Error(`${name} was not registered`);
+        return registered.input;
+      };
+      expect(input('task_status')).toMatchObject({
+        type: 'object',
+        properties: {
+          sessionID: {
+            type: 'string',
+            description: 'Exact child session ID',
+          },
+        },
+        required: ['sessionID'],
+        additionalProperties: false,
+      });
+      expect(input('task_reply')).toMatchObject({
+        properties: {
+          request_id: {
+            type: 'string',
+            minLength: 1,
+            description: 'Pending permission request ID',
+          },
+          reply: {
+            type: 'string',
+            enum: ['once', 'always', 'reject'],
+            description: 'Permission decision; defaults to once',
+          },
+        },
+        required: ['sessionID', 'request_id'],
+      });
+      expect(input('webfetch')).toMatchObject({
+        properties: {
+          timeout: {
+            type: 'number',
+            description: 'Timeout in seconds, max 120.',
+          },
+          format: {
+            type: 'string',
+            enum: ['text', 'markdown', 'html'],
+            default: 'markdown',
+          },
+        },
+      });
+    } finally {
+      await cleanup();
+    }
   }, 20_000);
 
   test('interview tool uses the injected bridge service and fences after disposal', async () => {

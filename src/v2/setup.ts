@@ -3068,19 +3068,17 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         >;
         const toolEntries = Object.entries(tools);
         if (toolEntries.length > 0) {
-          // Precompute JSON schemas from zod shapes (zod is bundled in v2 build).
-          const zod = (await import('zod')) as unknown as {
-            object?: (s: unknown) => unknown;
-            toJSONSchema?: (s: unknown) => unknown;
-          };
+          // Use the schema creator's converter to preserve its metadata.
+          const zod = (await import('@opencode-ai/plugin')).tool.schema;
           const schemaFor = (def: Record<string, unknown>): unknown => {
             const args = def.args;
             if (!args || typeof args !== 'object') {
               return { type: 'object', properties: {} };
             }
             try {
-              const obj = zod.object?.(args);
-              if (zod.toJSONSchema && obj) return zod.toJSONSchema(obj);
+              return zod.toJSONSchema(
+                zod.object(args as Parameters<typeof zod.object>[0]),
+              );
             } catch {
               /* fall through */
             }
