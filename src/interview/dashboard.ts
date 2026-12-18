@@ -401,7 +401,7 @@ export function createDashboardServer(config: DashboardConfig): {
     const cookieMatch = cookieHeader.match(/(?:^|;\s*)dashboard_token=([^;]+)/);
     if (cookieMatch?.[1] === authToken) return true;
     // 2. Check query param (inter-process: session → dashboard)
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const tokenParam = url.searchParams.get('token');
     if (tokenParam === authToken) return true;
     // 3. Check Authorization header (Bearer token)
@@ -656,10 +656,15 @@ export function createDashboardServer(config: DashboardConfig): {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> {
-    const url = new URL(
-      request.url ?? '/',
-      `http://${request.headers.host ?? '127.0.0.1'}`,
-    );
+    // Fixed base: the Host header is client-controlled and only the path and
+    // query are used, so a malformed Host must not turn into a 500.
+    let url: URL;
+    try {
+      url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      sendJson(response, 400, { error: 'Invalid request URL' });
+      return;
+    }
     const pathname = safeDecodePathname(url.pathname);
     if (pathname === null) {
       sendJson(response, 400, { error: 'Invalid request URL' });

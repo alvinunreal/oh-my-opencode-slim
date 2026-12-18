@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test';
 import * as fs from 'node:fs/promises';
-import { get } from 'node:http';
+import { get, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createDashboardServer, readDashboardAuthFile } from './dashboard';
@@ -2406,6 +2406,37 @@ describe('dashboard server', () => {
         });
         expect(response.status).toBe(400);
         expect((await response.json()).error).toBe('Invalid request URL');
+      } finally {
+        cleanup();
+      }
+    });
+
+    test('a malformed Host header does not return 500', async () => {
+      const { baseUrl, authToken, cleanup } = await startDashboard();
+      try {
+        const { port } = new URL(baseUrl);
+        // fetch() always sets Host itself, so send the request with node:http.
+        const status = await new Promise<number>((resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port: Number(port),
+              path: '/api/health',
+              method: 'GET',
+              headers: {
+                host: '127.0.0.1:badport',
+                authorization: `Bearer ${authToken}`,
+              },
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            },
+          );
+          req.on('error', reject);
+          req.end();
+        });
+        expect(status).toBe(200);
       } finally {
         cleanup();
       }
