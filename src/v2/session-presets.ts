@@ -91,6 +91,8 @@ export type SessionTeamAdmission = {
   inheritedProviderID?: string;
   /** Native continuation selection, captured from the direct parent's team. */
   model?: string;
+  /** No catalog-compatible override: keep the host's choice for a new child. */
+  preserveNativeModel?: true;
   /** Parent binding provenance; absent legacy bindings are explicit. */
   selection?: 'explicit' | 'default';
 };
@@ -757,7 +759,9 @@ export function wrapSessionPresetSubagent(options: {
                   bundle,
                   context.signal,
                   {
-                    preserveModel: typeof args.model === 'string',
+                    preserveModel:
+                      typeof args.model === 'string' ||
+                      admission.preserveNativeModel,
                     explicitModel: admission.explicitModel,
                     ...(admission.selection
                       ? { selection: admission.selection }

@@ -157,13 +157,15 @@
                           "items": {
                             "anyOf": [
                               {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                               },
                               {
                                 "type": "object",
                                 "properties": {
                                   "id": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                                   },
                                   "variant": {
                                     "type": "string"
@@ -402,13 +404,15 @@
                             "items": {
                               "anyOf": [
                                 {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "id": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                                     },
                                     "variant": {
                                       "type": "string"
@@ -579,13 +583,15 @@
                       "items": {
                         "anyOf": [
                           {
-                            "type": "string"
+                            "type": "string",
+                            "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                           },
                           {
                             "type": "object",
                             "properties": {
                               "id": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                               },
                               "variant": {
                                 "type": "string"
@@ -785,13 +791,15 @@
                             "items": {
                               "anyOf": [
                                 {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                                 },
                                 {
                                   "type": "object",
                                   "properties": {
                                     "id": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                                     },
                                     "variant": {
                                       "type": "string"
@@ -959,13 +967,15 @@
                       "items": {
                         "anyOf": [
                           {
-                            "type": "string"
+                            "type": "string",
+                            "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                           },
                           {
                             "type": "object",
                             "properties": {
                               "id": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                               },
                               "variant": {
                                 "type": "string"
@@ -1139,13 +1149,15 @@
                 "items": {
                   "anyOf": [
                     {
-                      "type": "string"
+                      "type": "string",
+                      "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                     },
                     {
                       "type": "object",
                       "properties": {
                         "id": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^[^/\\s]+\\/(?=\\s*\\S).+$"
                         },
                         "variant": {
                           "type": "string"
