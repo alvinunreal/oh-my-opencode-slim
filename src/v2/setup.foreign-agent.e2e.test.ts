@@ -107,6 +107,14 @@ function makeMockV2Context(projectDir: string, initialAgents: string[]) {
   const ctx = {
     app: { name: 'opencode', version: 'v2-census' },
     options: {},
+    model: { list: async () => ({ data: [] }) },
+    permission: {
+      list: async () => [],
+      get: async () => ({}),
+      reply: async () => ({}),
+      assert: async () => {},
+    },
+    rpc: { register: async () => ({ dispose: () => {} }) },
     location: {
       directory: projectDir,
       project: {
@@ -168,6 +176,18 @@ function makeMockV2Context(projectDir: string, initialAgents: string[]) {
     },
     session: {
       update: async (input: unknown) => calls.childUpdates.push(input),
+      get: async ({ sessionID }: { sessionID: string }) => ({
+        id: sessionID,
+        directory: projectDir,
+      }),
+      context: async () => [],
+      list: async () => ({ data: [], cursor: {} }),
+      prompt: async () => ({}),
+      synthetic: async () => ({}),
+      interrupt: async () => ({}),
+      switchModel: async () => ({}),
+      switchAgent: async () => ({}),
+      wait: async () => {},
       hook: async (name: string, callback: (event: never) => Promise<void>) => {
         if (name === 'prompt') calls.prompt = callback as typeof calls.prompt;
         return { dispose: () => {} };

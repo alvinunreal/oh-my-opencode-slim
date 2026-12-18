@@ -111,7 +111,7 @@ describe('adaptTool agent context', () => {
     }
   });
 
-  test('keeps dynamic asks usable on hosts without permission.assert', async () => {
+  test('does not authorize dynamic asks without the native permission interface', async () => {
     const tool = adaptTool(
       'webfetch',
       {
@@ -131,7 +131,7 @@ describe('adaptTool agent context', () => {
 
     await expect(
       tool.execute({}, { sessionID: 'ses_child', agent: 'explorer' }),
-    ).resolves.toEqual({ content: 'body' });
+    ).rejects.toThrow();
   });
 
   test('SF-02: passes the native cancellation signal to the v1 tool', async () => {

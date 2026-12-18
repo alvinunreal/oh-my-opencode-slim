@@ -53,7 +53,6 @@ import {
   registerConfigChangeListener,
 } from './v2/config-change-coordinator';
 import {
-  canOpenPresetManagerV2,
   openPresetManagerV2,
   readSessionPreset,
   type V2PresetManagerContext,
@@ -1911,7 +1910,7 @@ function buildConfigStatusRow(
 /**
  * Active-preset row. With `onActivate` it behaves like the agent rows
  * (same hover/click decoration); without one it is a muted, informational
- * line — capability detection happens in the v2 setup, never here.
+ * line; disabled commands control activation in the sidebar runtime.
  */
 export function buildPresetRow(
   presetRow: SidebarPresetRow,
@@ -2065,9 +2064,9 @@ interface V2TuiLocation {
 
 interface V2TuiContext extends V2PresetManagerContext {
   location?: V2TuiLocation;
-  client?: unknown;
-  data?: V2PresetManagerContext['data'] & {
-    location?: NonNullable<V2PresetManagerContext['data']>['location'] & {
+  client: unknown;
+  data: V2PresetManagerContext['data'] & {
+    location: V2PresetManagerContext['data']['location'] & {
       default?: () => V2TuiLocation;
       agent?: {
         list?: (
@@ -2940,9 +2939,6 @@ async function setup(
         : undefined,
       getPresetRow: (directory, presetName, sessionPreset) => {
         const name = presetName ?? '(none)';
-        // `disabled_commands` is applied by the sidebar runtime, which
-        // re-reads it per project; only the host capability is static here.
-        if (!canOpenPresetManagerV2(ctx)) return { name, sessionPreset };
         return {
           name,
           sessionPreset,

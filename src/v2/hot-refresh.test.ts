@@ -167,10 +167,29 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
   const promptHandlers: Array<
     (event: Record<string, unknown>) => Promise<void>
   > = [];
+  const stored = new Map<string, unknown>();
 
   const ctx = {
     app: { name: 'opencode', version: 'v2-hot-refresh-test' },
     options: {},
+    model: { list: async () => ({ data: [] }) },
+    permission: {
+      list: async () => [],
+      get: async () => ({}),
+      reply: async () => ({}),
+      assert: async () => {},
+    },
+    rpc: { register: async () => reg() },
+    storage: {
+      get: async (key: string) => stored.get(key),
+      set: async (key: string, value: unknown) => {
+        stored.set(key, value);
+      },
+      remove: async (key: string) => {
+        stored.delete(key);
+      },
+      scan: async () => ({ entries: [] }),
+    },
     location: {
       directory: env.projectDir,
       project: {
@@ -209,6 +228,11 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
       transform: transformWith({ add: () => {} }),
       list: async () => [],
     },
+    skill: {
+      transform: transformWith({ add: () => {} }),
+      list: async () => [],
+      reload: async () => {},
+    },
     session: {
       hook: async (
         name: string,
@@ -226,6 +250,7 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
       // a parentID + plugin agent; root/foreign sessions are recognizable.
       get: async ({ sessionID }: { sessionID: string }) => ({
         id: sessionID,
+        directory: env.projectDir,
         ...(sessionID.startsWith('root') ? {} : { parentID: 'parent-1' }),
         agent: sessionID.startsWith('foreign') ? 'build' : 'explorer',
         ...(sessionID === 'per-call-child' && {
@@ -238,7 +263,14 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
       }) => {
         switchCalls.push(input);
       },
+      context: async () => [],
+      list: async () => ({ data: [], cursor: {} }),
+      prompt: async () => ({}),
+      synthetic: async () => ({}),
+      interrupt: async () => ({}),
       update: async () => ({}),
+      switchAgent: async () => ({}),
+      wait: async () => {},
     },
     mcp: {
       transform: transformWith({
@@ -307,14 +339,18 @@ function createChildEvent(sessionID: string): Record<string, unknown> {
   };
 }
 
-/** Push probe children until one captures a seeded profile. */
+/** Capture a seeded profile for a new child through the native prompt hook. */
 async function captureFirstChild(
   harness: Harness,
   idPrefix: string,
 ): Promise<string> {
   for (let index = 0; index < 60; index += 1) {
     const id = `${idPrefix}-${index}`;
-    harness.pushEvent(createChildEvent(id));
+    await harness.invokePrompt({
+      sessionID: id,
+      messageID: `msg_${id}`,
+      prompt: { text: 'capture child profile' },
+    });
     await wait(15);
     if (harness.switchCalls.some((call) => call.sessionID === id)) {
       return id;

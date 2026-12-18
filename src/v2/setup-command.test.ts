@@ -420,17 +420,6 @@ describe('createCommandRegistration', () => {
       createCommandRegistration(draft, 'deepwork', {}, async () => {}),
     ).toThrow('draft rejected');
   });
-
-  test('draft without add is a logged no-op', () => {
-    expect(() =>
-      createCommandRegistration(
-        {} as V2CommandDraft,
-        'deepwork',
-        {},
-        async () => {},
-      ),
-    ).not.toThrow();
-  });
 });
 
 describe('registerSynthCommands (generic path skips bridge-owned interview)', () => {
@@ -449,7 +438,20 @@ describe('registerSynthCommands (generic path skips bridge-owned interview)', ()
     );
     expect(added.map((def) => def.name)).toEqual(['deepwork']);
 
-    const bridge = createV2InterviewBridge({ session: {} } as never, undefined);
+    const bridge = createV2InterviewBridge(
+      {
+        location: {
+          directory: process.cwd(),
+          project: {
+            id: 'proj_cmd',
+            directory: process.cwd(),
+            canonical: process.cwd(),
+          },
+        },
+        session: {},
+      } as never,
+      undefined,
+    );
     bridge.registerCommand(draft);
     expect(added.map((def) => def.name)).toEqual([
       'deepwork',
@@ -489,20 +491,6 @@ describe('createSessionSubmit', () => {
     expect(prompt).toHaveBeenCalledWith({ sessionID: 'ses_a', text: 'hello' });
   });
 
-  test('logs and gives up when prompt is unavailable', async () => {
-    await expect(
-      createSessionSubmit({ session: {} } as never)('ses_c', 'hello'),
-    ).resolves.toBeUndefined();
-  });
-
-  test('undefined session domain resolves without throwing', async () => {
-    // Reduced hosts may omit ctx.session entirely; the probe inside must
-    // take the unavailable path, not die on `session.prompt` of undefined.
-    await expect(
-      createSessionSubmit({} as never)('ses_e', 'hello'),
-    ).resolves.toBeUndefined();
-  });
-
   test('never throws on transport errors', async () => {
     const prompt = mock(async () => {
       throw new Error('boom');
@@ -517,7 +505,17 @@ describe('interview registerCommand (add-only draft)', () => {
   test('registers via add and execute submits the interview marker', async () => {
     const prompt = mock(async () => ({}));
     const bridge = createV2InterviewBridge(
-      { session: { prompt } } as never,
+      {
+        location: {
+          directory: process.cwd(),
+          project: {
+            id: 'proj_cmd',
+            directory: process.cwd(),
+            canonical: process.cwd(),
+          },
+        },
+        session: { prompt },
+      } as never,
       undefined,
     );
     const added: V2CommandDefinition[] = [];
@@ -890,13 +888,21 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
   test('(a) interview-marker-only tail: interview handler fires, generic dispatch no-op', async () => {
     const directory = `.tmp-v2-seam-a-${Date.now()}`;
     const synthetic = mock(async () => ({}));
-    const rename = mock(async () => ({}));
+    const update = mock(async () => ({}));
     const bridge = createV2InterviewBridge(
       {
+        location: {
+          directory: process.cwd(),
+          project: {
+            id: 'proj_cmd',
+            directory: process.cwd(),
+            canonical: process.cwd(),
+          },
+        },
         session: {
           synthetic,
-          rename,
-          create: mock(async () => ({ id: 'side-session' })),
+          update,
+          list: async () => ({ data: [], cursor: {} }),
         },
       } as never,
       { outputFolder: directory } as never,
@@ -938,7 +944,17 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
     const directory = `.tmp-v2-seam-b-${Date.now()}`;
     const synthetic = mock(async () => ({}));
     const bridge = createV2InterviewBridge(
-      { session: { synthetic } } as never,
+      {
+        location: {
+          directory: process.cwd(),
+          project: {
+            id: 'proj_cmd',
+            directory: process.cwd(),
+            canonical: process.cwd(),
+          },
+        },
+        session: { synthetic },
+      } as never,
       { outputFolder: directory } as never,
     );
     const calls: Array<{
@@ -1240,7 +1256,17 @@ describe('createSessionContextHandler (merged context hook seam)', () => {
     const directory = `.tmp-v2-seam-d-${Date.now()}`;
     const synthetic = mock(async () => ({}));
     const bridge = createV2InterviewBridge(
-      { session: { synthetic } } as never,
+      {
+        location: {
+          directory: process.cwd(),
+          project: {
+            id: 'proj_cmd',
+            directory: process.cwd(),
+            canonical: process.cwd(),
+          },
+        },
+        session: { synthetic },
+      } as never,
       { outputFolder: directory } as never,
     );
     const { calls, hook } = recordCommandCalls();

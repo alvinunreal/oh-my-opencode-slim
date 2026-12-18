@@ -81,8 +81,15 @@ function makeCtx(
     dispose: () => hooks.push(`dispose:${label}`),
   });
   const ctx = {
-    app: { name: 'opencode', version: 'v2-feature-gates' },
+    app: { name: 'opencode', version: '2.6.0' },
     options: {},
+    model: { list: async () => ({ data: [] }) },
+    permission: {
+      list: async () => [],
+      get: async () => undefined,
+      reply: async () => {},
+      assert: async () => {},
+    },
     storage: countedStorage,
     location: {
       directory: projectDir,
@@ -170,6 +177,21 @@ function makeCtx(
       reload: async () => {},
     },
     session: {
+      wait: async () => {},
+      context: async () => [],
+      list: async () => ({ data: [], cursor: {} }),
+      interrupt: async () => {},
+      update: async () => {},
+      switchModel: async () => {},
+      switchAgent: async () => {},
+      prompt: async () => ({}),
+      synthetic: async (input: Record<string, unknown>) => ({
+        id: 'msg_synthetic',
+        sessionID: input.sessionID,
+        type: 'synthetic',
+        delivery: input.delivery ?? 'steer',
+        payload: input,
+      }),
       get: async ({ sessionID }: { sessionID: string }) => ({
         id: sessionID,
         directory: projectDir,

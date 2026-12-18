@@ -95,13 +95,32 @@ describe('v2 tui preset plugin', () => {
       ctx: {
         location: { directory: string };
         agent?: { reload: () => Promise<void> };
+        data: {
+          location: {
+            model: {
+              list: () => unknown[] | undefined;
+              sync: () => Promise<void>;
+            };
+          };
+          session: {
+            list: () => Array<{
+              id?: string;
+              parentID?: string;
+              time?: { created?: number };
+            }>;
+          };
+        };
         ui: {
-          dialog?: {
+          dialog: {
             select: (args: unknown) => Promise<string | undefined>;
             prompt: (args: unknown) => Promise<string | undefined>;
             confirm: (args: unknown) => Promise<boolean | undefined>;
           };
-          toast?: { show: (toast: { message: string }) => void };
+          toast: { show: (toast: { message: string }) => void };
+          router: {
+            current: () => unknown;
+            navigate: (destination: unknown) => void;
+          };
         };
       };
       toasts: string[];
@@ -117,17 +136,9 @@ describe('v2 tui preset plugin', () => {
         prompts?: Array<string | undefined>;
         confirms?: Array<boolean | undefined>;
       } = {},
-      options: {
-        withToast?: boolean;
-        withDialogs?: boolean;
-        withReload?: boolean;
-      } = {},
+      options: { withReload?: boolean } = {},
     ): ScriptedCtx {
-      const {
-        withToast = true,
-        withDialogs = true,
-        withReload = true,
-      } = options;
+      const { withReload = true } = options;
       const selects = [...(script.selects ?? [])];
       const prompts = [...(script.prompts ?? [])];
       const confirms = [...(script.confirms ?? [])];
@@ -146,34 +157,41 @@ describe('v2 tui preset plugin', () => {
               },
             }
           : {}),
+        data: {
+          location: {
+            model: {
+              list: () => [],
+              sync: async () => {},
+            },
+          },
+          session: {
+            list: () => [],
+          },
+        },
         ui: {
-          ...(withDialogs
-            ? {
-                dialog: {
-                  select: async (args: unknown) => {
-                    selectCalls.push(args);
-                    return selects.shift();
-                  },
-                  prompt: async (args: unknown) => {
-                    promptCalls.push(args);
-                    return prompts.shift();
-                  },
-                  confirm: async (args: unknown) => {
-                    void args;
-                    return confirms.shift();
-                  },
-                },
-              }
-            : {}),
-          ...(withToast
-            ? {
-                toast: {
-                  show: (toast: { message: string }) => {
-                    toasts.push(toast.message);
-                  },
-                },
-              }
-            : {}),
+          dialog: {
+            select: async (args: unknown) => {
+              selectCalls.push(args);
+              return selects.shift();
+            },
+            prompt: async (args: unknown) => {
+              promptCalls.push(args);
+              return prompts.shift();
+            },
+            confirm: async (args: unknown) => {
+              void args;
+              return confirms.shift();
+            },
+          },
+          toast: {
+            show: (toast: { message: string }) => {
+              toasts.push(toast.message);
+            },
+          },
+          router: {
+            current: () => ({ type: 'home' }),
+            navigate: () => {},
+          },
         },
       };
       return {
@@ -497,31 +515,6 @@ describe('v2 tui preset plugin', () => {
       expect(readUserConfig()).toEqual({});
     });
 
-    test('applies a named preset without a toast surface', async () => {
-      writeUserConfig({
-        presets: { cheap: { orchestrator: { model: 'openai/gpt-5-mini' } } },
-      });
-      const stub = makeStubCtx({}, { withToast: false });
-      const { applies } = attachSessionRpc(stub);
-
-      await runPresetFlow(stub.ctx, 'cheap');
-
-      expect(applies).toHaveLength(1);
-    });
-
-    test('guides when the host exposes no dialogs', async () => {
-      writeUserConfig({
-        presets: { cheap: { orchestrator: { model: 'openai/gpt-5-mini' } } },
-      });
-      const stub = makeStubCtx({}, { withDialogs: false });
-
-      await runPresetFlow(stub.ctx);
-
-      expect(stub.toasts).toHaveLength(1);
-      expect(stub.toasts[0]).toContain('dialog API');
-      expect(readUserConfig().preset).toBeUndefined();
-    });
-
     test('toasts warning and does not persist when project config preset conflicts', async () => {
       const projectConfigDir = path.join(projectDir, '.opencode');
       fs.mkdirSync(projectConfigDir, { recursive: true });
@@ -638,26 +631,34 @@ describe('v2 tui preset plugin', () => {
     }
 
     function makeSetupCtx(
-      options: { keymap?: boolean; sessionDirectory?: string } = {},
+      options: { sessionDirectory?: string } = {},
     ): SetupStub {
-      const { keymap = true, sessionDirectory } = options;
+      const { sessionDirectory } = options;
       const slotClaims: Array<{ append?: string; render?: () => unknown }> = [];
       const layers: SetupStub['layers'] = [];
       let slotDisposeCalls = 0;
       let keymapDisposed = false;
       const ctx: Record<string, unknown> = {
         location: { directory: projectDir },
-        ...(sessionDirectory && {
-          data: {
-            session: {
+        client: {},
+        data: {
+          location: {
+            model: {
+              list: () => [],
+              sync: async () => {},
+            },
+          },
+          session: {
+            list: () => [],
+            ...(sessionDirectory && {
               get: (id: string) => ({
                 id,
                 time: { created: 0 },
                 location: { directory: sessionDirectory },
               }),
-            },
+            }),
           },
-        }),
+        },
         renderer: { requestRender: () => {} },
         theme: {
           categorical: [
@@ -715,6 +716,14 @@ describe('v2 tui preset plugin', () => {
           border: { base: '#3a3a3a' },
         },
         ui: {
+          dialog: {
+            select: async () => undefined,
+            prompt: async () => undefined,
+            confirm: async () => undefined,
+          },
+          toast: {
+            show: () => {},
+          },
           slot: (claim: { append?: string; render?: () => unknown }) => {
             slotClaims.push(claim);
             return () => {
@@ -723,11 +732,10 @@ describe('v2 tui preset plugin', () => {
           },
           router: {
             current: () => ({ type: 'home' }),
+            navigate: () => {},
           },
         },
-      };
-      if (keymap) {
-        ctx.keymap = {
+        keymap: {
           layer: (thunk: () => SetupStub['layers'][number]) => {
             layers.push(thunk());
             return {
@@ -736,8 +744,8 @@ describe('v2 tui preset plugin', () => {
               },
             };
           },
-        };
-      }
+        },
+      };
       return {
         ctx,
         slotClaims,
@@ -1690,7 +1698,7 @@ describe('v2 tui preset plugin', () => {
           lines().findIndex((line) => line.includes('Preset'));
         // The informational row survives with the configured default: it never
         // shows the session's server binding, and it renders in the same
-        // muted, non-interactive style a host without dialogs produces.
+        // muted, non-interactive style as any disabled command.
         expect(lines()[presetLine()]).toContain('Preset balanced');
         expect(lines()[presetLine()]).not.toContain('▸');
         expect(screen.captureCharFrame()).not.toContain('server-team');
@@ -2671,25 +2679,6 @@ describe('v2 tui preset plugin', () => {
       expect(applies).toEqual([{ sessionID: 'root-a', presetName: 'cheap' }]);
       expect(readUserConfig().preset).toBeUndefined();
       cleanup?.();
-    });
-
-    test('setup keeps the sidebar when keymap.layer is unavailable', async () => {
-      const stub = makeSetupCtx({ keymap: false });
-      let cleanup: (() => void) | undefined;
-      try {
-        cleanup = (await tui2Plugin.setup(
-          stub.ctx as unknown as V2TuiPluginContext,
-        )) as (() => void) | undefined;
-
-        expect(stub.slotClaims.map((slot) => slot.append)).toEqual([
-          'sidebar.content',
-          'app',
-        ]);
-        stub.renderAppSlot();
-        expect(stub.layers).toHaveLength(0);
-      } finally {
-        cleanup?.();
-      }
     });
 
     test('setup registers nothing when disabled by env', async () => {

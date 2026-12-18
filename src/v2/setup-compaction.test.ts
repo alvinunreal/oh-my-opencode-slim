@@ -301,10 +301,7 @@ describe('createV2Setup compaction hook', () => {
     await rm(fixtureRoot, { recursive: true, force: true });
   });
 
-  function makeCtx(options?: {
-    rejectCompaction?: boolean;
-    switchModel?: boolean;
-  }): {
+  function makeCtx(options?: { rejectCompaction?: boolean }): {
     ctx: V2Context;
     hooks: string[];
     rejected: string[];
@@ -315,9 +312,28 @@ describe('createV2Setup compaction hook', () => {
     const rejected: string[] = [];
     let compactionCb: CompactionCb | undefined;
     let contextCb: CompactionCb | undefined;
+    const stored = new Map<string, unknown>();
     const ctx = {
       app: { name: 'opencode', version: 'v2-compaction-test' },
       options: {},
+      model: { list: async () => ({ data: [] }) },
+      permission: {
+        list: async () => [],
+        get: async () => ({}),
+        reply: async () => ({}),
+        assert: async () => {},
+      },
+      rpc: { register: async () => ({ dispose() {} }) },
+      storage: {
+        get: async (key: string) => stored.get(key),
+        set: async (key: string, value: unknown) => {
+          stored.set(key, value);
+        },
+        remove: async (key: string) => {
+          stored.delete(key);
+        },
+        scan: async () => ({ entries: [] }),
+      },
       location: {
         directory: projectDir,
         project: {
@@ -330,12 +346,22 @@ describe('createV2Setup compaction hook', () => {
         transform: async (
           cb: (draft: {
             list: () => [];
-            set: (...args: unknown[]) => void;
+            get: (name: string) => undefined;
+            set: (name: string, config: unknown) => void;
+            update: () => void;
+            remove: () => void;
           }) => void,
         ) => {
-          cb({ list: () => [], set: () => {} });
+          cb({
+            list: () => [],
+            get: () => undefined,
+            set: () => {},
+            update: () => {},
+            remove: () => {},
+          });
           return { dispose: () => {} };
         },
+        reload: async () => {},
       },
       agent: {
         transform: async (cb: (draft: unknown) => void) => {
@@ -350,6 +376,42 @@ describe('createV2Setup compaction hook', () => {
         },
         reload: async () => ({}),
         list: async () => [],
+      },
+      command: {
+        transform: async (
+          cb: (draft: { add: (def: unknown) => void }) => void,
+        ) => {
+          cb({ add: () => {} });
+          return { dispose: () => {} };
+        },
+        list: async () => [],
+      },
+      tool: {
+        transform: async (
+          cb: (draft: {
+            add: (tool: unknown) => void;
+            get: (id: string) => undefined;
+            update: (id: string, update: (tool: unknown) => void) => void;
+          }) => void,
+        ) => {
+          cb({
+            add: () => {},
+            get: () => undefined,
+            update: () => {},
+          });
+          return { dispose: () => {} };
+        },
+        hook: async () => ({ dispose: () => {} }),
+      },
+      skill: {
+        transform: async (
+          cb: (draft: { add: (skill: unknown) => void }) => void,
+        ) => {
+          cb({ add: () => {} });
+          return { dispose: () => {} };
+        },
+        list: async () => [],
+        reload: async () => {},
       },
       session: {
         hook: async (name: string, cb: (event: never) => Promise<void>) => {
@@ -366,7 +428,16 @@ describe('createV2Setup compaction hook', () => {
           }
           return { dispose: () => {} };
         },
-        switchModel: options?.switchModel ? async () => {} : undefined,
+        get: async () => ({}),
+        context: async () => [],
+        list: async () => ({ data: [], cursor: {} }),
+        prompt: async () => ({}),
+        synthetic: async () => ({}),
+        interrupt: async () => ({}),
+        update: async () => ({}),
+        switchModel: async () => ({}),
+        switchAgent: async () => ({}),
+        wait: async () => {},
       },
       event: { subscribe: () => neverIterable() },
     } as unknown as V2Context;
@@ -379,19 +450,15 @@ describe('createV2Setup compaction hook', () => {
     };
   }
 
-  test.each([true, false])(
-    'registers the retry hook only with switchModel (%p)',
-    async (switchModel) => {
-      const { ctx, hooks } = makeCtx({ switchModel });
-      const cleanup = await createV2Setup()(ctx);
-      try {
-        expect(hooks.includes('retry')).toBe(switchModel);
-      } finally {
-        await cleanup();
-      }
-    },
-    20_000,
-  );
+  test('registers the retry hook with native switchModel', async () => {
+    const { ctx, hooks } = makeCtx();
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      expect(hooks).toContain('retry');
+    } finally {
+      await cleanup();
+    }
+  }, 20_000);
 
   test('registers the compaction hook; the registered callback keeps the board', async () => {
     const { ctx, hooks, getCompactionCb, getContextCb } = makeCtx();

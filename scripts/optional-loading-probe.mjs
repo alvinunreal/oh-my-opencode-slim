@@ -56,9 +56,40 @@ const agentDraft = {
   default() {},
 };
 const cleanup = await mod.default.setup({
-  app: { version: '2.6.0' },
-  location: { directory },
+  app: { name: 'opencode', version: '2.6.0' },
+  options: {},
+  location: {
+    directory,
+    project: { id: 'probe', directory, canonical: directory },
+  },
+  model: { list: async () => ({ data: [] }) },
+  permission: {
+    list: async () => [],
+    get: async () => undefined,
+    reply: async () => {},
+    assert: async () => {},
+  },
+  rpc: { register: async () => registration },
+  storage: {
+    get: async () => undefined,
+    set: async () => {},
+    remove: async () => {},
+    scan: async () => ({ entries: [] }),
+  },
+  command: {
+    transform: async () => registration,
+    list: async () => [],
+  },
+  skill: {
+    list: async () => [],
+    reload: async () => {},
+    transform: async (fn) => {
+      fn({ add() {}, list: () => [], get() {}, update() {}, remove() {} });
+      return registration;
+    },
+  },
   agent: {
+    async reload() {},
     async transform(fn) {
       fn(agentDraft);
       return registration;
@@ -81,12 +112,29 @@ const cleanup = await mod.default.setup({
     },
   },
   mcp: {
+    async reload() {},
     async transform(fn) {
       fn({ list: () => [], get: () => undefined, set() {}, remove() {} });
       return registration;
     },
   },
   session: {
+    get: async () => undefined,
+    wait: async () => {},
+    context: async () => [],
+    list: async () => ({ data: [], cursor: {} }),
+    interrupt: async () => {},
+    update: async () => {},
+    switchModel: async () => {},
+    switchAgent: async () => {},
+    prompt: async () => ({}),
+    synthetic: async (input) => ({
+      id: 'msg_probe',
+      sessionID: input.sessionID,
+      type: 'synthetic',
+      delivery: input.delivery ?? 'steer',
+      payload: input,
+    }),
     async hook() {
       return registration;
     },

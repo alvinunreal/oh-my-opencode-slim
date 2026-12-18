@@ -27,10 +27,6 @@ import {
 } from '../utils/event-directory-scope';
 import { flushLoggerForTesting, initLogger } from '../utils/logger';
 import {
-  createSessionListShim,
-  resetClientShimGenerationWarnings,
-} from './client-shim';
-import {
   createChatHeadersBridge,
   createPermissionRulesBridge,
   createV2Setup,
@@ -38,10 +34,9 @@ import {
 } from './setup';
 import type { V2Context, V2SessionModelRequestEvent } from './types';
 
-const LIST_WARNING = '[v2][shim] session.list unavailable on this host build';
-const PERMISSION_BRIDGE_DISABLED_WARNING =
-  '[v2][permission-rules] child permission bridge disabled: native agent ' +
-  'snapshot and ctx.session.update are required';
+const PERMISSION_IDENTITY_UNAVAILABLE_WARNING =
+  '[v2][permission-rules] child identity unavailable; its permission policy ' +
+  'cannot be verified';
 
 function makePrimaryRequest(): V2SessionModelRequestEvent {
   return {
@@ -53,13 +48,12 @@ function makePrimaryRequest(): V2SessionModelRequestEvent {
   };
 }
 
-function makeChildCreatedEvent(): Record<string, unknown> {
+/** Bridge session with an unknown lookup and no expected writes. */
+function makeGenerationSession() {
   return {
-    type: 'session.created',
-    properties: {
-      sessionID: 'ses_gen_child',
-      parentID: 'ses_gen_parent',
-      agent: 'fixer',
+    get: async () => undefined,
+    update: async () => {
+      throw new Error('unexpected session.update call');
     },
   };
 }
@@ -107,40 +101,30 @@ describe('v2 generation warning latches', () => {
     resetV2GenerationWarnings();
     const drift = mock(() => {});
     const headersBridge = createChatHeadersBridge(new Map(), drift);
-    const unavailable = mock(() => {});
-    const rulesBridge = createPermissionRulesBridge(undefined, {
+    const rulesBridge = createPermissionRulesBridge(makeGenerationSession(), {
       permissionForAgent: () => ({ read: { file: 'allow' } }),
       pluginAgents: new Set(['fixer']),
-      onUnavailable: unavailable,
     });
 
-    // Fire twice: the module latch must suppress the second notice.
+    // Fire twice: the module latches must suppress the second notice.
     await headersBridge(makePrimaryRequest());
     await headersBridge(makePrimaryRequest());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
+    await rulesBridge.ensurePromptPermission('ses_gen_unknown');
+    await rulesBridge.ensurePromptPermission('ses_gen_unknown');
     expect(drift).toHaveBeenCalledTimes(1);
-    expect(unavailable).toHaveBeenCalledTimes(1);
+    expect(
+      await countLoggedLines(PERMISSION_IDENTITY_UNAVAILABLE_WARNING),
+    ).toBe(1);
 
     resetV2GenerationWarnings();
 
     await headersBridge(makePrimaryRequest());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
+    await rulesBridge.ensurePromptPermission('ses_gen_unknown');
     expect(drift).toHaveBeenCalledTimes(2);
-    expect(unavailable).toHaveBeenCalledTimes(2);
-  });
-
-  test('resetClientShimGenerationWarnings rearms the session.list notice', async () => {
-    const listShim = createSessionListShim({} as never);
-
-    await listShim({});
-    await listShim({});
-    expect(await countLoggedLines(LIST_WARNING)).toBe(1);
-
-    resetClientShimGenerationWarnings();
-
-    await listShim({});
-    expect(await countLoggedLines(LIST_WARNING)).toBe(2);
+    expect(
+      await countLoggedLines(PERMISSION_IDENTITY_UNAVAILABLE_WARNING),
+    ).toBe(2);
+    await rulesBridge.dispose();
   });
 
   test('setup() entry rearms all generation warning latches', async () => {
@@ -151,19 +135,16 @@ describe('v2 generation warning latches', () => {
     // Arm every latch through its public trigger surface first.
     const drift = mock(() => {});
     const headersBridge = createChatHeadersBridge(new Map(), drift);
-    const unavailable = mock(() => {});
-    const rulesBridge = createPermissionRulesBridge(undefined, {
+    const rulesBridge = createPermissionRulesBridge(makeGenerationSession(), {
       permissionForAgent: () => ({ read: { file: 'allow' } }),
       pluginAgents: new Set(['fixer']),
-      onUnavailable: unavailable,
     });
-    const listShim = createSessionListShim({} as never);
     await headersBridge(makePrimaryRequest());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
-    await listShim({});
+    await rulesBridge.ensurePromptPermission('ses_gen_unknown');
     expect(drift).toHaveBeenCalledTimes(1);
-    expect(unavailable).toHaveBeenCalledTimes(1);
-    expect(await countLoggedLines(LIST_WARNING)).toBe(1);
+    expect(
+      await countLoggedLines(PERMISSION_IDENTITY_UNAVAILABLE_WARNING),
+    ).toBe(1);
 
     const projectDir = path.join(fixtureRoot, 'project');
     await Bun.write(
@@ -179,19 +160,13 @@ describe('v2 generation warning latches', () => {
       // The new generation's bridges must warn again on the same
       // degradations instead of inheriting the old latches.
       await headersBridge(makePrimaryRequest());
-      await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
-      await listShim({});
+      await rulesBridge.ensurePromptPermission('ses_gen_unknown');
       expect(drift).toHaveBeenCalledTimes(2);
-      // The setup fixture intentionally lacks session.get/update. Setup's
-      // optional bridge probe emits the generation warning through the
-      // logger, not the injected sink used by the separately-created unit
-      // bridge above. The generation reset must rearm that setup-side notice.
-      expect(unavailable).toHaveBeenCalledTimes(1);
-      expect(await countLoggedLines(PERMISSION_BRIDGE_DISABLED_WARNING)).toBe(
-        1,
-      );
-      expect(await countLoggedLines(LIST_WARNING)).toBe(2);
+      expect(
+        await countLoggedLines(PERMISSION_IDENTITY_UNAVAILABLE_WARNING),
+      ).toBe(2);
     } finally {
+      await rulesBridge.dispose();
       await cleanup();
     }
   }, 20_000);
@@ -274,7 +249,7 @@ describe('v2 setup directory claim', () => {
   }, 20_000);
 });
 
-/** Compact full-capability v2 host context (all domains no-op). */
+/** Compact full native v2 host context (all domains no-op). */
 function makeSetupCtx(projectDir: string): V2Context {
   const reg = () => ({ dispose() {} });
   // Never-resolving event stream: the pump stays parked until cleanup.
@@ -285,9 +260,23 @@ function makeSetupCtx(projectDir: string): V2Context {
         IteratorResult<never>
       >,
   };
+  const stored = new Map<string, unknown>();
   return {
     app: { name: 'opencode', version: 'v2-gen-reset-test' },
     options: {},
+    rpc: {
+      register: async () => reg(),
+    },
+    storage: {
+      get: async (key: string) => stored.get(key),
+      set: async (key: string, value: unknown) => {
+        stored.set(key, value);
+      },
+      remove: async (key: string) => {
+        stored.delete(key);
+      },
+      scan: async () => ({ entries: [] }),
+    },
     location: {
       directory: projectDir,
       project: {
@@ -295,6 +284,33 @@ function makeSetupCtx(projectDir: string): V2Context {
         directory: projectDir,
         canonical: projectDir,
       },
+    },
+    model: {
+      list: async () => ({ data: [] }),
+    },
+    skill: {
+      list: async () => [],
+      transform: async (cb: (draft: unknown) => void) => {
+        cb({ add: () => {}, update: () => {}, remove: () => {} });
+        return reg();
+      },
+    },
+    permission: {
+      list: async () => [],
+      get: async ({
+        sessionID,
+        requestID,
+      }: {
+        sessionID: string;
+        requestID: string;
+      }) => ({
+        id: requestID,
+        sessionID,
+        action: 'read',
+        resources: [],
+      }),
+      reply: async () => ({}),
+      assert: async () => {},
     },
     agent: {
       transform: async (cb: (draft: unknown) => void) => {
@@ -312,7 +328,7 @@ function makeSetupCtx(projectDir: string): V2Context {
     },
     tool: {
       transform: async (cb: (draft: unknown) => void) => {
-        cb({ add: () => {} });
+        cb({ add: () => {}, update: () => {}, get: () => undefined });
         return reg();
       },
       hook: async () => reg(),
@@ -326,6 +342,16 @@ function makeSetupCtx(projectDir: string): V2Context {
     },
     session: {
       hook: async () => reg(),
+      get: async () => undefined,
+      wait: async () => {},
+      list: async () => ({ data: [], cursor: {} }),
+      interrupt: async () => ({}),
+      update: async () => ({}),
+      switchModel: async () => ({}),
+      context: async () => [],
+      prompt: async () => ({}),
+      synthetic: async () => ({}),
+      switchAgent: async () => ({}),
     },
     mcp: {
       transform: async (cb: (draft: unknown) => void) => {

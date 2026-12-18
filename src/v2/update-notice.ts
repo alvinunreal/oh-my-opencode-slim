@@ -14,8 +14,7 @@
  * Hard rules, in priority order:
  * 1. Nothing runs on the startup critical path — the first paint wins.
  * 2. Nothing throws and nothing is shown when the answer is unknown: offline,
- *    a slow registry, unparseable versions, or a host without `toast`/`slot`
- *    all degrade to a single log line.
+ *    a slow registry, or unparseable versions degrade to a single log line.
  * 3. A notification names the installed version, the available one and the
  *    command that applies it.
  *
@@ -64,22 +63,23 @@ interface UpdateNoticeTheme {
 }
 
 /**
- * The v2 TUI context surface this module consumes. Every field is optional
- * because hosts differ (and because a boxed/older host may expose none of
- * them); each call site capability-checks instead of assuming.
+ * The v2 TUI context surface this module consumes. `location` is optional
+ * upstream (the home screen has none); the native client, `ui.toast`,
+ * `ui.slot`, theme and renderer are guaranteed by the 2.6 TUI contract.
  */
 interface UpdateNoticeContext {
   location?: { directory?: string };
-  client?: unknown;
-  ui?: {
-    toast?: { show?: (toast: UpdateNoticeToast) => void };
-    slot?: (claim: {
-      append: string;
-      render: () => unknown;
-    }) => (() => void) | undefined;
+  client: {
+    plugin: {
+      list: (input: { location: { directory: string } }) => Promise<unknown>;
+    };
   };
-  theme?: UpdateNoticeTheme;
-  renderer?: { requestRender?: () => void };
+  ui: {
+    toast: { show: (toast: UpdateNoticeToast) => void };
+    slot: (claim: { append: string; render: () => unknown }) => () => void;
+  };
+  theme: UpdateNoticeTheme;
+  renderer: { requestRender: () => void };
 }
 
 /** Minimal `fetch` shape; the global one is assignable to it. */
@@ -243,26 +243,13 @@ export async function resolveInstalledVersion(
   const running = resolveRunningVersion(options.moduleUrl ?? import.meta.url);
   if (running !== undefined) return running;
 
-  const ctx = (context ?? {}) as UpdateNoticeContext;
+  const ctx = context as UpdateNoticeContext;
   try {
-    const client = ctx.client as
-      | {
-          plugin?: {
-            list?: (input: {
-              location: { directory: string };
-            }) => Promise<unknown>;
-          };
-        }
-      | undefined;
-    const plugin = client?.plugin;
-    const list = plugin?.list;
-    if (typeof list === 'function') {
-      const directory = ctx.location?.directory ?? process.cwd();
-      const version = versionFromPluginList(
-        await list.call(plugin, { location: { directory } }),
-      );
-      if (version !== undefined) return version;
-    }
+    const directory = ctx.location?.directory ?? process.cwd();
+    const version = versionFromPluginList(
+      await ctx.client.plugin.list({ location: { directory } }),
+    );
+    if (version !== undefined) return version;
   } catch {
     // Documented path failed: nothing left to ask without guessing.
   }
@@ -331,8 +318,8 @@ export async function checkForUpdate(
 }
 
 /** Muted text colour for the badge; `undefined` falls back to the host default. */
-function resolveMutedColor(theme?: UpdateNoticeTheme): unknown {
-  const text = theme?.text;
+function resolveMutedColor(theme: UpdateNoticeTheme): unknown {
+  const text = theme.text;
   return text?.muted ?? text?.subdued ?? text?.default;
 }
 
@@ -345,17 +332,14 @@ export function registerUpdateNotice(
   context: unknown,
   options: UpdateNoticeOptions = {},
 ): () => void {
-  const ctx = (context ?? {}) as UpdateNoticeContext;
+  const ctx = context as UpdateNoticeContext;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopBadge: (() => void) | undefined;
 
   const showToast = (check: UpdateCheck): boolean => {
-    const toast = ctx.ui?.toast;
-    const show = toast?.show;
-    if (typeof show !== 'function') return false;
     try {
-      show.call(toast, {
+      ctx.ui.toast.show({
         title: `OMO-Slim ${check.notify}`,
         message: `v${check.installed} → v${check.notify} · run opencode plugin update`,
         variant: 'info',
@@ -363,7 +347,7 @@ export function registerUpdateNotice(
       });
       return true;
     } catch {
-      // A host that cannot toast still gets the badge.
+      // A throwing toast still leaves the badge.
       return false;
     }
   };
@@ -374,28 +358,25 @@ export function registerUpdateNotice(
    * for a repaint because the slot appeared after the initial mount.
    */
   const registerBadge = (check: UpdateCheck): boolean => {
-    const ui = ctx.ui;
-    const slot = ui?.slot;
     const renderBadge = options.renderBadge;
-    if (typeof slot !== 'function' || typeof renderBadge !== 'function') {
+    if (typeof renderBadge !== 'function') {
       return false;
     }
     try {
-      const stop = slot.call(ui, {
+      stopBadge = ctx.ui.slot({
         append: UPDATE_BADGE_SLOT,
         render: () =>
           renderBadge(String(check.notify), resolveMutedColor(ctx.theme)),
       });
-      if (typeof stop === 'function') stopBadge = stop;
       return true;
     } catch {
-      // No footer on this host (or the claim was refused): toast-only.
+      // The claim was refused: toast-only.
       return false;
     } finally {
       try {
-        ctx.renderer?.requestRender?.();
+        ctx.renderer.requestRender();
       } catch {
-        // Repaint is a nicety; a host without it paints on the next tick.
+        // Repaint is a nicety; a throwing renderer cannot break the check.
       }
     }
   };

@@ -131,7 +131,7 @@ export interface SessionProfileBridgeOptions {
   /** Plugin-defined agent ids; foreign children are never profiled. */
   pluginAgents: ReadonlySet<string>;
   /** Session domain used for `session.get` (identity) and `switchModel`. */
-  session: V2Context['session'] | undefined;
+  session: Pick<V2Context['session'], 'get' | 'switchModel'>;
   /** Agent most recently learned from the prompt bridge's context events;
    * consulted when `session.get` carries no `agent` (or is unavailable). */
   knownAgent?: (sessionID: string) => string | undefined;
@@ -290,16 +290,12 @@ export function createSessionProfileBridge(
     let agent = cleanID(hint?.agent);
     let model = hint?.model;
     let authoritative = hint !== undefined;
-    const get = options.session?.get;
+    const get = options.session.get;
     // An authoritative hint IS the host identity read for this admission:
     // re-reading the host could only duplicate it. Missing fields stay
     // definitive (absent parentID = root); the known-agent fallback below
     // still applies. Event hints (no flag) keep the enriching re-read.
-    if (
-      hint?.authoritative !== true &&
-      (!parentID || !agent) &&
-      typeof get === 'function'
-    ) {
+    if (hint?.authoritative !== true && (!parentID || !agent)) {
       try {
         const response = await withProfileTimeout(
           get.call(options.session, { sessionID }),
@@ -376,7 +372,7 @@ export function createSessionProfileBridge(
           prune();
           return;
         }
-        // Reduced/temporarily unavailable host identity surface: the session
+        // Failed or incomplete host identity read: the session
         // may be a root or foreign child, so touching or rejecting it would
         // violate isolation. Leave it uncaptured; a creation event can still
         // prove plugin-child identity before a later request.
@@ -474,10 +470,7 @@ export function createSessionProfileBridge(
           : undefined;
       const appliedProfile = currentProfile?.model ? currentProfile : profile;
       const targetModel = currentProfile?.model ?? profile.model;
-      const switchModel = options.session?.switchModel;
-      if (typeof switchModel !== 'function') {
-        throw new Error('session.switchModel unavailable for runtime profile');
-      }
+      const switchModel = options.session.switchModel;
       // Pin the chain generation at profile-capture time — before the
       // awaited switch — so a refresh landing mid-switch cannot pair the
       // old profile with a newer chain generation.
@@ -659,7 +652,7 @@ export function reconcileRuntimeProfileOptionKeys(
  * Apply a captured profile's temperature/provider options to the context
  * event's mutable `options` record. Only that session's requests are affected;
  * `system`, `messages`, and `tools` are never touched (prompt/tool/prefix
- * bytes stay frozen). Reduced hosts without `options` are left alone.
+ * bytes stay frozen).
  */
 export function applyRuntimeProfileOptions(
   event: V2SessionContextEvent,
@@ -667,8 +660,7 @@ export function applyRuntimeProfileOptions(
   binding?: { inheritedProviderID?: string },
 ): void {
   if (!profile) return;
-  const options = (event as { options?: Record<string, unknown> }).options;
-  if (!isRecord(options)) return;
+  const options = event.options;
   delete options.temperature;
   if (typeof profile.temperature === 'number') {
     options.temperature = profile.temperature;

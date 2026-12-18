@@ -4,7 +4,7 @@
  *
  * The v2 model-switch semantics (prompts carry no model; `switchModel`
  * must precede the prompt) are encapsulated in the `promptAsync`
- * translation. A failed or unavailable `switchModel` degrades to a logged
+ * translation. A failed `switchModel` degrades to a logged
  * steer on the current model for callers that pin a model in the body.
  */
 
@@ -25,30 +25,19 @@ export interface V2GenerateModelRef {
   variant?: string;
 }
 
-/** Optional v2 capabilities threaded into the v1 PluginInput. Absent
- * capabilities must leave the input object unchanged (v1 parity). */
 export interface ExperimentalV2 {
-  switchModel?: (
+  switchModel: (
     sessionID: string,
     model: V2GenerateModelRef,
   ) => Promise<unknown>;
-  /** Live host model registry (`ctx.model`): `list()` resolves the full
-   * catalog ⊕ config view with per-model capabilities. Absent on hosts
-   * without the domain. */
-  readonly modelDomain?: {
-    readonly list?: (input?: unknown) => Promise<unknown>;
-  };
-  /** Raw `ctx.session` reference for task_report; both get+synthetic required. */
-  readonly session?: Pick<V2Context['session'], 'get' | 'synthetic'>;
-  /** Native single-session idle wait for Council's seat join. */
-  readonly wait?: V2Context['session']['wait'];
+  readonly modelDomain: Pick<V2Context['model'], 'list'>;
+  readonly session: Pick<V2Context['session'], 'get' | 'synthetic'>;
+  readonly wait: V2Context['session']['wait'];
 }
 
-/** Directory from the host-reported location; cwd on hosts without
- * `ctx.location` (or with an empty directory). */
+/** Directory from the host-reported location. */
 export function resolveV2Directory(ctx: V2Context): string {
-  const directory = ctx.location?.directory;
-  return typeof directory === 'string' && directory ? directory : process.cwd();
+  return ctx.location.directory;
 }
 
 /** Accept both Hono-style ({path:{id}}) and flat ({sessionID}) calls. */
@@ -175,14 +164,6 @@ function toV1Message(m: Record<string, unknown>) {
   };
 }
 
-// Reload reuses the process. Warn once per setup generation when the
-// host lacks session.list, without logging on every poll.
-let warnedListUnavailable = false;
-
-export function resetClientShimGenerationWarnings(): void {
-  warnedListUnavailable = false;
-}
-
 /** v1 body model (`{providerID, modelID}`) → v2 model ref
  * (`{id, providerID}`). */
 function modelRefFromBody(body: {
@@ -284,29 +265,17 @@ function toV1SessionInfo(
 }
 
 /**
- * v1 `client.session.list` over v2 `session.list`. Accepts the v1
- * `{query}` call shape (or a flat query object). V2.1 cursors retain the
- * filters and every nonempty page has a next cursor, so drain through the
- * empty terminal page before returning the legacy complete `{data}` list.
- * Refuse incomplete reads after 1000 sessions or 4 seconds. Cursorless
- * older hosts still complete in one read; missing list keeps the fallback.
+ * v1 `client.session.list` over v2 cursor pages. Refuse incomplete reads
+ * after 1000 sessions or 4 seconds.
  */
 export function createSessionListShim(
   s: V2Context['session'],
 ): (args: Record<string, unknown>) => Promise<{ data: unknown[] }> {
   return async (args) => {
-    if (typeof s.list !== 'function') {
-      if (!warnedListUnavailable) {
-        warnedListUnavailable = true;
-        log(
-          '[v2][shim] session.list unavailable on this host build; children enumeration falls back to event tracking',
-        );
-      }
-      return { data: [] };
-    }
-    const query = ((args?.query as Record<string, unknown> | undefined) ??
-      (args as Record<string, unknown> | undefined) ??
-      {}) as Record<string, unknown>;
+    const query = (isRecord(args?.query) ? args.query : args) as Record<
+      string,
+      unknown
+    >;
     const input: Record<string, unknown> = {};
     if (typeof query.directory === 'string' && query.directory) {
       input.directory = query.directory;
@@ -331,24 +300,17 @@ export function createSessionListShim(
         timeout,
       );
       if (performance.now() >= deadline) throw new Error(timeout);
-      const entries = Array.isArray(page)
-        ? page
-        : isRecord(page)
-          ? page.data
-          : undefined;
+      const entries = isRecord(page) ? page.data : undefined;
       if (!Array.isArray(entries) || !entries.every(isRecord)) {
         throw new Error('[v2] session.list returned an invalid page');
       }
-      let next: unknown;
-      if (isRecord(page) && page.cursor !== undefined) {
-        if (!isRecord(page.cursor)) {
-          throw new Error('[v2] session.list returned an invalid cursor');
-        }
-        // The official 2.1 client permits null for an absent continuation.
-        next = page.cursor.next ?? undefined;
-        if (next !== undefined && (typeof next !== 'string' || !next)) {
-          throw new Error('[v2] session.list returned an invalid cursor');
-        }
+      const cursorPage = isRecord(page) ? page.cursor : undefined;
+      if (!isRecord(cursorPage)) {
+        throw new Error('[v2] session.list returned an invalid cursor');
+      }
+      const next = cursorPage.next ?? undefined;
+      if (next !== undefined && (typeof next !== 'string' || !next)) {
+        throw new Error('[v2] session.list returned an invalid cursor');
       }
       if (next && (entries.length === 0 || entries.length > 50)) {
         throw new Error('[v2] session.list returned an invalid continuation');
@@ -368,176 +330,92 @@ export function createSessionListShim(
   };
 }
 
-/** Build a v1-compatible input without stubbing absent host capabilities. */
-export function buildPluginInput(
-  ctx: V2Context,
-  extras?: ExperimentalV2,
-): Record<string, unknown> {
-  // Null-safe: reduced hosts may load the factory without a session domain;
-  // every method then degrades honestly instead of crashing construction.
-  const s = (ctx.session ?? {}) as V2Context['session'];
+/** Build the v1-compatible client view over the native v2 session API. */
+export function buildPluginInput(ctx: V2Context): Record<string, unknown> {
+  const s = ctx.session;
   const permission = ctx.permission;
   const client = {
     session: {
-      // `get` is exposed only when the host provides session.get — callers
-      // like the result-mode probe use method presence as the capability
-      // signal, so a degraded stub here would fake verification ability.
-      ...(s.get
-        ? {
-            get: async (
-              args: Record<string, unknown> & { signal?: AbortSignal },
-            ) => ({
-              data: await s.get?.(
-                { sessionID: sessionIDOf(args) },
-                args.signal ? { signal: args.signal } : undefined,
-              ),
-            }),
-          }
-        : {}),
-      // Same rule as `get`: expose `abort` only when the host can really
-      // interrupt. A stub that resolves after logging would let callers
-      // (such as native task_cancel) report an accepted stop that never happened.
-      ...(s.interrupt
-        ? {
-            abort: async (args: Record<string, unknown>) =>
-              s.interrupt?.({ sessionID: sessionIDOf(args), resume: false }),
-          }
-        : {}),
-      // Expose messages only when the host provides session.context, so an
-      // unavailable transcript is not mistaken for an empty one.
-      ...(s.context
-        ? {
-            messages: async (
-              args: Record<string, unknown> & { signal?: AbortSignal },
-            ) => {
-              const context = s.context;
-              if (!context) {
-                throw new Error('[v2] session.context is unavailable');
-              }
-              const query = isRecord(args?.query) ? args.query : undefined;
-              const limit = query?.limit;
-              const hasLimit =
-                typeof limit === 'number' &&
-                Number.isFinite(limit) &&
-                limit > 0;
-              // Bounded tail read (foreground-fallback continuation): the v2
-              // messages route paginates natively, so `limit` maps to the
-              // LAST N projected messages newest-first, reversed back to
-              // the v1 ascending shape. Hosts without the route still fetch
-              // full context, but convert only the requested tail below.
-              if (hasLimit && typeof s.messages === 'function') {
-                const page = await s.messages({
-                  sessionID: sessionIDOf(args),
-                  limit,
-                  order: 'desc',
-                });
-                if (!isRecord(page) || !Array.isArray(page.data)) {
-                  throw new Error(
-                    '[v2] session.messages did not return a page',
-                  );
-                }
-                const preserved: Record<string, unknown> = {
-                  data: page.data
-                    .slice()
-                    .reverse()
-                    .map((message) =>
-                      toV1Message(
-                        isRecord(message) ? message : { type: 'unknown' },
-                      ),
-                    ),
-                };
-                if ('cursor' in page) preserved.cursor = page.cursor;
-                if ('next' in page) preserved.next = page.next;
-                return preserved;
-              }
-              const raw = await context(
-                { sessionID: sessionIDOf(args) },
-                args.signal ? { signal: args.signal } : undefined,
-              );
-              if (!Array.isArray(raw) || !raw.every(isRecord)) {
-                throw new Error('[v2] session.context did not return an array');
-              }
-              const cut = raw.some(
-                (message) =>
-                  message.type === 'compaction' &&
-                  message.status === 'completed',
-              );
-              const tail = hasLimit
-                ? raw.slice(Math.max(0, raw.length - Math.floor(limit)))
-                : raw;
-              return {
-                data: tail.map(toV1Message),
-                page: {
-                  source: 'session.context',
-                  complete: !cut && tail.length === raw.length,
-                },
-              };
-            },
-          }
-        : {}),
-      list: createSessionListShim(s),
-      prompt: s.prompt
-        ? async (
-            args: Record<string, unknown> & { beforeSend?: () => void },
-          ) => {
-            const body = isRecord(args.body) ? args.body : {};
-            if (['model', 'variant'].some((key) => body[key] !== undefined)) {
-              throw new Error(
-                '[v2] session.prompt cannot represent selection overrides (agent/model/variant); inherit the persisted session selection',
-              );
-            }
-            // v1 callers must name the owning agent. On v2 this is an
-            // identity assertion, not a request to switch selection: the flat
-            // prompt API always inherits the persisted session agent.
-            if (body.agent !== undefined) {
-              const session = s.get
-                ? await withTimeout(
-                    s.get({ sessionID: sessionIDOf(args) }),
-                    5_000,
-                    '[v2] session.prompt agent identity lookup timed out',
-                  )
-                : undefined;
-              if (
-                typeof body.agent !== 'string' ||
-                !body.agent ||
-                !isRecord(session) ||
-                session.agent !== body.agent
-              ) {
-                throw new Error(
-                  '[v2] session.prompt cannot represent selection overrides: agent must match the persisted session agent',
-                );
-              }
-            }
-            const files = filesFromBody(args);
-            // `delivery` is the inbox consumption boundary and `resume` the
-            // wake; a v1 `noReply` write therefore queues without waking,
-            // while an ordinary prompt steers.
-            // Local callers may hold a task lease or disposal fence. Agent
-            // validation above suspended: revalidate immediately before the
-            // native write, with no further await or selection mutation.
-            if (typeof args.beforeSend === 'function') args.beforeSend();
-            return s.prompt?.({
-              sessionID: sessionIDOf(args),
-              text: textFromBody(args),
-              ...(body.noReply === true
-                ? ({ delivery: 'queue', resume: false } as const)
-                : ({ delivery: 'steer' } as const)),
-              ...(files.length > 0 ? { files } : {}),
-            });
-          }
-        : async () => {
-            throw new Error('[v2] session.prompt unavailable');
+      get: async (
+        args: Record<string, unknown> & { signal?: AbortSignal },
+      ) => ({
+        data: await s.get(
+          { sessionID: sessionIDOf(args) },
+          args.signal ? { signal: args.signal } : undefined,
+        ),
+      }),
+      abort: (args: Record<string, unknown>) =>
+        s.interrupt({ sessionID: sessionIDOf(args), resume: false }),
+      messages: async (
+        args: Record<string, unknown> & { signal?: AbortSignal },
+      ) => {
+        const query = isRecord(args?.query) ? args.query : undefined;
+        const limit = query?.limit;
+        const hasLimit =
+          typeof limit === 'number' && Number.isFinite(limit) && limit > 0;
+        const raw = await s.context(
+          { sessionID: sessionIDOf(args) },
+          args.signal ? { signal: args.signal } : undefined,
+        );
+        if (!Array.isArray(raw) || !raw.every(isRecord)) {
+          throw new Error('[v2] session.context did not return an array');
+        }
+        const cut = raw.some(
+          (message) =>
+            message.type === 'compaction' && message.status === 'completed',
+        );
+        const tail = hasLimit
+          ? raw.slice(Math.max(0, raw.length - Math.floor(limit)))
+          : raw;
+        return {
+          data: tail.map(toV1Message),
+          page: {
+            source: 'session.context',
+            complete: !cut && tail.length === raw.length,
           },
-      // v1 prompt_async QUEUED its prompt. The optional `delivery` argument
-      // lets callers preserve that on v2 ('queue');
-      // the default stays 'steer'. Callers may pass the session's current
-      // model as a pin, with a logged degrade on failure.
-      // The optional `modelSelection:
-      // 'inherit'` argument opts a pure-internal caller into LIFECYCLE
-      // continuation semantics (#1079): the body pin is a snapshot, so the
-      // host's persisted selection wins and switchModel is skipped. Callers
-      // with a REAL pin must not pass it (interview continuations track
-      // their own model and keep the switch).
+        };
+      },
+      list: createSessionListShim(s),
+      prompt: async (
+        args: Record<string, unknown> & { beforeSend?: () => void },
+      ) => {
+        const body = isRecord(args.body) ? args.body : {};
+        if (['model', 'variant'].some((key) => body[key] !== undefined)) {
+          throw new Error(
+            '[v2] session.prompt cannot represent selection overrides (agent/model/variant); inherit the persisted session selection',
+          );
+        }
+        // The flat prompt API inherits the persisted agent; a caller's agent
+        // is an identity assertion, not a request to switch selection.
+        if (body.agent !== undefined) {
+          const session = await withTimeout(
+            s.get({ sessionID: sessionIDOf(args) }),
+            5_000,
+            '[v2] session.prompt agent identity lookup timed out',
+          );
+          if (
+            typeof body.agent !== 'string' ||
+            !body.agent ||
+            !isRecord(session) ||
+            session.agent !== body.agent
+          ) {
+            throw new Error(
+              '[v2] session.prompt cannot represent selection overrides: agent must match the persisted session agent',
+            );
+          }
+        }
+        const files = filesFromBody(args);
+        // Revalidate the caller's disposal/lease fence after identity lookup.
+        args.beforeSend?.();
+        return s.prompt({
+          sessionID: sessionIDOf(args),
+          text: textFromBody(args),
+          ...(body.noReply === true
+            ? ({ delivery: 'queue', resume: false } as const)
+            : ({ delivery: 'steer' } as const)),
+          ...(files.length > 0 ? { files } : {}),
+        });
+      },
       promptAsync: async (
         args: Record<string, unknown> & {
           delivery?: 'steer' | 'queue';
@@ -553,70 +431,29 @@ export function buildPluginInput(
           parts?: Array<{ type?: string; text?: string }>;
         };
         const metadata = internalInitiatorMetadataFromBody(args);
-        // Internal-initiator injections must not be persisted as user input on v2: the flat
-        // session.prompt translation drops the v1 part-level `synthetic`
-        // flag, which regressed them into visible user bubbles. v2's
-        // dedicated session.synthetic admission keeps the text model-visible
-        // while skipping user-message persistence, and its default `resume`
-        // preserves the wake semantics. ONLY purely-internal bodies take
-        // this route — mixed bodies (user parts + an internal part) must
-        // stay on session.prompt to preserve user-input persistence and
-        // file attachments. Hosts without
-        // session.synthetic keep the pre-fix prompt path (visible wake,
-        // metadata intact).
-        const internalViaSynthetic =
-          isPureInternalInitiatorBody(args) &&
-          typeof s.synthetic === 'function';
-        if (!s.prompt && !internalViaSynthetic) {
-          throw new Error('[v2] session.prompt unavailable for promptAsync');
-        }
-        if (metadata !== undefined && !internalViaSynthetic) {
-          log(
-            '[v2][shim] session.synthetic unavailable; internal wake admitted as a visible prompt',
-            { id: sessionIDOf(args) },
-          );
-        }
         const ref = modelRefFromBody(body);
-        // Lifecycle continuations that OPT IN via `modelSelection:
-        // 'inherit'` (wake / terminal notify) take the host's persisted
-        // selection: their body pin — with or without variant — is a
-        // snapshot that can be stale by delivery time (#1079). Purely
-        // internal bodies WITHOUT the flag keep the pin semantics: the
-        // interview runtime tracks its own model and must keep switching.
-        // Mixed bodies without that flag still switch.
+        // Lifecycle continuations inherit the persisted selection, not a
+        // stale body pin. Other callers (e.g. interview) retain pin semantics.
         const inheritPersistedSelection = args?.modelSelection === 'inherit';
         if (ref && !inheritPersistedSelection) {
-          // Variant preservation: pin-callers that name the session's
-          // CURRENT model without a variant opinion must not reset the
-          // host-side reasoning-effort variant (wake-variant-reset).
-          // Hosts without session.get keep the legacy switch.
           let skipSwitch = false;
-          if (s.get) {
-            try {
-              const info = await s.get({ sessionID: sessionIDOf(args) });
-              const current = isRecord(info) ? info.model : undefined;
-              const pinMatchesCurrent =
-                isRecord(current) &&
-                current.providerID === ref.providerID &&
-                current.id === ref.id;
-              if (pinMatchesCurrent) {
-                skipSwitch = true;
-              }
-            } catch {
-              // Fail-soft: cannot prove the pin matches — switch as before.
-            }
+          try {
+            const info = await s.get({ sessionID: sessionIDOf(args) });
+            const current = isRecord(info) ? info.model : undefined;
+            skipSwitch =
+              isRecord(current) &&
+              current.providerID === ref.providerID &&
+              current.id === ref.id;
+          } catch {
+            // Cannot prove the pin matches; attempt the model switch.
           }
           if (skipSwitch) {
-            // The session already runs the pinned model (with its current
-            // variant).
             log(
               '[v2][shim] pin matches current model; variant-preserving skip of session.switchModel',
               { id: sessionIDOf(args), model: ref },
             );
-          } else if (s.switchModel) {
-            // The prompt delivery is the load-bearing action: a failed
-            // model switch degrades to steering on the CURRENT model
-            // instead of aborting the caller's continuation.
+          } else {
+            // A failed switch must not drop the load-bearing continuation.
             try {
               await s.switchModel({
                 sessionID: sessionIDOf(args),
@@ -629,11 +466,6 @@ export function buildPluginInput(
                 error: err instanceof Error ? err.message : String(err),
               });
             }
-          } else {
-            log(
-              '[v2][shim] session.switchModel unavailable; steering on the current model',
-              { id: sessionIDOf(args) },
-            );
           }
         } else if (inheritPersistedSelection && ref) {
           log(
@@ -641,7 +473,9 @@ export function buildPluginInput(
             { id: sessionIDOf(args), model: ref },
           );
         }
-        if (internalViaSynthetic) {
+        // Pure internal input is synthetic; mixed/user input must persist
+        // as a prompt with its attachments.
+        if (isPureInternalInitiatorBody(args)) {
           return admitInternalSynthetic(s, {
             sessionID: sessionIDOf(args),
             text: textFromBody(args),
@@ -651,9 +485,7 @@ export function buildPluginInput(
           });
         }
         const files = filesFromBody(args);
-        // Reachable only when s.prompt exists (the guard above throws
-        // otherwise and internalViaSynthetic returned early).
-        return s.prompt?.({
+        return s.prompt({
           sessionID: sessionIDOf(args),
           ...(body.messageID ? { id: body.messageID } : {}),
           text: textFromBody(args),
@@ -664,45 +496,27 @@ export function buildPluginInput(
         });
       },
     },
-    ...(permission &&
-    (typeof permission.list === 'function' ||
-      typeof permission.get === 'function' ||
-      typeof permission.reply === 'function')
-      ? {
-          permission: {
-            ...(typeof permission.list === 'function'
-              ? { list: permission.list.bind(permission) }
-              : {}),
-            ...(typeof permission.get === 'function'
-              ? { get: permission.get.bind(permission) }
-              : {}),
-            ...(typeof permission.reply === 'function'
-              ? {
-                  reply: async (args: Record<string, unknown>) =>
-                    permission.reply({
-                      sessionID:
-                        typeof args.sessionID === 'string'
-                          ? args.sessionID
-                          : sessionIDOf(args),
-                      requestID:
-                        typeof args.requestID === 'string'
-                          ? args.requestID
-                          : '',
-                      decision:
-                        args.decision === 'always' || args.decision === 'reject'
-                          ? args.decision
-                          : args.reply === 'always' || args.reply === 'reject'
-                            ? args.reply
-                            : 'once',
-                      ...(typeof args.message === 'string'
-                        ? { message: args.message }
-                        : {}),
-                    }),
-                }
-              : {}),
-          },
-        }
-      : {}),
+    permission: {
+      list: permission.list.bind(permission),
+      get: permission.get.bind(permission),
+      reply: (args: Record<string, unknown>) =>
+        permission.reply({
+          sessionID:
+            typeof args.sessionID === 'string'
+              ? args.sessionID
+              : sessionIDOf(args),
+          requestID: typeof args.requestID === 'string' ? args.requestID : '',
+          decision:
+            args.decision === 'always' || args.decision === 'reject'
+              ? args.decision
+              : args.reply === 'always' || args.reply === 'reject'
+                ? args.reply
+                : 'once',
+          ...(typeof args.message === 'string'
+            ? { message: args.message }
+            : {}),
+        }),
+    },
     app: {
       log: async (args?: Record<string, unknown>) => {
         const body = (args?.body ?? args) as
@@ -721,34 +535,18 @@ export function buildPluginInput(
       },
     },
   };
-
   const directory = resolveV2Directory(ctx);
-  const switchModel = s.switchModel?.bind(s);
-  // Same raw reference, only when the host offers both get and synthetic.
-  const nativeReportSession = s.get && s.synthetic ? s : undefined;
   return {
     client,
-
-    // Host app identity (`'desktop'` under the Electron app's background
-    // service, `'opencode'` for the terminal TUI). The Companion uses it to
-    // attach the desktop service host, which runs no TUI process (#1993).
-    hostAppName: ctx.app?.name,
+    hostAppName: ctx.app.name,
     directory,
     worktree: directory,
-    ...(extras?.modelDomain || switchModel || nativeReportSession || s.wait
-      ? {
-          experimental_v2: {
-            ...(extras?.modelDomain ? { modelDomain: extras.modelDomain } : {}),
-            ...(s.wait ? { wait: s.wait.bind(s) } : {}),
-            ...(switchModel
-              ? {
-                  switchModel: (sessionID: string, model: V2GenerateModelRef) =>
-                    switchModel({ sessionID, model }),
-                }
-              : {}),
-            ...(nativeReportSession ? { session: nativeReportSession } : {}),
-          },
-        }
-      : {}),
+    experimental_v2: {
+      modelDomain: ctx.model,
+      wait: s.wait.bind(s),
+      switchModel: (sessionID: string, model: V2GenerateModelRef) =>
+        s.switchModel({ sessionID, model }),
+      session: s,
+    },
   };
 }
