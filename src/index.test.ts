@@ -721,7 +721,6 @@ describe('plugin tool registration', () => {
               prompt: 'Changed prompt',
               displayName: 'ChangedVisible',
               model: 'owner/changed',
-              permission: { read: 'deny' },
             },
           },
           presets: {
@@ -2815,16 +2814,6 @@ describe('plugin config model inheritance', () => {
           primary: true,
           model: 'test/coworker',
         },
-        orchestrator: {
-          permission: {
-            task: {
-              '*': 'deny',
-              coworker: 'allow',
-              reviewer: 'allow',
-              writer: 'allow',
-            },
-          },
-        },
       },
       presets: {
         base: { reviewer: { primary: true, model: 'test/reviewer' } },
@@ -2841,17 +2830,7 @@ describe('plugin config model inheritance', () => {
       const hostConfig: { agent?: Record<string, unknown> } = {};
       await hooks.config?.(hostConfig);
       expect(hostConfig.agent).toMatchObject({
-        orchestrator: {
-          mode: 'primary',
-          permission: {
-            task: {
-              '*': 'deny',
-              coworker: 'allow',
-              reviewer: 'allow',
-              writer: 'allow',
-            },
-          },
-        },
+        orchestrator: { mode: 'primary' },
         coworker: {
           mode: 'subagent',
           model: 'test/coworker',
@@ -3433,7 +3412,6 @@ describe('plugin config model inheritance', () => {
       agents: {
         orchestrator: {
           displayName: 'EngineeringLead',
-          permission: { 'context7_*': 'allow' },
         },
       },
     });

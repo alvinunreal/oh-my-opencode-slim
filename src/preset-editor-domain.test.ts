@@ -101,11 +101,10 @@ describe('descriptions and inheritance', () => {
         temperature: 0.5,
         options: { a: 1 },
         prompt: 'p',
-        permission: {},
         displayName: 'Visible',
       }),
     ).toBe(
-      'openai/gpt-5, variant=thinking, temp=0.5, options, prompt, permission, name=Visible',
+      'openai/gpt-5, variant=thinking, temp=0.5, options, prompt, name=Visible',
     );
     expect(describeOverride({})).toBe('(unset)');
   });

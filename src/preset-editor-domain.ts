@@ -180,9 +180,6 @@ export function describeOverride(override: AgentOverrideConfig): string {
   if (typeof override.orchestratorPrompt === 'string') {
     bits.push('orchestratorPrompt');
   }
-  if (override.permission !== undefined) {
-    bits.push('permission');
-  }
   if (typeof override.displayName === 'string') {
     bits.push(`name=${override.displayName}`);
   }

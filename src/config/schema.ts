@@ -1,48 +1,10 @@
 import { z } from 'zod';
 import { MarketplacePackageIdSchema } from '../marketplace/id-schema';
-import { AGENT_THEME_COLORS, STRING_ONLY_PERMISSION_KEYS } from './constants';
+import { AGENT_THEME_COLORS } from './constants';
 import { CouncilConfigSchema } from './council-schema';
 import { ProviderModelIdSchema } from './model-id-schema';
 
 export { ProviderModelIdSchema } from './model-id-schema';
-
-// Permission schemas — mirror the SDK's PermissionConfig type with shallow
-// validation. Action values are validated; unknown tool keys pass through.
-const PermissionActionSchema = z.enum(['ask', 'allow', 'deny']);
-
-// A rule key accepts either a single action (whole-tool default) or a
-// pattern→action map (e.g. bash: { "git status*": "allow", "*": "ask" })
-const PermissionRuleSchema = z.union([
-  PermissionActionSchema,
-  z.record(z.string(), PermissionActionSchema),
-]);
-
-// A permission object's key order IS its precedence: opencode compiles the
-// entries into {action, resource, effect} rules and evaluates them
-// last-match-wins, so authors write the wildcard base ("*": "deny") first
-// and specific allows after. zod's z.object() emits declared keys first and
-// catchall keys after, which silently inverted that order and made a
-// read-only preset deny its own allows. A record parse preserves author
-// order; the string-only keys keep their narrower validation below.
-const PermissionObjectSchema = z
-  .record(z.string(), PermissionRuleSchema)
-  .superRefine((permission, ctx) => {
-    for (const key of STRING_ONLY_PERMISSION_KEYS) {
-      const value = permission[key];
-      if (value !== undefined && typeof value !== 'string') {
-        ctx.addIssue({
-          code: 'custom',
-          path: [key],
-          message: "Expected 'ask' | 'allow' | 'deny'",
-        });
-      }
-    }
-  });
-
-export const PermissionConfigSchema = z.union([
-  PermissionActionSchema,
-  PermissionObjectSchema,
-]);
 
 const AgentColorSchema = z.union([
   z
@@ -116,7 +78,6 @@ export const AgentOverrideConfigSchema = z
       'Agent display color as #RRGGBB or an OpenCode theme color',
     ),
     description: z.string().min(1).optional(),
-    permission: PermissionConfigSchema.optional(), // tool-level permission rules enforced by the SDK
   })
   .strict();
 

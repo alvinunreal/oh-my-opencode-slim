@@ -5,7 +5,7 @@
 `oh-my-opencode-slim` is an OpenCode plugin that implements a specialist-agent operating model on top of the host runtime. Its core responsibilities include:
 
 - Defining orchestrator and specialist agent factories with permission policies
-- Loading layered plugin configuration and per-agent permissions
+- Loading layered plugin configuration and native per-agent permissions
 - Exposing additional tools and MCP integrations
 - Using native background delegation and providing terminal multiplexer visualization
 - Injecting workflow-enforcement hooks plus runtime command handlers
@@ -108,7 +108,7 @@ This codemap covers the plugin repository itself and excludes the nested `openco
 - `src/tui-kill.ts` interrupts active children through the host.
 - `src/hooks/cache-monitor/` watches `message.updated` cache telemetry across all sessions and logs prompt-cache-bust/plateau warnings; it is observation-only and never mutates messages.
 - `src/v2/` wraps the v1 factory for the v2 host: `setup(ctx)` shims a v1 `PluginInput`, runs the v1 `config()` hook, and adapts agent/tool/command/hook registrations into v2 domains.
-- Skill and MCP access is projected into agent/session configuration from built-in role defaults (`permission.skill` and `<mcp>_*` keys); native OpenCode `skill.use`/`mcp.use` policies and agent `permission` rules are the user controls. The removed `disabled_skills`/`disabled_mcps` and per-agent `skills*`/`mcps` selectors are dropped with warnings; built-in role defaults, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings are retained. The plugin does not rewrite `<available_skills>` in conversation text.
+- Skill and MCP access is registered from built-in role defaults as native `permissions` rules; native OpenCode `skill.use`/`mcp.use` policies and `agents.<id>.permissions` rules in `opencode.json[c]` are the user controls. The removed `disabled_skills`/`disabled_mcps` and per-agent `skills*`/`mcps` selectors are dropped with warnings; the removed per-agent `permission` field refuses startup. Built-in role defaults, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings are retained. Ordinary agents get no child replay or session writes. The plugin does not rewrite `<available_skills>` in conversation text.
 - `src/interview/` hooks into plugin command/event surfaces exposed by `src/index.ts`.
   `patch.ts` applies body-relative unified diffs, `history.ts` performs the
   active-interview kickoff collapse, and `service.ts` handles quiet state turns

@@ -17,7 +17,7 @@ env OPENCODE_ENABLE_EXA=true OPENCODE_ENABLE_PARALLEL=true opencode
 The oh-my-opencode-slim installer sets `OPENCODE_ENABLE_EXA=1` when you accept
 the environment setup. Parallel search remains opt-in.
 
-The built-in tool is Exa-backed (optionally Parallel), needs no API key, and is only available when using the `opencode` provider OR when those flags are set. Control access per agent with `permission: { "websearch": "allow" }` (all tools are allowed by default).
+The built-in tool is Exa-backed (optionally Parallel), needs no API key, and is only available when using the `opencode` provider OR when those flags are set. Control access per agent with a native `websearch` rule in `agents.<id>.permissions`, for example `{ "action": "websearch", "resource": "*", "effect": "allow" }` (all tools are allowed by default).
 
 ---
 
@@ -36,8 +36,9 @@ If you define an MCP server with the same name in the host configuration, your e
 
 ## Default Permissions Per Agent
 
-Slim registers these MCP servers globally and applies role defaults through
-agent permission rules. Explicit permission entries win over those defaults.
+Slim registers these MCP servers globally and applies role defaults as native
+permission rules at registration. Native `agents.<id>.permissions` rules can
+narrow or open those defaults.
 
 | Agent          | Default MCPs             |
 | -------------- | ------------------------ |
@@ -54,51 +55,49 @@ agent permission rules. Explicit permission entries win over those defaults.
 
 ## Configuring MCP Access
 
-MCP access is an OpenCode permission. Each MCP server maps to the permission
-key `<mcp>_*` (for example `context7_*` or `gh_grep_*`). Grant or deny a server
-per agent with the agent `permission` map in
-`~/.config/opencode/oh-my-opencode-slim.json[c]`:
+MCP access is a native OpenCode permission. Each MCP server maps to the
+permission action `<mcp>_*` (for example `context7_*` or `gh_grep_*`). Grant or
+deny a server per agent with native `agents.<id>.permissions` rules in
+`opencode.json[c]`:
 
 ```jsonc
 {
   "agents": {
     "oracle": {
-      "permission": {
-        "context7_*": "allow",
-        "gh_grep_*": "deny",
-      },
-    },
-  },
+      "permissions": [
+        { "action": "context7_*", "resource": "*", "effect": "allow" },
+        { "action": "gh_grep_*", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
 }
 ```
 
 **Rules:**
 
-- Key order is precedence: the last matching rule wins.
+- Rule order is precedence: the last matching rule wins.
 - Name the servers you want to open or close; unmentioned servers keep the
   role default from the table above.
-- An explicit `deny` for one server still wins over a wider grant.
+- A later deny for one server wins over an earlier wider grant.
 - Only registered, enabled MCP servers can be opened.
-- `<mcp>_*` covers that server's tools. OpenCode's MCP resource and event
-  tools use separate native actions (`opencode_list_mcp_resources`,
+- A `<mcp>_*` action covers that server's tools. OpenCode's MCP resource and
+  event tools use separate native actions (`opencode_list_mcp_resources`,
   `opencode_read_mcp_resource`, `opencode_list_mcp_events`) and are controlled
   by their own agent rules.
 
 The removed per-agent `mcps` selector (`"*"`, `"!name"`, explicit lists) is
-dropped with a warning. Use these permission keys instead; the native `mcp.use`
-policy below covers every agent at once.
+dropped with a warning. Use these native actions instead; the `mcp.use` policy
+below covers every agent at once.
 
-An explicit `agents.<name>.permission` entry replaces the agent's default for
-that key. MCP availability, native core-tool permissions, and host restrictions
-remain separate. For installed packages, see
+Native `agents.<id>.permissions` rules are evaluated after Slim's registration
+defaults for that agent; a global `*` allow can override role denies, so prefer
+per-agent restrictions. MCP availability, native core-tool permissions, and
+host restrictions remain separate. For installed packages, see
 [Marketplace customization](marketplace.md#customize-an-installed-agent).
 
-On v2, a global MCP namespace deny stays final for every agent and its child
-sessions; an agent grant cannot restore it. Agent restrictions, consent gates,
-and narrower tool or resource restrictions still apply. If action patterns
-overlap without containment (for example `github_*` and `*_delete_*`), Slim
-keeps the original policy instead of restoring the grant, so the global
-namespace deny remains.
+A global `mcp.use` policy removes a server from the final registry for every
+agent and child session; an agent grant cannot restore it. Agent restrictions,
+consent gates, and narrower tool or resource restrictions still apply.
 
 ---
 

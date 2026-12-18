@@ -17,7 +17,7 @@ The config system follows a layered architecture:
 
 - **Factory Pattern**: `loadPluginConfig()` creates the merged configuration object
 - **Strategy Pattern**: Presets allow swapping entire agent configurations via `preset` field
-- **Decorator Pattern**: Agent overrides decorate default agent behavior with per-model settings and native permission rules
+- **Decorator Pattern**: Agent overrides decorate default agent behavior with per-model settings and display fields; native permissions apply from host config
 - **Singleton Pattern**: Runtime config and active preset state persist per project directory via the `RuntimeConfig` registry (`runtime.ts`)
 
 ### Key Abstractions
@@ -26,10 +26,10 @@ The config system follows a layered architecture:
 |-------------|---------|----------|
 | `PluginConfig` | Root configuration object with agents, presets, and feature flags | schema.ts |
 | `FeatureGates` | Frozen optional-subsystem projection; defaults to native and rejects a direct managed-mode seed | feature-gates.ts |
-| `AgentOverrideConfig` | Per-agent configuration (model, temperature, permission rules) | schema.ts |
+| `AgentOverrideConfig` | Per-agent configuration (model, temperature, prompt, display settings) | schema.ts |
 | `CouncilConfig` | Multi-LLM council configuration with councillor presets and a default preset | council-schema.ts |
 | `MultiplexerConfig` | Unified pane management configuration (tmux/zellij) | schema.ts |
-| `DEFAULT_AGENT_MCPS` | Built-in role default MCP access, projected as native `<mcp>_*` permission keys | agent-mcps.ts |
+| `DEFAULT_AGENT_MCPS` | Built-in role default MCP access, projected as native `<mcp>_*` permission actions | agent-mcps.ts |
 | `ListFilter` | Shared `"*"` / `"!name"` list splitter and predicate (`autoinvoke_skills`, role MCP defaults, multiplexer pane filter) | list-filter.ts |
 | `ProviderModelIdSchema` | Zod schema enforcing `provider/model` ID format (provider segment excludes slashes/whitespace) | model-id-schema.ts |
 | Preset resolver | Preset normalization, layered merge (`mergePresetMaps`), and depth-first named-preset resolution (`resolvePresets` atomic, `PresetResolutionError` on unresolvable refs) | presets.ts |
@@ -87,8 +87,8 @@ Agent-specific configuration lookup:
 
 Role MCP defaults:
 1. Resolve DEFAULT_AGENT_MCPS[canonical agent name] (councillor-<seat> uses councillor)
-2. Project each configured MCP server to a native `<mcp>_*` permission key
-3. Keep authored `permission` entries; native `mcp.use` policies stay final
+2. Project each configured MCP server to a native `<mcp>_*` permission action
+3. Keep native `agents.<id>.permissions` rules; native `mcp.use` policies stay final
 ```
 
 ### Preset Resolution
@@ -161,7 +161,7 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ### Role MCP Defaults
 
-- `DEFAULT_AGENT_MCPS` (agent-mcps.ts): Built-in role default MCP lists. The agent registry projects them as native `<mcp>_*` permission keys for configured servers; removed per-agent `mcps` selectors leave native `permission` rules and OpenCode `mcp.use` policies as the user controls
+- `DEFAULT_AGENT_MCPS` (agent-mcps.ts): Built-in role default MCP lists. The agent registry projects them as native `<mcp>_*` permission actions for configured servers; removed per-agent `mcps` selectors leave native `agents.<id>.permissions` rules and OpenCode `mcp.use` policies as the user controls
 
 ## Configuration Schema Overview
 
@@ -196,7 +196,7 @@ This allows consumers to import directly from `src/config` rather than individua
 - `inheritModelFrom`: Explicitly inherit the current `session` model or the configured `orchestrator` model when `model` is omitted; supported for built-in and custom agents
 - `temperature`: Sampling temperature (0-2)
 - `variant`: Model variant identifier
-- `permission`: Native permission map; `skill` rules select Skill IDs and `<mcp>_*` keys select MCP namespaces. Removed per-agent `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps` selectors leave native agent permissions and OpenCode `skill.use`/`mcp.use` policies as the user controls
+- Per-agent `permission` removed: native `agents.<id>.permissions` rules in `opencode.json[c]` are the user controls (`skill` actions select Skill IDs, `<mcp>_*` actions select MCP namespaces); the old key refuses startup. Removed `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps` selectors are stripped with warnings; native `skill.use`/`mcp.use` policies remain global controls
 - `prompt`: Custom agent prompt override
 - `orchestratorPrompt`: Custom orchestrator prompt override
 - `options`: Provider-specific model options
@@ -221,7 +221,7 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ## Backward Compatibility
 
-- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `disabled_skills`, `disabled_mcps`, per-agent `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning (the strict agent schema also rejects the removed per-agent fields). Native OpenCode `skill.use`/`mcp.use` policies and agent `permission` rules replace the removed Skill/MCP selectors; built-in role defaults, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings are retained.
+- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `disabled_skills`, `disabled_mcps`, per-agent `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning. The removed per-agent `permission` field instead refuses startup. Native `skill.use`/`mcp.use` policies and `agents.<id>.permissions` rules replace the removed Skill/MCP controls; built-in role defaults, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings are retained.
 - Invalid `multiplexer` values disable pane management (`type: "none"`) with one diagnostic
 
 ## Error Handling

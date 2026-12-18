@@ -33,7 +33,7 @@ import {
   createOrchestratorAgent,
   resolvePrompt,
 } from './orchestrator';
-import { mergeTaskStance, TASK_NO_NESTED_DISPATCH } from './permissions';
+import { TASK_NO_NESTED_DISPATCH } from './permissions';
 import {
   appendTaskRejectionInstruction,
   appendVisualReadInstruction,
@@ -199,14 +199,6 @@ function applyOverrides(
   }
   if (!inferenceOnly && override.description) {
     agent.description = override.description;
-  }
-  if (!inferenceOnly && override.permission) {
-    // Keep the factory's nested-dispatch stance when the override doesn't
-    // address `task` (shared with the host-entry and marketplace sites).
-    agent.config.permission = mergeTaskStance(
-      override.permission,
-      agent.config.permission,
-    );
   }
 }
 
@@ -929,20 +921,16 @@ function createAgentViews(
         }
       }
 
+      const override = getOverrideFromAgents(mergedAgents, name);
+      const inlinePrompt = override?.prompt;
+      // Inference views carry no prompt: skip the prompt-file reads entirely.
+      // The inline-versus-file warning they used to re-emit is already
+      // emitted by the full build.
+      if (inferenceOnly) return agent;
       const customPrompts = loadAgentPrompt(name, {
         preset: runtime.preset,
         projectDirectory: options?.projectDirectory,
       });
-
-      const override = getOverrideFromAgents(mergedAgents, name);
-      const inlinePrompt = override?.prompt;
-      if (inferenceOnly) {
-        // Keep the existing inline-versus-file diagnostic without rendering.
-        if (inlinePrompt !== undefined && customPrompts.prompt !== undefined) {
-          resolvePrompt(name, inlinePrompt, customPrompts.prompt, '');
-        }
-        return agent;
-      }
       const defaultPrompt = appendTaskRejectionInstruction(
         appendVisualReadInstruction(
           agent.config.prompt ?? '',
@@ -989,19 +977,11 @@ function createAgentViews(
       return [];
     }
 
-    const customPrompts = loadAgentPrompt(name, {
-      preset: runtime.preset,
-      projectDirectory: options?.projectDirectory,
-    });
-
     const fallbackModel =
       override.inheritModelFrom === 'orchestrator'
         ? configuredOrchestratorModel
         : primaryModel;
     if (inferenceOnly) {
-      if (override.prompt !== undefined && customPrompts.prompt !== undefined) {
-        resolvePrompt(name, override.prompt, customPrompts.prompt, '');
-      }
       return [
         {
           name,
@@ -1014,6 +994,11 @@ function createAgentViews(
         },
       ];
     }
+
+    const customPrompts = loadAgentPrompt(name, {
+      preset: runtime.preset,
+      projectDirectory: options?.projectDirectory,
+    });
 
     return [
       buildCustomAgentDefinition(

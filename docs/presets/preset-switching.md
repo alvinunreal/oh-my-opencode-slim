@@ -243,7 +243,7 @@ changed models.
 The `extends` field is resolved when the preset is applied. Presets support
 one parent only; multi-parent inheritance is not supported.
 
-Session selection does not apply `prompt`, `tools`, `permission`,
+Session selection does not apply `prompt`, `tools`, native `permissions`,
 `description`, `displayName`, or marketplace activation. Those remain subject
 to the normal host configuration and agent-registry lifecycle.
 Choose the main session's model with OpenCode's native model controls.

@@ -612,6 +612,12 @@ describe('v2 setup feature gates', () => {
       });
       const { ctx, promptHooks, retryHooks } = makeCtx(projectDir);
       if (marketplace) {
+        ctx.agent.list = async () => [
+          {
+            id: agent,
+            permissions: [{ action: 'read', resource: '*', effect: 'allow' }],
+          },
+        ];
         ctx.session.update = async () => ({});
         ctx.session.get = async () => ({
           id: 'ses_static_fallback',

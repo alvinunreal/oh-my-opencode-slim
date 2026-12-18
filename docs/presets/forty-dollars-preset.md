@@ -20,7 +20,6 @@ It represents the powerhouse dual-subscription setup for developers holding both
       "orchestrator": {
         "model": "anthropic/claude-opus-5-5",
         "variant": "xhigh",
-        "permission": { "context7_*": "allow" },
       },
       "explorer": {
         "model": "openai/gpt-6-luna",
@@ -66,9 +65,9 @@ It represents the powerhouse dual-subscription setup for developers holding both
 
 Role defaults supply the bundled Skill grants: the Orchestrator keeps every
 bundled Skill, and Explorer keeps its default MCP servers (`context7`,
-`gh_grep`). Per-agent Skill and MCP access is configured with native
-`permission` rules; see [Skills](../skills.md#skills-assignment) and
-[MCPs](../mcps.md).
+`gh_grep`). Change per-agent Skill and MCP access with native
+`agents.<id>.permissions` rules in `opencode.json[c]`; see
+[Skills](../skills.md#skills-assignment) and [MCPs](../mcps.md).
 
 | Skill | Description | Source |
 | --- | --- | --- |

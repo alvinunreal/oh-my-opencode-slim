@@ -49,39 +49,38 @@ Slim does not synthesize global Skill denies.
 
 The Orchestrator's default wildcard permits all registered skills subject to
 native `skill.use` policies and permissions. Specialist defaults are the named
-grants above; open other installed skills with the permission rules below. Full
+grants above; open other installed skills with the native rules below. Full
 workflow instructions have one source: the corresponding
 [`src/skills/*/SKILL.md`](../src/skills/) files.
 
 ## Skills Assignment
 
 OpenCode decides which skills each agent may activate. Skill registration owns
-the ID, and the agent's `permission.skill` rules decide whether that agent uses
-it. Put ordered rules in the agent's `permission` map under the `skill` key:
+the ID, and native `agents.<id>.permissions` rules decide whether an agent uses
+it. Put ordered rules in `opencode.json[c]`; the last matching rule wins:
 
 ```jsonc
 {
   "agents": {
     "oracle": {
-      "permission": {
-        "skill": { "*": "deny", "simplify": "allow" }
-      }
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "simplify", "effect": "allow" }
+      ]
     }
   }
 }
 ```
 
-**Key order is precedence: the last matching rule wins.** Start from a base rule
-and name the grants or denials after it. The same agent fields work under root
-`agents` and inside a preset.
-
-Slim keeps role default permission grants (the table above), so an agent
-receives the skills its role expects without configuration. Native
-`permission.skill` rules narrow those defaults or open other registered skills.
+Slim registers each agent with the role default Skill grants above, so an agent
+receives the skills its role expects without configuration. Native per-agent
+rules narrow or open those grants; a global `*` allow can override a role deny,
+so prefer per-agent restrictions. Ordinary child sessions inherit the native
+rules; Slim does not replay or write session permissions.
 
 The removed per-agent `skills`, `skills_add`, `skills_remove` and
 `skills_include_local` fields are ignored with a warning and are not migrated:
-use `permission.skill` rules (or a global `skill.use` policy) instead.
+use native rules (or a global `skill.use` policy) instead.
 `OPENCODE_DISABLE_PROJECT_CONFIG` still prevents project skill discovery.
 
 ## codemap

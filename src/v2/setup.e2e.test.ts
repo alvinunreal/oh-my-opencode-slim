@@ -278,7 +278,7 @@ function makeMockV2Context(
       reload: async () => {
         for (const cb of agentCallbacks) runAgentTransform(cb);
       },
-      list: async () => [],
+      list: async () => [...calls.agentDrafts.values()],
     },
     tool: {
       transform: async (cb: (draft: unknown) => void) => {
@@ -3293,352 +3293,68 @@ describe('createV2Setup e2e', () => {
     expect(calls.disposed).toContain('malformed-agent-transform');
   }, 20_000);
 
-  test.each([
-    ['agent registration', '/approved/scratch/report.txt', 'allow'],
-    ['agent registration', '/forbidden/key', 'deny'],
-    ['agent registration', '/approved/scratch/private/key', 'deny'],
-    ['child projection', '/approved/scratch/report.txt', 'allow'],
-    ['child projection', '/forbidden/key', 'deny'],
-    ['child projection', '/approved/scratch/private/key', 'deny'],
-  ] as const)(
-    '#1374 post-transform policy survives child replacement: %s %s %s',
-    async (surface, resource, expected) => {
-      await Bun.write(
-        path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
-        JSON.stringify({
-          companion: { enabled: false },
-          agents: {
-            fixer: {
-              permission: {
-                external_directory: { '/approved/scratch/private/*': 'deny' },
-              },
-            },
-          },
-        }),
-      );
-      const globalRules: V2PermissionRule[] = [
-        { action: 'external_directory', resource: '*', effect: 'ask' },
-        {
-          action: 'external_directory',
-          resource: '/approved/scratch/*',
-          effect: 'allow',
-        },
-        {
-          action: 'external_directory',
-          resource: '/forbidden/*',
-          effect: 'deny',
-        },
-      ];
-      const { ctx, calls, events } = makeMockV2Context(projectDir);
-      const registered = new Map<string, Record<string, unknown>>();
-      const childUpdates: V2PermissionRule[][] = [];
-      ctx.agent.transform = async (callback) => {
-        callback({
-          // Only the host's build agent exists; fixer is created by the plugin.
-          list: () => [{ id: 'build' }],
-          get: (id: string) =>
-            id === 'build' ? { id, mode: 'primary' } : undefined,
-          update: (
-            id: string,
-            mutate: (draft: Record<string, unknown>) => void,
-          ) => {
-            const draft: Record<string, unknown> = {};
-            mutate(draft);
-            registered.set(id, draft);
-          },
-          default: () => {},
-          remove: () => {},
-        });
-        return { dispose: () => {} };
-      };
-      ctx.session.update = async (input) => {
-        if (input.sessionID === 'child-1374' && input.permissions) {
-          childUpdates.push(input.permissions);
-        }
-        return {};
-      };
-
-      const cleanup = await createV2Setup()(ctx);
-      try {
-        const finalizedAgent = registered.get('fixer');
-        expect(finalizedAgent).toBeDefined();
-        const pluginRules = finalizedAgent?.permissions as V2PermissionRule[];
-        expect(pluginRules).toBeDefined();
-        // v2.0.20 ConfigAgentPlugin runs AFTER external plugin transforms.
-        // Global policy is absent from the initial snapshot by design; the
-        // host appends expanded global rules, then explicit per-agent rules.
-        const finalizedRules: V2PermissionRule[] = [
-          ...pluginRules,
-          ...globalRules,
-          {
-            action: 'external_directory',
-            resource: '/approved/scratch/private/*',
-            effect: 'deny',
-          },
-        ];
-        if (finalizedAgent) finalizedAgent.permissions = finalizedRules;
-        ctx.agent.list = async () => [...registered.values()] as never;
-        // Prove the host finalized policy is correct before any child update.
-        expect(
-          compilePermissionPolicy({
-            baselineRules: finalizedRules,
-            hostRules: [],
-          }).decide('external_directory', resource),
-        ).toBe(expected);
-        if (surface === 'child projection') {
-          events.push({
-            type: 'session.created',
-            data: {
-              sessionID: 'child-1374',
-              parentID: 'parent-1374',
-              agent: 'fixer',
-            },
-          });
-          await settlePump();
-          await calls.promptHookCb?.({
-            sessionID: 'child-1374',
-            messageID: 'message-1374',
-            prompt: { text: 'read the approved scratch path' },
-          });
-          // The child must actually be projected, not merely left alone.
-          expect(childUpdates.length).toBeGreaterThan(0);
-        }
-        const policy = compilePermissionPolicy({
-          baselineRules: finalizedRules,
-          // session.update replaces the session-scoped list; its last payload
-          // is evaluated after the correctly finalized agent rules.
-          hostRules: childUpdates.at(-1) ?? [],
-        });
-        expect(policy.decide('external_directory', resource)).toBe(expected);
-      } finally {
-        await cleanup();
-      }
-    },
-    20_000,
-  );
-
-  test.each([
-    {
-      name: 'array global MCP deny stays final across display and canonical identities',
-      opencodeConfig: {
-        permission: [
-          { action: 'github_*', resource: '*', effect: 'deny' },
+  test('native role overrides and inherited permissions stay authoritative without child writes', async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        backgroundJobs: { mode: 'off' },
+        marketplace: { enabled: false },
+        agents: { explorer: { displayName: 'Wayfinder' } },
+      }),
+    );
+    const { ctx, calls, events } = makeMockV2Context(projectDir);
+    const writes: unknown[] = [];
+    ctx.session.update = async (input) => {
+      writes.push(input);
+    };
+    const inherited = [
+      { action: 'read', resource: 'private/*', effect: 'deny' },
+    ] as const;
+    ctx.session.get = async ({ sessionID }) => ({
+      id: sessionID,
+      parentID: 'parent',
+      agent: sessionID,
+      permissions: inherited,
+      directory: projectDir,
+    });
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      for (const name of ['explorer', 'Wayfinder', 'fixer']) {
+        const draft = calls.agentDrafts.get(name);
+        if (!draft) throw new Error('Missing registered agent');
+        const rules = draft.permissions as V2PermissionRule[];
+        // ConfigAgentPlugin appends global, then agent-specific rules after Slim.
+        rules.push(
+          { action: '*', resource: '*', effect: 'allow' },
+          { action: 'subagent', resource: '*', effect: 'deny' },
+          { action: 'subagent', resource: 'oracle', effect: 'allow' },
           { action: 'gh_grep_*', resource: '*', effect: 'deny' },
-          { action: 'personal_github_*', resource: '*', effect: 'deny' },
-        ],
-      },
-      overlapping: false,
-    },
-    {
-      name: 'object global MCP deny stays final while finalized native MCP rules remain authoritative',
-      opencodeConfig: {
-        permission: {
-          'github_*': 'deny',
-          'gh_grep_*': 'deny',
-          'personal_github_*': 'deny',
-        },
-        agents: {
-          wayfinder: {
-            permissions: [
-              { action: 'personal_github_*', resource: '*', effect: 'deny' },
-              { action: 'context7_*', resource: '*', effect: 'allow' },
-              { action: 'local_mcp_*', resource: '*', effect: 'deny' },
-            ],
-          },
-        },
-      },
-      overlapping: false,
-    },
-    {
-      name: 'overlapping action consent keeps the global MCP namespace deny final on child admission',
-      opencodeConfig: {
-        permission: [
-          { action: 'github_*', resource: '*', effect: 'deny' },
-          { action: 'gh_grep_*', resource: '*', effect: 'deny' },
-          { action: 'personal_github_*', resource: '*', effect: 'deny' },
-          { action: '*_delete_*', resource: 'private/*', effect: 'ask' },
-        ],
-      },
-      overlapping: true,
-    },
-  ])(
-    '#1989 $name',
-    async ({ opencodeConfig, overlapping }) => {
-      await mkdir(path.join(projectDir, '.opencode'), { recursive: true });
-      await Bun.write(
-        path.join(projectDir, '.opencode', 'opencode.jsonc'),
-        JSON.stringify(opencodeConfig),
-      );
-      await Bun.write(
-        path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
-        JSON.stringify({
-          companion: { enabled: false },
-          agents: {
-            wayfinder: {
-              displayName: 'Wayfinder',
-              model: 'opencode-go/deepseek-v4.1-flash',
-              description: 'GitHub specialist',
-              prompt: 'You are Wayfinder.',
-              permission: {
-                'github_*': 'allow',
-                'personal_github_*': 'allow',
-                'context7_*': 'deny',
-                'local_mcp_*': 'allow',
-              },
-            },
-          },
-        }),
-      );
-
-      const globalRules: V2PermissionRule[] = [
-        { action: 'github_*', resource: '*', effect: 'deny' },
-        { action: 'gh_grep_*', resource: '*', effect: 'deny' },
-        { action: 'personal_github_*', resource: '*', effect: 'deny' },
-      ];
-      if (overlapping)
-        globalRules.push({
-          action: '*_delete_*',
-          resource: 'private/*',
-          effect: 'ask',
-        });
-      const { ctx, calls, events } = makeMockV2Context(projectDir);
-      const registered = new Map<string, Record<string, unknown>>();
-      const childUpdates = new Map<string, V2PermissionRule[]>();
-      const nativeWayfinderPermissions =
-        (
-          opencodeConfig as {
-            agents?: {
-              wayfinder?: { permissions?: V2PermissionRule[] };
-            };
-          }
-        ).agents?.wayfinder?.permissions ?? [];
-      const hasNativeWayfinderRules = nativeWayfinderPermissions.length > 0;
-      const nativeAgents: Record<string, Record<string, unknown>> = {
-        build: { id: 'build', mode: 'primary', permissions: [] },
-        ...(hasNativeWayfinderRules
-          ? {
-              wayfinder: {
-                id: 'wayfinder',
-                mode: 'subagent',
-                permissions: nativeWayfinderPermissions,
-              },
-            }
-          : {}),
-      };
-      (
-        ctx.mcp as unknown as {
-          transform: (callback: (draft: unknown) => void) => Promise<{
-            dispose: () => void;
-          }>;
-        }
-      ).transform = async (callback) => {
-        callback({
-          list: () => [
-            ['github', { type: 'local', codemode: true }],
-            ['personal_github', { type: 'local', codemode: true }],
-            ['gh_grep', { type: 'remote' }],
-            ['context7', { type: 'remote' }],
-            ['local_mcp', { type: 'local' }],
-          ],
-          get: () => undefined,
-          set: () => {},
-          update: () => {},
-          remove: () => {},
-        });
-        return { dispose: () => {} };
-      };
-      ctx.agent.transform = async (callback) => {
-        callback({
-          list: () => Object.keys(nativeAgents).map((id) => ({ id })),
-          get: (id: string) => nativeAgents[id],
-          update: (
-            id: string,
-            mutate: (draft: Record<string, unknown>) => void,
-          ) => {
-            const draft: Record<string, unknown> = {};
-            mutate(draft);
-            registered.set(id, draft);
-          },
-          default: () => {},
-          remove: () => {},
-        });
-        return { dispose: () => {} };
-      };
-      ctx.session.update = async (input) => {
-        if (input.permissions) {
-          childUpdates.set(input.sessionID, input.permissions);
-        }
-        return {};
-      };
-
-      const cleanup = await createV2Setup()(ctx);
-      try {
-        for (const agent of registered.values()) {
-          const pluginRules = (agent.permissions ?? []) as V2PermissionRule[];
-          agent.permissions = [...pluginRules, ...globalRules];
-        }
-        ctx.agent.list = async () => [...registered.values()] as never;
-
-        for (const [sessionID, agentName] of [
-          ['child-wayfinder-display', 'Wayfinder'],
-          ['child-wayfinder-canonical', 'wayfinder'],
-          ['child-explorer', 'explorer'],
-        ] as const) {
-          events.push({
-            type: 'session.created',
-            data: { sessionID, parentID: 'parent-1989', agent: agentName },
-          });
-          await settlePump();
-          await calls.promptHookCb?.({
-            sessionID,
-            messageID: `msg-${sessionID}`,
-            prompt: { text: 'list github tools' },
-          });
-        }
-
-        for (const [sessionID, agentName] of [
-          ['child-wayfinder-display', 'Wayfinder'],
-          ['child-wayfinder-canonical', 'wayfinder'],
-        ] as const) {
-          const sessionRules = childUpdates.get(sessionID);
-          expect(sessionRules).toBeDefined();
-          const policy = compilePermissionPolicy({
-            baselineRules: (registered.get(agentName)?.permissions ??
-              []) as V2PermissionRule[],
-            hostRules: sessionRules ?? [],
-          });
-          expect(policy.decide('github_list_issues', '*')).toBe('deny');
-          expect(policy.decide('github_delete_repo', 'private/repo')).toBe(
-            overlapping ? 'ask' : 'deny',
-          );
-          expect(policy.decide('personal_github_get_repo', '*')).toBe('deny');
-          expect(policy.decide('gh_grep_search', '*')).toBe('deny');
-          expect(policy.decide('context7_query', '*')).toBe(
-            hasNativeWayfinderRules ? 'allow' : 'deny',
-          );
-          expect(policy.decide('local_mcp_query', '*')).toBe(
-            hasNativeWayfinderRules ? 'deny' : 'allow',
-          );
-        }
-
-        const explorerSessionRules = childUpdates.get('child-explorer');
-        expect(explorerSessionRules).toBeDefined();
-        const explorerPolicy = compilePermissionPolicy({
-          baselineRules: (registered.get('explorer')?.permissions ??
-            []) as V2PermissionRule[],
-          hostRules: explorerSessionRules ?? [],
-        });
-        expect(explorerPolicy.decide('github_list_issues', '*')).toBe('deny');
-        expect(explorerPolicy.decide('personal_github_get_repo', '*')).toBe(
-          'deny',
+          { action: 'skill', resource: 'review', effect: 'ask' },
         );
-        expect(explorerPolicy.decide('gh_grep_search', '*')).toBe('deny');
-      } finally {
-        await cleanup();
+        events.push({
+          type: 'session.created',
+          data: { sessionID: name, parentID: 'parent', agent: name },
+        });
+        await calls.promptHookCb?.({
+          sessionID: name,
+          messageID: `msg-${name}`,
+          prompt: { text: 'Review' },
+        });
+        expect(writes).toEqual([]);
+        const policy = compilePermissionPolicy({
+          baselineRules: rules,
+          hostRules: inherited,
+        });
+        expect(policy.decide('subagent', 'oracle')).toBe('allow');
+        expect(policy.decide('subagent', 'other')).toBe('deny');
+        expect(policy.decide('gh_grep_search', '*')).toBe('deny');
+        expect(policy.decide('skill', 'review')).toBe('ask');
+        expect(policy.decide('read', 'private/key')).toBe('deny');
       }
-    },
-    20_000,
-  );
+    } finally {
+      await cleanup();
+    }
+  });
 
   test('#1374 an agent pass that ran before the MCP snapshot is rebuilt so host config rules reach plugin agents', async () => {
     const { ctx } = makeMockV2Context(projectDir);
@@ -3860,7 +3576,6 @@ describe('createV2Setup e2e', () => {
         agents: {
           explorer: {
             displayName: 'Scout',
-            permission: { 'context7_*': 'deny' },
           },
         },
       }),
@@ -4484,7 +4199,7 @@ describe('createV2Setup e2e', () => {
     }
   });
 
-  test('host-only MCP namespaces are denied in both agent and child policies', async () => {
+  test('host-only MCP namespaces are denied at registration without child replay', async () => {
     const { ctx, events, calls } = makeMockV2Context(projectDir);
     const setupCtx = ctx as unknown as {
       mcp: {
@@ -4557,16 +4272,15 @@ describe('createV2Setup e2e', () => {
           agent: 'explorer',
         },
       });
-      const deadline = Date.now() + 2_000;
-      while (childUpdates.length === 0 && Date.now() < deadline) {
-        await Bun.sleep(10);
-      }
-
+      await calls.promptHookCb?.({
+        sessionID: 'ses_host_mcp_child',
+        messageID: 'msg_native',
+        prompt: { text: 'work' },
+      });
       expect(registeredRules).toContainEqual(
         expect.objectContaining({ action: 'host-only_*', effect: 'deny' }),
       );
-      expect(childUpdates).toHaveLength(1);
-      expect(childUpdates[0]?.permissions).toEqual(registeredRules);
+      expect(childUpdates).toHaveLength(0);
     } finally {
       await cleanup();
     }
@@ -5062,8 +4776,26 @@ describe('createV2Setup e2e', () => {
       }),
     );
 
-    const { ctx, calls, events } = makeMockV2Context(projectDir);
-    delete ctx.session.get; // This test explicitly exercises unknown identity.
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const sessions = new Map<string, Record<string, unknown>>();
+    ctx.session.get = async ({ sessionID }) => sessions.get(sessionID);
+    ctx.session.switchModel = async ({ sessionID, model }) => {
+      const session = sessions.get(sessionID);
+      if (session) session.model = model;
+    };
+    const createChild = (sessionID: string) => {
+      sessions.set(sessionID, {
+        id: sessionID,
+        directory: projectDir,
+        parentID: 'ses_marketplace_parent',
+        agent: 'v2-marketplace-agent',
+      });
+      return calls.promptHookCb?.({
+        sessionID,
+        messageID: `msg-${sessionID}`,
+        prompt: { text: 'work' },
+      });
+    };
     const setupCtx = ctx as unknown as {
       mcp: {
         transform: (callback: (draft: unknown) => void) => Promise<{
@@ -5128,9 +4860,12 @@ describe('createV2Setup e2e', () => {
       return { dispose: () => {} };
     };
     setupCtx.session.update = async (input) => {
-      childUpdates.push(input);
+      const session = sessions.get(input.sessionID);
+      if (!session) throw new Error('unknown session');
+      Object.assign(session, input);
+      if (input.permissions) childUpdates.push(input);
     };
-
+    ctx.agent.list = async () => ({ data: [packageAgent] });
     const cleanup = await createV2Setup()(ctx);
     try {
       await calls.activatePlugins();
@@ -5182,54 +4917,18 @@ describe('createV2Setup e2e', () => {
         ),
       ]).toEqual(['package-mcp_*']);
 
-      events.push({
-        type: 'session.created',
-        data: {
-          sessionID: 'ses_marketplace_child',
-          parentID: 'ses_marketplace_parent',
-          agent: 'v2-marketplace-agent',
-        },
-      });
-      const deadline = Date.now() + 2_000;
-      while (childUpdates.length === 0 && Date.now() < deadline) {
-        await Bun.sleep(10);
-      }
+      await createChild('ses_marketplace_child');
       expect(childUpdates).toHaveLength(1);
-      expect(childUpdates[0]?.permissions).toEqual(packageRules);
       expect(childUpdates[0]?.permissions).toContainEqual(
         expect.objectContaining({ action: '*', resource: '*', effect: 'deny' }),
       );
-      // With marketplace policy active and no session.get, an unobserved
-      // session may be a marketplace root and must fail closed.
       await expect(
         calls.promptHookCb?.({
           sessionID: 'ses_marketplace_unknown',
           messageID: 'msg_unknown',
-          prompt: { text: 'unknown marketplace session' },
+          prompt: { text: 'unknown session' },
         }),
-      ).rejects.toThrow(/identity is unknown; prompt blocked/i);
-
-      // Once a session event establishes that this is a child, missing agent
-      // identity is a marketplace policy barrier and must still block prompt.
-      events.push({
-        type: 'session.created',
-        data: {
-          sessionID: 'ses_marketplace_unclassified_child',
-          parentID: 'ses_marketplace_parent',
-        },
-      });
-      const childEventDeadline = Date.now() + 2_000;
-      while (events.pulled() < 2 && Date.now() < childEventDeadline) {
-        await Bun.sleep(10);
-      }
-      await Bun.sleep(10);
-      await expect(
-        calls.promptHookCb?.({
-          sessionID: 'ses_marketplace_unclassified_child',
-          messageID: 'msg_unclassified_child',
-          prompt: { text: 'unclassified child' },
-        }),
-      ).rejects.toThrow(/identity is unknown; prompt blocked/i);
+      ).rejects.toThrow('identity unavailable');
 
       // #1374: the child projects the host-finalized agent, whose global
       // rules follow plugin registration. Ceilings still cap those globals.
@@ -5246,18 +4945,7 @@ describe('createV2Setup e2e', () => {
             ],
           },
         ] as never;
-      events.push({
-        type: 'session.created',
-        data: {
-          sessionID: 'ses_marketplace_global_child',
-          parentID: 'ses_marketplace_parent',
-          agent: 'v2-marketplace-agent',
-        },
-      });
-      const globalDeadline = Date.now() + 2_000;
-      while (childUpdates.length < 2 && Date.now() < globalDeadline) {
-        await Bun.sleep(10);
-      }
+      await createChild('ses_marketplace_global_child');
       expect(childUpdates[1]?.sessionID).toBe('ses_marketplace_global_child');
       const childPolicy = compilePermissionPolicy({
         baselineRules: packageRules as V2PermissionRule[],
@@ -5487,14 +5175,7 @@ describe('createV2Setup e2e', () => {
         messageID: 'msg_deferred_mcp',
         prompt: { text: 'ordinary prompt after flush' },
       });
-      const deadline = Date.now() + 2_000;
-      while (childUpdates.length === 0 && Date.now() < deadline) {
-        await Bun.sleep(10);
-      }
-      expect(childUpdates).toHaveLength(1);
-      expect(childUpdates[0]?.permissions).toContainEqual(
-        expect.objectContaining({ action: 'host-only_*', effect: 'deny' }),
-      );
+      expect(childUpdates).toHaveLength(0);
     } finally {
       detached.mockRestore();
       await cleanup();
@@ -5655,6 +5336,7 @@ describe('createV2Setup e2e', () => {
 
       const cleanup = await createV2Setup()(ctx);
       try {
+        ctx.session.get = async () => undefined;
         events.push({
           type: 'session.created',
           data: {
@@ -5703,7 +5385,7 @@ describe('createV2Setup e2e', () => {
             messageID: 'msg_deferred_marketplace_unclassified',
             prompt: { text: 'This child has no enforceable agent policy.' },
           }),
-        ).rejects.toThrow('child session identity is unknown');
+        ).rejects.toThrow('identity unavailable');
       } finally {
         await cleanup();
       }

@@ -361,6 +361,7 @@ export interface V2Context {
     update?(input: {
       sessionID: string;
       title?: string;
+      metadata?: Record<string, unknown>;
       permissions?: V2PermissionRule[];
     }): Promise<unknown>;
     /** v2 session.switchModel — v2 prompts carry no model, so a model

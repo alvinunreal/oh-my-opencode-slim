@@ -1080,7 +1080,7 @@ describe('switchPresetOnDisk', () => {
     }
   });
 
-  test('applies preset with only non-model fields (inheritModelFrom, prompt, permission)', () => {
+  test('applies preset with only non-model fields (inheritModelFrom, prompt)', () => {
     const configDir = path.join(tempDir, 'opencode-config');
     fs.mkdirSync(configDir, { recursive: true });
     process.env.OPENCODE_CONFIG_DIR = configDir;
@@ -1095,7 +1095,6 @@ describe('switchPresetOnDisk', () => {
           orchestrator: {
             inheritModelFrom: 'oracle',
             prompt: 'Stay concise.',
-            permission: 'read',
           },
         },
       },
@@ -1107,7 +1106,6 @@ describe('switchPresetOnDisk', () => {
     expect(result.summary.length).toBeGreaterThan(0);
     expect(result.summary[0]).toContain('inherit: oracle');
     expect(result.summary[0]).toContain('prompt: yes');
-    expect(result.summary[0]).toContain('permissions: yes');
 
     const persisted = JSON.parse(
       fs.readFileSync(
@@ -1730,7 +1728,7 @@ describe('writePreset', () => {
     expect(fs.readFileSync(configPath, 'utf-8')).toBe(beforeRejectedWrite);
   });
 
-  test('rejects concurrent updates to nested options or permission subtrees', () => {
+  test('rejects concurrent updates to nested options subtrees', () => {
     const configDir = path.join(tempDir, 'opencode-config');
     fs.mkdirSync(configDir, { recursive: true });
     process.env.OPENCODE_CONFIG_DIR = configDir;
@@ -1740,13 +1738,12 @@ describe('writePreset', () => {
         active: {
           orchestrator: {
             options: { thinking: { budget: 100 } },
-            permission: { edit: 'ask' },
           },
         },
       },
     };
 
-    for (const field of ['options', 'permission'] as const) {
+    for (const field of ['options'] as const) {
       fs.writeFileSync(configPath, JSON.stringify(baseConfig));
       const base = getEditablePreset(tempDir, 'active');
       const changedOnDisk = JSON.parse(
@@ -2235,7 +2232,7 @@ describe('buildPresetSummary', () => {
     ]);
   });
 
-  test('formats non-model fields including inherit, prompt, description, and permissions', () => {
+  test('formats non-model fields including inherit, prompt and description', () => {
     const summary = buildPresetSummary({
       orchestrator: {
         inheritModelFrom: 'oracle',
@@ -2244,12 +2241,11 @@ describe('buildPresetSummary', () => {
         prompt: 'system instructions',
         displayName: 'Lead',
         description: 'Coordinates the team',
-        permission: { edit: 'allow' },
       },
     });
 
     expect(summary).toEqual([
-      'orchestrator → inherit: oracle → temp: 0.2 → options: yes → prompt: yes → displayName: Lead → description: yes → permissions: yes',
+      'orchestrator → inherit: oracle → temp: 0.2 → options: yes → prompt: yes → displayName: Lead → description: yes',
     ]);
   });
 });

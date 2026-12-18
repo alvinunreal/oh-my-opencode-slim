@@ -131,33 +131,47 @@ schemas and [Configuration](configuration.md) for config locations.
 ## Customize an installed agent
 
 Marketplace packages provide the starting configuration. Once a package is
-selected in a preset, customize its agent using the same `agents.<name>`
-configuration as a built-in or custom OMOS agent. Use the manifest's runtime
-`agentName` (for example, `chronicler`), not the package ID.
+selected in a preset, customize its non-permission fields using the same
+`agents.<name>` configuration as a built-in or custom OMOS agent. Use the
+manifest's runtime `agentName` (for example, `chronicler`), not the package ID.
+Declare native permissions separately in `opencode.json[c]`:
 
 ```jsonc
 {
   "agents": {
     "chronicler": {
-      "permission": {
-        "skill": { "*": "deny", "writing-auditor": "allow" },
-        "context7_*": "allow",
-      },
-    },
-  },
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "writing-auditor", "effect": "allow" },
+        { "action": "context7_*", "resource": "*", "effect": "allow" }
+      ]
+    }
+  }
 }
 ```
 
-packages still see only Skill and MCP capabilities declared by their manifest;
-native permission rules can narrow the package ceiling but cannot expand it. If
-a global policy removes a manifest-required dependency from the native
-inventory, model requests to that package are rejected. The removed `skills`,
-`skills_add`, `skills_remove`, `skills_include_local` and `mcps` fields are
-dropped with warnings; use the permission rules above.
+Marketplace packages still see only Skill and MCP capabilities declared by their
+manifest; native permission rules can narrow the package ceiling but cannot
+expand it. If a global policy removes a manifest-required dependency from the
+native inventory, model requests to that package are rejected. The removed
+`skills`, `skills_add`, `skills_remove`, `skills_include_local` and `mcps`
+fields are dropped with warnings; use the native rules above.
 
 Local skill and MCP rules do **not** expand the marketplace package's
 core-tool permissions. Effective native rules can further restrict grants,
-and ambiguous MCP namespaces are rejected.
+and ambiguous MCP namespaces are rejected. Only Marketplace package child
+sessions keep manifest capability ceilings; ordinary agents use the native
+policy unchanged, with no child replay or session writes.
+
+For a package child, Slim stores the original native session rules in host
+metadata before applying the manifest ceiling. Switching back to an ordinary
+agent restores those rules before removing the marker; a restart retains this
+recovery information even if the package is disabled. Children ignore an
+ancestor's marker and keep their own inherited rules. A resumed host Job must
+have the expected durable package policy before inference. Failed native-policy
+reads reject admission instead of replaying an older grant. Metadata and
+permission updates are separate host writes; another client must not replace
+those fields concurrently during admission.
 
 For OpenCode v2 Code Mode, a standalone package or an extension of Designer
 or Fixer can explicitly include `"execute"` in its manifest `tools`. Extensions
@@ -165,9 +179,9 @@ of the read-only Explorer, Oracle and Observer roles still reject this
 capability during construction, even though the manifest schema accepts it.
 This admits the dispatcher for supported packages through the existing tool
 ceiling; it does not grant shell, file-edit, delegation, or unselected MCP
-capabilities. Agent permissions and native host rules can further restrict
-`execute`. Packages that omit it remain denied, even if a local permission
-sets `execute: allow`. An MCP permission alone does not grant the dispatcher.
+capabilities. Native agent and host rules can further restrict `execute`.
+Packages that omit it remain denied, even if a native rule sets `execute`
+`allow`. An MCP permission alone does not grant the dispatcher.
 
 This grants the host's Code Mode runtime, not an MCP-only wrapper. In
 OpenCode 2.1.4, that runtime also exposes a global `fetch` for HTTP requests
@@ -184,20 +198,17 @@ the v2 dispatcher.
 `external_directory` is an OpenCode safety guard, not a manifest tool
 capability: a package's `tools` list never grants it, and a manifest tool
 grant (for example `read`) never implies it. Owner configuration can declare
-it via `agents.<name>.permission.external_directory` — a
-whole-tool `allow`/`ask`/`deny` or a path-pattern map. The native guard checks
-an external directory boundary, normally ending in `/*`, separately from the
-file's `read` or `edit` permission. For example,
-`{ "/approved/*": "allow", "/approved/private/*": "deny" }`. Finalized host
-permission rules also participate in ordered matching: an applicable host
-allow, including a wildcard-action allow, can open the guard, while a later
-host deny or ask restricts an owner allow. This order also applies when the
-owner explicitly denies the guard: a later host allow or ask overrides that
-deny for matching directory boundaries, both at registration and in compiled
-child sessions. Directory guard denies are not replayed as package capability
-ceilings; tool, Skill, and MCP ceilings remain unchanged. Without an owner
-declaration or an applicable host override, the guard stays denied for the
-agent and its compiled child sessions.
+it with a native `external_directory` rule in `agents.<name>.permissions` —
+either a whole-tool `allow`/`ask`/`deny` or path-pattern resources. The native
+guard checks an external directory boundary, normally ending in `/*`, separately
+from the file's `read` or `edit` permission. For example, a rule with
+`"resource": "/approved/*"` and `"effect": "allow"`, followed by a rule with
+`"resource": "/approved/private/*"` and `"effect": "deny"`. Native rules
+participate in ordered matching: a later global or per-agent allow, including a
+wildcard-action allow, can open the guard, while a later deny or ask restricts
+an earlier owner allow. Without an owner declaration or an applicable host rule,
+the guard stays denied. Marketplace package child sessions additionally keep
+manifest capability ceilings; ordinary agents receive no child policy replay.
 
 To customize the agent prompt, use the same global or project-local Markdown
 files as other OMOS agents:

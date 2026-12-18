@@ -536,7 +536,7 @@ ping all agents
 | <img src="img/skills/reflect.webp" width="120" alt="Reflect artifact"><br>[`reflect`](src/skills/reflect/SKILL.md) | 繰り返すワークフローの摩擦を、再利用可能なスキル・エージェント・設定へ変換 | `orchestrator` | `/reflect` |
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | プラグイン設定自体を安全に構成・改善 | `orchestrator` | セットアップの調整を依頼 |
 
-スキルの割り当ては権限付与です。エージェントが有効化できるのは、割り当てられたスキルだけです。各エージェントには既定のロール付与があり、エージェントごとの `permission.skill` ルールで調整します。グローバルに拒否するには `opencode.json[c]` の OpenCode `skill.use` ポリシーを使います。
+スキルの割り当ては権限付与です。エージェントが有効化できるのは、割り当てられたスキルだけです。各エージェントには既定のロール付与があり、`opencode.json[c]` のネイティブ `agents.<id>.permissions` ルール（`action` は `skill`）で調整します。グローバルに拒否するには同じファイルで OpenCode `skill.use` ポリシーを使います。
 
 詳細は **[Skills](docs/skills.md)**、イラスト付きの概要は **[ohmyopencodeslim.com/skills](https://ohmyopencodeslim.com/skills)** をご覧ください。
 

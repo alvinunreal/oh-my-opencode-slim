@@ -600,7 +600,7 @@ auto-updateهای Plugin آن‌ها را به‌روز نگه می‌دارد؛
 
 تخصیص Skill در واقع اعطای permission است؛ یک Agent فقط Skillهایی را می‌تواند فعال کند که
 به آن داده شده‌اند. برای هر Agent دسترسی پیش‌فرض نقش تعیین شده است؛ آن را با قواعد بومی
-`permission.skill` برای همان Agent تنظیم کنید و برای منع سراسری یک Skill از سیاست
+قواعد بومی `agents.<id>.permissions` (با `action: "skill"`) در `opencode.json[c]` برای همان Agent تنظیم کنید و برای منع سراسری یک Skill از سیاست
 `skill.use` در OpenCode در `opencode.json[c]` استفاده کنید.
 
 مستندات کامل را در **[Skills](docs/skills.md)** ببینید، یا نمای تصویری

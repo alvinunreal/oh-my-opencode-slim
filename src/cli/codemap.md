@@ -32,7 +32,7 @@ The CLI follows a command pattern with two primary commands:
 ### Permission and Skill Management
 
 - **custom-skills.ts**: Bundled skill discovery and safe cleanup of legacy copies
-- **skills.ts**: Role default Skill grants from the bundled registry; per-agent Skill/MCP access uses native OpenCode `permission.skill`/`<mcp>_*` rules and global `skill.use`/`mcp.use` policies
+- **skills.ts**: Role default Skill grants from the bundled registry; per-agent Skill/MCP access uses native `agents.<id>.permissions` rules and global `skill.use`/`mcp.use` policies
 
 ### Integration Management
 
@@ -106,9 +106,9 @@ the plugin itself (#1582); the installer no longer writes config entries.
 
 ```
 1. Resolve bundled default grants per role (getDefaultGrantedSkillNames)
-2. Build `permission.skill` from an `allow`/`deny` wildcard plus named grants
+2. Build native `skill` rules from an `allow`/`deny` wildcard plus named grants
    (getSkillPermissionsForAgent); an explicit capability list replaces defaults
-3. Native `permission.skill` rules and OpenCode `skill.use` policies are the
+3. Native `agents.<id>.permissions` rules and OpenCode `skill.use` policies are the
    user controls; removed `skills*`/`disabled_skills` selectors are not read
 ```
 
@@ -137,8 +137,8 @@ the plugin itself (#1582); the installer no longer writes config entries.
 
 - **Orchestrator agent**: Granted all skills by default
 - **Other agents**: Restricted permissions, explicit allow rules from custom skills registry
-- **External skills**: Not granted to specialists by default; open them per agent with native `permission.skill` rules (deny globally with an OpenCode `skill.use` policy)
-- **MCP access**: Role defaults from `DEFAULT_AGENT_MCPS` become `<mcp>_*` permission keys; override per agent in the native `permission` map, or deny globally with an `mcp.use` policy. Removed `mcps`/`disabled_mcps`/`disabled_skills` selectors are not read.
+- **External skills**: Not granted to specialists by default; open them per agent with native `agents.<id>.permissions` `skill` rules (deny globally with an OpenCode `skill.use` policy)
+- **MCP access**: Role defaults from `DEFAULT_AGENT_MCPS` become `<mcp>_*` permission actions; override per agent with native `agents.<id>.permissions` rules, or deny globally with an `mcp.use` policy. Removed `mcps`/`disabled_mcps`/`disabled_skills` selectors are not read.
 
 ### Configuration Files
 

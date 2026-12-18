@@ -98,8 +98,8 @@ The generated config carries models only. Each agent keeps its bundled Skill
 and MCP defaults at registration: the Orchestrator keeps every bundled Skill,
 and Explorer keeps `context7` and `gh_grep`. The removed per-agent `skills` and
 `mcps` fields are no longer written; change these grants with native
-`permission` rules ([Skills](../skills.md#skills-assignment),
-[MCPs](../mcps.md)).
+`agents.<id>.permissions` rules in `opencode.json[c]`
+([Skills](../skills.md#skills-assignment), [MCPs](../mcps.md)).
 
 | Skill | Description | Source |
 | --- | --- | --- |

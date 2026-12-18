@@ -98,7 +98,7 @@ replaces a user `mcp.<name>` entry with a built-in. `context7` reads
 `CONTEXT7_API_KEY` from the environment. Access is controlled by native
 permissions and policies:
 
-- Per-agent access: `agents.<id>.permission` keys of the form `<mcp>_*`
+- Per-agent access: `agents.<id>.permissions` rules with action `<mcp>_*`
 - Global denial: an OpenCode `mcp.use` policy in `opencode.json[c]`
 - Role defaults: `DEFAULT_AGENT_MCPS` from `src/config/agent-mcps.ts`
 - Marketplace packages keep their manifest MCP capability ceilings

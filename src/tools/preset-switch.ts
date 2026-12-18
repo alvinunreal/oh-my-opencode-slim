@@ -109,7 +109,6 @@ export interface AgentUpdate {
   displayName?: string;
   description?: string;
   color?: string;
-  permission?: unknown;
 }
 
 /**
@@ -433,10 +432,6 @@ function mapOverrideToAgentConfig(override: AgentOverrideConfig): AgentUpdate {
     agentConfig.color = override.color;
   }
 
-  if (override.permission !== undefined) {
-    agentConfig.permission = override.permission;
-  }
-
   return agentConfig;
 }
 
@@ -457,7 +452,6 @@ export function buildPresetSummary(
     if (cfg.displayName) parts.push(`displayName: ${cfg.displayName}`);
     if (cfg.description) parts.push('description: yes');
     if (cfg.color) parts.push(`color: ${cfg.color}`);
-    if (cfg.permission !== undefined) parts.push('permissions: yes');
     if (parts.length > 1) {
       summaryParts.push(parts.join(' → '));
     }

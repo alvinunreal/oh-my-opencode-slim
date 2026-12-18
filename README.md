@@ -652,6 +652,9 @@ activation, and update flow.
 > [!NOTE]
 > **Why a separate agent?** If your Orchestrator model is not multimodal, enable Observer to handle images, screenshots, and other visual files. Observer is disabled by default and gives the Orchestrator a dedicated multimodal reader without forcing you to change your main reasoning model. Set `disabled_agents: []` and an `observer` model in your configuration. The bundled `opencode-go` install preset does this automatically because its GLM Orchestrator is not multimodal. Omitting `image_routing` preserves existing conditional Observer behavior. `"auto"` is capability-aware: models that accept image input keep attachments inline for native vision; non-vision chains get attachments saved under `.opencode/images/<session>/` with a delegation nudge by path. `"direct"` always keeps image parts inline. Saved workspace images are not automatically deleted. Remove the whole `.opencode/images/` directory or a single session subdirectory manually when no longer needed (references in old conversations then stop resolving); images from session-less messages are saved at the top level.
 
+> [!NOTE]
+> **`disabled_agents` only skips Slim registration.** It does not delete a host agent with the same ID (default: `observer`). To recreate a disabled agent as a primary, define the exact registered ID in a host `agent/<id>.md` and add `agents.<id>.permissions` in `opencode.json[c]`. Markdown frontmatter is applied after JSON in the same directory, and the last native definition wins; put `disabled: true` in the last definition to suppress it. Run `/reload` and verify with `/api/agent`.
+
 > [!TIP]
 > **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) read visual files directly when they can and can delegate to `@observer` when they need help. On OpenCode v2 hosts this needs one extra hop of nesting, which the host denies by default — set `"experimental": { "subagent_depth": 2 }` in your opencode config to enable it. Fixer and observer stay non-spawning by design; the council synthesizer can inspect repository evidence with read-only tools but cannot write, run shell commands, or delegate.
 
@@ -724,8 +727,9 @@ bundled version.
 
 Skill assignments are permission grants — an agent can only activate skills it
 has been given. Role defaults supply each agent's grants; adjust them per agent
-with native `permission.skill` rules, and deny a Skill globally with an OpenCode
-`skill.use` policy in `opencode.json[c]`.
+with native `agents.<id>.permissions` rules in `opencode.json[c]` (`skill`
+actions), and deny a Skill globally with a `skill.use` policy there. Prefer
+per-agent restrictions: a global `*` allow can override role denies.
 
 See **[Skills](docs/skills.md)** for full documentation, or browse the
 illustrated overview at

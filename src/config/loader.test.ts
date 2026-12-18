@@ -316,7 +316,6 @@ describe('loadPluginConfig', () => {
         'backend-fixer': {
           model: 'test/backend',
           prompt: 'Implement backend changes.',
-          permission: { edit: 'allow' },
         },
       },
     });
@@ -3963,14 +3962,12 @@ describe('removed skills and mcps selector keys', () => {
           model: 'test/oracle',
           skills: ['codemap'],
           mcps: ['context7'],
-          permission: { skill: { '*': 'ask', simplify: 'allow' } },
         },
       },
     });
 
     expect(config.agents?.oracle).toEqual({
       model: 'test/oracle',
-      permission: { skill: { '*': 'ask', simplify: 'allow' } },
     });
     expect(config.autoinvoke_skills).toEqual(['*', '!deepwork']);
     expect(config.disabled_tools).toEqual(['webfetch']);

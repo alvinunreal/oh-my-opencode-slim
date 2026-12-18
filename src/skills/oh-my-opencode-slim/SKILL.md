@@ -12,8 +12,8 @@ entries and ancestor `.opencode/` overrides. The user config search is
 `OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`.
 `.jsonc` wins over `.json` in each location. Root `agents` overrides preset
 agent fields. Honor `OPENCODE_DISABLE_PROJECT_CONFIG`.
-For Skill/MCP access or global denials, also read host `opencode.json[c]`
-agent `permission` rules and `policies`.
+For Skill/MCP access or global denials, also read `opencode.json[c]`
+`agents.<id>.permissions` and `policies`.
 
 Prompt files live in each config directory's `oh-my-opencode-slim/` folder.
 Resolve replacement and append independently: current project, nearest
@@ -30,13 +30,11 @@ A user `skills/<name>/SKILL.md` can shadow a bundled skill.
   Enable optional agents by removing them from `disabled_agents`.
 - Set per-lineup models/variants under `presets.<preset>.<agent>`; use root
   `agents.<name>` for settings shared across lineups. Explain spend changes.
-- Per-agent Skill and MCP access uses the native `permission` map: `skill`
-  rules for Skill IDs and `<mcp>_*` keys for MCP namespaces. Keep the built-in
-  role defaults unless the job needs a narrower grant; last matching rule wins.
-  Deny globally with an OpenCode `skill.use` or `mcp.use` policy in
-  `opencode.json[c]`. Removed `disabled_skills`, `disabled_mcps`, `skills*`,
-  and `mcps` selectors are not read; `autoinvoke_skills` only controls Skill
-  advertisement, and `disabled_tools` still disables Slim tools.
+- Skill/MCP access is native: `agents.<id>.permissions` in `opencode.json[c]`
+  (`skill`, `<mcp>_*` actions); last match wins. Prefer per-agent restrictions;
+  a global `*` allow can override role denies. Deny globally with
+  `skill.use`/`mcp.use` policies. Removed `disabled_skills`, `disabled_mcps`,
+  `skills*` and `mcps` are unread; `autoinvoke_skills` only gates advertisement.
 - Add a specialist only for recurring work. Set its model, focused `prompt`
   and `description` with when to delegate. Use `orchestratorPrompt` only for
   cross-agent guidance. Built-ins also support inline `prompt`.

@@ -236,50 +236,6 @@
                     "description": {
                       "type": "string",
                       "minLength": 1
-                    },
-                    "permission": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "enum": [
-                            "ask",
-                            "allow",
-                            "deny"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "propertyNames": {
-                            "type": "string"
-                          },
-                          "additionalProperties": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "enum": [
-                                  "ask",
-                                  "allow",
-                                  "deny"
-                                ]
-                              },
-                              {
-                                "type": "object",
-                                "propertyNames": {
-                                  "type": "string"
-                                },
-                                "additionalProperties": {
-                                  "type": "string",
-                                  "enum": [
-                                    "ask",
-                                    "allow",
-                                    "deny"
-                                  ]
-                                }
-                              }
-                            ]
-                          }
-                        }
-                      ]
                     }
                   },
                   "additionalProperties": false
@@ -451,50 +407,6 @@
                       "description": {
                         "type": "string",
                         "minLength": 1
-                      },
-                      "permission": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    "ask",
-                                    "allow",
-                                    "deny"
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "type": "string",
-                                    "enum": [
-                                      "ask",
-                                      "allow",
-                                      "deny"
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
-                          }
-                        ]
                       }
                     },
                     "additionalProperties": false
@@ -598,50 +510,6 @@
                 "description": {
                   "type": "string",
                   "minLength": 1
-                },
-                "permission": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "ask",
-                        "allow",
-                        "deny"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "type": "string",
-                              "enum": [
-                                "ask",
-                                "allow",
-                                "deny"
-                              ]
-                            }
-                          }
-                        ]
-                      }
-                    }
-                  ]
                 }
               },
               "additionalProperties": false
@@ -774,50 +642,6 @@
                       "description": {
                         "type": "string",
                         "minLength": 1
-                      },
-                      "permission": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    "ask",
-                                    "allow",
-                                    "deny"
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "type": "string",
-                                    "enum": [
-                                      "ask",
-                                      "allow",
-                                      "deny"
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
-                          }
-                        ]
                       }
                     },
                     "additionalProperties": false
@@ -918,50 +742,6 @@
                 "description": {
                   "type": "string",
                   "minLength": 1
-                },
-                "permission": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "ask",
-                        "allow",
-                        "deny"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "type": "string",
-                              "enum": [
-                                "ask",
-                                "allow",
-                                "deny"
-                              ]
-                            }
-                          }
-                        ]
-                      }
-                    }
-                  ]
                 }
               },
               "additionalProperties": false
@@ -1068,50 +848,6 @@
           "description": {
             "type": "string",
             "minLength": 1
-          },
-          "permission": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "ask",
-                  "allow",
-                  "deny"
-                ]
-              },
-              {
-                "type": "object",
-                "propertyNames": {
-                  "type": "string"
-                },
-                "additionalProperties": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "ask",
-                        "allow",
-                        "deny"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {
-                        "type": "string",
-                        "enum": [
-                          "ask",
-                          "allow",
-                          "deny"
-                        ]
-                      }
-                    }
-                  ]
-                }
-              }
-            ]
           }
         },
         "additionalProperties": false

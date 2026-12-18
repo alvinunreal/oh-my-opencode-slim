@@ -30,16 +30,20 @@ keeps no child-job ledger or secondary completion path.
   it cannot enforce those asks. Configured host MCP entries win their
   namespace; built-in servers fill missing keys and are not filtered by any
   registration-time selector.
-- `permission-rules-bridge.ts` and the prompt bridge apply child policy before
-  first inference via `session.update({sessionID, permissions})`, which replaces
-  the session rules. Project the finalized host policy and Slim-owned ceilings;
-  do not replay old allows over stricter rules or widen resource exceptions.
-  Host `experimental.policies` denies remain final. Identity/agent changes can
-  trigger reprojection; unresolved required identity or policy admission fails.
-- Prompts, Slim-projected permissions, and agent/MCP/Skill registrations are
+- `createPermissionRulesBridge` in `setup.ts` applies Marketplace capabilities
+  from finalized host rules plus the original native session rules. Host
+  metadata preserves that original list before replacement, and owned markers
+  restore it when leaving a package, including after restart. Inherited markers
+  never restore an ancestor's original list over a child's inherited rules.
+  Ordinary unmarked sessions receive no policy compilation or permission writes.
+  The request guard verifies actual package identity; resumed Jobs verify the
+  durable ceiling without changing a previously built tool catalog. A failed
+  native policy read rejects admission. Native managed policies remain final.
+- Prompts, native permissions, and agent/MCP/Skill registrations are
   frozen for a generation. Native OpenCode `skill.use`/`mcp.use` policies and
-  agent `permission` rules remain the user controls for Skill/MCP access; role
-  defaults and Marketplace manifest ceilings still narrow them. Foreign agents
+  `agents.<id>.permissions` rules remain the user controls for Skill/MCP access;
+  role defaults precede those native rules; Marketplace manifest ceilings still
+  cap package agents. Foreign agents
   keep their native configuration. Startup and refreshed profiles share config
   snapshots; a failed refresh retains the last valid state. Marketplace reports
   desired/live differences, not a claimed host reload. A native reload creates

@@ -701,7 +701,7 @@ Orchestrator 分派工作給它們的方式，與分派給內建專家的方式�
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | 設定並安全地改進外掛本身的設定 | `orchestrator` | 請它調整你的設定 |
 
 技能的指派就是權限授予——代理只能啟用被賦予的技能。每個代理都有預設的角色授權；
-請用原生 `permission.skill` 規則為個別代理調整，並在 `opencode.json[c]` 中加上
+請用原生 `agents.<id>.permissions` 規則（`action: "skill"`）為個別代理調整，並在 `opencode.json[c]` 中加上
 OpenCode `skill.use` 政策以全域拒絕某個技能。
 
 完整文件請參閱 **[技能](docs/skills.md)**，或瀏覽

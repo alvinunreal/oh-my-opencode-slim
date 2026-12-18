@@ -576,7 +576,7 @@ ping all agents
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | 플러그인 설정 자체를 안전하게 구성하고 개선 | `orchestrator` | 설정 조정을 요청 |
 
 에이전트는 사용 권한을 부여받은 스킬만 활성화할 수 있습니다. 각 에이전트에는 기본
-역할 권한이 있으며, 에이전트별 네이티브 `permission.skill` 규칙으로 조정하세요. 특정
+역할 권한이 있으며, `opencode.json[c]`의 네이티브 `agents.<id>.permissions` 규칙(`action`은 `skill`)으로 조정하세요. 특정
 스킬을 전역으로 차단하려면 `opencode.json[c]`의 OpenCode `skill.use` 정책을
 사용하세요.
 

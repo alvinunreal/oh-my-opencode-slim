@@ -84,7 +84,7 @@ describe('native agent catalog ownership', () => {
       {},
       { backgroundJobs: { mode: 'off' } },
       { disabled_agents: ['explorer', 'oracle', 'designer', 'fixer'] },
-      { agents: { fixer: { permission: { skill: { '*': 'deny' } } } } },
+      { agents: { fixer: { model: 'provider/fixer' } } },
     ] satisfies PluginConfig[]) {
       expect(promptOf(config)).toBe(expected);
     }
@@ -95,35 +95,31 @@ describe('native agent catalog ownership', () => {
       disabled_agents: [],
       agents: {
         oracle: { displayName: 'Advisor' },
-        orchestrator: {
-          permission: { task: { '*': 'deny', Advisor: 'allow' } },
-        },
       },
     });
     const config = getAgentConfigsFromDefinitions(agents);
     expect(config.Advisor.description).toBe(SPECIALIST_DESCRIPTIONS.oracle);
-    const permissions = config.orchestrator.permission as {
+    // The role's authored nested-dispatch stance survives the native catalog.
+    const permissions = config.oracle.permission as {
       task: Record<string, string>;
     };
     expect(Object.entries(permissions.task)).toEqual([
       ['*', 'deny'],
-      ['Advisor', 'allow'],
+      ['observer', 'allow'],
     ]);
     expect(config.orchestrator.prompt).not.toContain('<Agents>');
     expect(config.orchestrator.prompt).not.toContain('@Advisor');
   });
 
   test('skill authorization no longer needs a second routing projection', () => {
-    const { agents } = agentsFor({
-      agents: {
-        fixer: {
-          permission: { skill: { '*': 'deny', 'custom-review': 'allow' } },
-        },
-      },
-    });
-    expect(
-      agents.find((agent) => agent.name === 'fixer')?.config.permission,
-    ).toMatchObject({ skill: { '*': 'deny', 'custom-review': 'allow' } });
+    const { agents } = agentsFor({});
+    const fixer = agents.find((agent) => agent.name === 'fixer');
+    // Skill authorization is the role's authored native permission map; the
+    // coordinator prompt carries no second projection of it.
+    const permission = fixer?.config.permission as
+      | { skill: Record<string, string> }
+      | undefined;
+    expect(permission?.skill['*']).toBe('deny');
     expect(
       agents.find((agent) => agent.name === 'orchestrator')?.config.prompt,
     ).not.toContain('Skills:');

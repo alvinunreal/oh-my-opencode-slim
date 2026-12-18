@@ -75,8 +75,8 @@ setting the top-level `preset` field:
 
 Per-agent Skill and MCP defaults (the Orchestrator gets every bundled Skill,
 Oracle gets `simplify`, and Explorer gets `context7` and `gh_grep`) are applied
-at runtime; generated configs omit them so they never pin stale values. Change
-them with native `permission` rules.
+at registration; generated configs omit them so they never pin stale values.
+Change them with native `agents.<id>.permissions` rules in `opencode.json[c]`.
 
 ## Skill Reference
 

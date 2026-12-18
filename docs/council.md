@@ -51,7 +51,7 @@ synthesizer runs.
 The council agent receives the collected replies and can inspect the codebase
 with read-only tools before synthesizing. Reply provenance is verified; the
 claims themselves are not. Writes, shell commands, Code Mode and delegation
-stay denied by default; normal per-agent permission overrides still apply.
+stay denied by default; normal native per-agent permission rules still apply.
 
 > The seat hook verifies each exact `ses_` reference against the calling
 > parent before waiting. It attaches only terminal answers from rounds older

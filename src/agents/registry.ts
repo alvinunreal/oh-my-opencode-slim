@@ -36,7 +36,6 @@ import {
   resolveAgentInference,
 } from './index';
 import { type AgentDefinition, resolvePrompt } from './orchestrator';
-import { mergeTaskStance } from './permissions';
 
 export interface ResolvedAgentRegistry {
   readonly agentNames: readonly string[];
@@ -76,11 +75,8 @@ export interface ResolvedAgentRegistry {
   readonly nativePolicies: Readonly<
     Record<string, ReturnType<typeof compilePermissionPolicy>>
   >;
-  /** Reapply owned ceilings to authoritative host-expanded rules, without
-   * replaying the pre-host-finalization permission baseline. The agent's
-   * registered delegation stance (v1 `task` → v2 `subagent` rules) is
-   * re-appended as the final rules so a host-side trailing global allow
-   * cannot defeat it under last-match-wins evaluation. */
+  /** Intersect finalized host rules with Marketplace package capabilities.
+   * Ordinary agents use the host rules unchanged. */
   compileChildPermissions(
     agent: string,
     rules: readonly V2PermissionRule[],
@@ -188,12 +184,6 @@ function applyMarketplaceOwnerOverride(
       ...definition.config.options,
       ...clone(override.options),
     };
-  }
-  if (override.permission) {
-    definition.config.permission = mergeTaskStance(
-      clone(override.permission),
-      definition.config.permission,
-    );
   }
 }
 
@@ -406,370 +396,6 @@ function marketplaceReadSafeguards(
     { action: 'read', resource: '*.env.*', effect: 'ask' },
     { action: 'read', resource: '*.env.example', effect: 'allow' },
   ];
-}
-
-/**
- * The plugin-authored declarative deny ceiling for one agent: the specific
- * denials of its registered permission map, each riding with its declared
- * allow exceptions. Only the agent's own rules replay. Empty for agents
- * without declarations (the orchestrator); an ask is never appended: it
- * would park a background child on input nothing can answer, so a deny
- * gated by a later declared ask is not replayed at all. Denies only
- * move earlier with their exceptions; a baseline-final deny stays final in
- * the tail, so the replay can only flip allow→deny, never deny→allow.
- */
-function denyCeilingTail(
-  baselineRules: readonly V2PermissionRule[],
-): V2PermissionRule[] {
-  const tail: V2PermissionRule[] = [];
-  for (const [index, rule] of baselineRules.entries()) {
-    // Specific-action denies only: a wildcard-action deny is the default
-    // floor, and replaying it last erases the declared allow exceptions
-    // behind it (the factory read-only matrix and the marketplace
-    // projection open with `'*': 'deny'`).
-    if (rule.effect !== 'deny' || rule.action === '*') continue;
-    // Exceptions ride with the deny in baseline order. A same-action
-    // or exact-action allow inside a denied namespace is the exception of
-    // the LAST same-action deny with the same resource target
-    // whose resource does not strictly swallow it (an equal-target re-allow
-    // rides too, so the factory task stances keep their deny→exception
-    // adjacency). An ask-only shadow means the exception is a consent gate,
-    // so the deny stays home too.
-    const exceptions: V2PermissionRule[] = [];
-    const seen = new Set<number>();
-    for (
-      let laterIndex = index + 1;
-      laterIndex < baselineRules.length;
-      laterIndex += 1
-    ) {
-      const later = baselineRules[laterIndex];
-      if (
-        later.effect !== 'allow' ||
-        (later.action !== rule.action &&
-          (/[*?]/.test(later.action) ||
-            !resourcePatternCovers(rule.action, later.action)))
-      )
-        continue;
-      for (let denyIndex = laterIndex - 1; denyIndex >= index; denyIndex -= 1) {
-        const peer = baselineRules[denyIndex];
-        // Keep ownership within this action's chain. A namespace denial must
-        // not steal an exact action's exception and cause its broader deny
-        // to be dropped by the shadow check below.
-        if (peer.action !== rule.action || peer.effect !== 'deny') continue;
-        if (
-          peer.resource === rule.resource ||
-          (later.resource === rule.resource &&
-            rule.resource !== '*' &&
-            resourcePatternCovers(peer.resource, later.resource))
-        ) {
-          if (peer === rule && !seen.has(laterIndex)) {
-            seen.add(laterIndex);
-            // Cross-action replay must respect the FINAL declared policy,
-            // not revive an allow superseded by a later resource denial.
-            // Keep partial grants with their narrower restrictions too.
-            exceptions.push(
-              ...(later.action === rule.action
-                ? [later]
-                : boundGrantByHost(baselineRules, later)),
-            );
-          }
-          break;
-        }
-        if (
-          peer.resource !== '*' &&
-          later.resource !== '*' &&
-          resourcePatternCovers(peer.resource, later.resource)
-        ) {
-          break;
-        }
-      }
-    }
-    // Any later same-target or strictly narrower same-action allow/ask
-    // decision (a consent gate or a narrowed re-allow) shadows a deny left
-    // without a riding allow; replaying no exception must not kill it. A
-    // broader later decision is the deny's own floor, not a shadow.
-    const shadowed = baselineRules
-      .slice(index + 1)
-      .some(
-        (later) =>
-          later.action === rule.action &&
-          (later.effect === 'allow' || later.effect === 'ask') &&
-          (later.resource === rule.resource ||
-            (rule.resource !== '*' &&
-              later.resource !== '*' &&
-              resourcePatternCovers(rule.resource, later.resource))),
-      );
-    if (exceptions.length === 0 && shadowed) continue;
-    // A later same-action ask that can reach any resource of this deny is a
-    // declared consent gate. Asks never ride (an appended ask parks a
-    // background child), so replaying the deny would turn the gated
-    // resources from ask into deny — the deny stays home instead.
-    const askGated = baselineRules
-      .slice(index + 1)
-      .some(
-        (later) =>
-          later.effect === 'ask' &&
-          resourcePatternsOverlap(later.action, rule.action) &&
-          resourcePatternsOverlap(later.resource, rule.resource),
-      );
-    if (askGated) continue;
-    tail.push(
-      { ...rule },
-      ...exceptions.map((exception) => ({ ...exception })),
-    );
-  }
-  return tail;
-}
-
-/**
- * Whether a permission resource pattern covers a same-action declared
- * target (literal or pattern). Mirrors the host matcher for the shapes the
- * plugin emits: slash normalization, `?`, `*`, and trailing ` <space>*`.
- * Used only to place declared exceptions behind their deny, never to
- * evaluate access. A misjudged cover only misplaces an exception earlier —
- * fail-closed by the tail's monotonicity.
- */
-function resourcePatternCovers(cover: string, target: string): boolean {
-  const normalizedCover = cover.replaceAll('\\', '/');
-  const normalizedTarget = target.replaceAll('\\', '/');
-  const variants = (pattern: string): string[] => {
-    if (!pattern.endsWith(' *') || pattern.endsWith(' **')) return [pattern];
-    return [pattern.slice(0, -2), pattern];
-  };
-  return variants(normalizedTarget).some((targetVariant) =>
-    variants(normalizedCover).some((coverVariant) =>
-      globContains(coverVariant, targetVariant),
-    ),
-  );
-}
-
-/**
- * Whether every value matched by glob `target` is matched by glob `cover`
- * (`*` and `?` wildcards). A cover `?` absorbs one target literal or `?`,
- * never a target `*` (which may span zero or many characters). Sound but
- * conservative: an unprovable containment reports false.
- */
-function globContains(cover: string, target: string): boolean {
-  const memo = new Map<number, boolean>();
-  const covers = (i: number, j: number): boolean => {
-    const key = i * (target.length + 1) + j;
-    const cached = memo.get(key);
-    if (cached !== undefined) return cached;
-    let result: boolean;
-    if (i === cover.length) result = j === target.length;
-    else if (cover[i] === '*')
-      result = covers(i + 1, j) || (j < target.length && covers(i, j + 1));
-    else if (j === target.length) result = false;
-    else if (cover[i] === '?')
-      result = target[j] !== '*' && covers(i + 1, j + 1);
-    else result = target[j] === cover[i] && covers(i + 1, j + 1);
-    memo.set(key, result);
-    return result;
-  };
-  return covers(0, 0);
-}
-
-/**
- * Whether two permission patterns may match a common value. Exact when
- * either side is literal; for two patterns it checks only that the literal
- * heads and tails are compatible, which over-approximates overlap. Callers
- * use it only to keep restrictions, so an over-approximation can only make
- * the result stricter, never looser.
- */
-function resourcePatternsOverlap(left: string, right: string): boolean {
-  const variants = (pattern: string): string[] => {
-    const normalized = pattern.replaceAll('\\', '/');
-    if (!normalized.endsWith(' *') || normalized.endsWith(' **'))
-      return [normalized];
-    return [normalized.slice(0, -2), normalized];
-  };
-  const isPattern = (pattern: string) => /[*?]/.test(pattern);
-  return variants(left).some((leftVariant) =>
-    variants(right).some((rightVariant) => {
-      if (!isPattern(leftVariant))
-        return resourcePatternCovers(rightVariant, leftVariant);
-      if (!isPattern(rightVariant))
-        return resourcePatternCovers(leftVariant, rightVariant);
-      const head = (pattern: string) =>
-        pattern.slice(0, pattern.search(/[*?]/));
-      const tail = (pattern: string) =>
-        pattern.slice(
-          Math.max(pattern.lastIndexOf('*'), pattern.lastIndexOf('?')) + 1,
-        );
-      const leftHead = head(leftVariant);
-      const rightHead = head(rightVariant);
-      const leftTail = tail(leftVariant);
-      const rightTail = tail(rightVariant);
-      return (
-        (leftHead.startsWith(rightHead) || rightHead.startsWith(leftHead)) &&
-        (leftTail.endsWith(rightTail) || rightTail.endsWith(leftTail))
-      );
-    }),
-  );
-}
-
-const EFFECT_STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const;
-
-function stricterEffect(
-  left: V2PermissionRule['effect'],
-  right: V2PermissionRule['effect'],
-): V2PermissionRule['effect'] {
-  return EFFECT_STRICTNESS[left] >= EFFECT_STRICTNESS[right] ? left : right;
-}
-
-/**
- * Bound one replayed grant (a declared allow exception) by the host rules
- * across EVERY resource its pattern matches, not just the pattern string.
- *
- * Let `cover` be the last host rule whose action and resource patterns
- * cover the whole grant. For any resource the grant matches, the host's
- * findLast verdict is `cover` or a rule after it (default `ask` when there
- * is no cover). The grant is emitted at meet(grant, cover), followed, in
- * host order and narrowed to the grant's action, by every host rule after
- * `cover` that is a deny for the action, an ask clipped to the grant (kept
- * if within it, narrowed to the grant's pattern if it only overlaps), or an
- * allow whose pattern lies within the grant's pattern (the host's own
- * exceptions to its restrictions inside the grant).
- *
- * Never looser than the host: if the grant is a resource's final match, no
- * host deny/ask after `cover` matches it, so the host verdict is `cover` or
- * an allow. If a re-appended host rule is the final match, any later host
- * deny/ask matching the resource would itself have been re-appended after
- * it, so the host's own last match is that rule or an allow. Never looser
- * than the declared ceiling: a re-appended allow only matches resources
- * inside the grant's pattern, which the declared ceiling already allows.
- *
- * A grant whose action is itself a pattern cannot be narrowed safely, so it
- * folds every overlapping host deny/ask into its own effect instead.
- */
-function boundGrantByHost(
-  hostRules: readonly V2PermissionRule[],
-  grant: V2PermissionRule,
-): V2PermissionRule[] {
-  let coverIndex = -1;
-  for (let index = hostRules.length - 1; index >= 0; index -= 1) {
-    const rule = hostRules[index];
-    if (
-      resourcePatternCovers(rule.action, grant.action) &&
-      resourcePatternCovers(rule.resource, grant.resource)
-    ) {
-      coverIndex = index;
-      break;
-    }
-  }
-  let effect = stricterEffect(
-    grant.effect,
-    coverIndex >= 0 ? hostRules[coverIndex].effect : 'ask',
-  );
-  const later = hostRules
-    .slice(coverIndex + 1)
-    .filter((rule) => resourcePatternsOverlap(rule.action, grant.action));
-  if (/[*?]/.test(grant.action)) {
-    for (const rule of later) {
-      if (rule.effect === 'allow') continue;
-      if (resourcePatternsOverlap(rule.resource, grant.resource))
-        effect = stricterEffect(effect, rule.effect);
-    }
-    return effect === 'deny' ? [] : [{ ...grant, effect }];
-  }
-  // Within, not merely overlapping: an allow reaching outside the grant
-  // would loosen the declared ceiling. The string match below implies set
-  // inclusion only when the grant's pattern uses `*` alone as a wildcard.
-  const resourceWithinGrant = (resource: string) =>
-    !grant.resource.includes('?') &&
-    // Every matcher variant of the rule (a trailing ` *` also matches the
-    // bare prefix) must fall inside the grant.
-    (resource.endsWith(' *') && !resource.endsWith(' **')
-      ? [resource.slice(0, -2), resource]
-      : [resource]
-    ).every((variant) => resourcePatternCovers(grant.resource, variant));
-  // Host denies replay as written: they only tighten. Host allows must lie
-  // within the grant. Host asks must not reach outside the grant either,
-  // where they would override a declared deny: an ask that only overlaps
-  // the grant is widened to the grant's own pattern with earlier denies
-  // re-asserted (stricter inside the grant, unchanged outside it); one that
-  // misses the grant is dropped.
-  const tail: V2PermissionRule[] = [];
-  const hostDenies: string[] = [];
-  for (const rule of later) {
-    if (rule.effect === 'deny') {
-      if (!hostDenies.includes(rule.resource)) hostDenies.push(rule.resource);
-      tail.push({
-        action: grant.action,
-        resource: rule.resource,
-        effect: rule.effect,
-      });
-    } else if (rule.effect === 'allow') {
-      if (
-        resourcePatternCovers(rule.action, grant.action) &&
-        resourceWithinGrant(rule.resource)
-      )
-        tail.push({
-          action: grant.action,
-          resource: rule.resource,
-          effect: rule.effect,
-        });
-    } else if (resourceWithinGrant(rule.resource)) {
-      tail.push({
-        action: grant.action,
-        resource: rule.resource,
-        effect: rule.effect,
-      });
-    } else if (resourcePatternsOverlap(rule.resource, grant.resource)) {
-      // The overlap is not always expressible as one pattern, so the whole
-      // grant drops to ask (deny under a deny cover), and each earlier host
-      // deny is re-asserted once so the widened ask cannot reopen a
-      // host-denied path. A deny lying wholly inside the ask needs no
-      // re-assertion: the host asks for all of it too. Paths in both a
-      // re-asserted deny and the ask resolve to deny — stricter than the
-      // host's ask, never looser.
-      tail.push(
-        {
-          action: grant.action,
-          resource: grant.resource,
-          effect: stricterEffect('ask', effect),
-        },
-        ...hostDenies
-          .filter((resource) => !globContains(rule.resource, resource))
-          .map((resource) => ({
-            action: grant.action,
-            resource,
-            effect: 'deny' as const,
-          })),
-      );
-    }
-  }
-  // A denied grant only matters for the host's allow exceptions inside it.
-  if (effect === 'deny' && !tail.some((rule) => rule.effect === 'allow'))
-    return [];
-  return [{ ...grant, effect }, ...tail];
-}
-
-/**
- * The deny-ceiling tail for one compiled child payload: denies replay
- * verbatim, grants are bounded by the host rules (boundGrantByHost).
- */
-function buildChildTail(
-  hostRules: readonly V2PermissionRule[],
-  denyCeiling: readonly V2PermissionRule[],
-): V2PermissionRule[] {
-  return denyCeiling.flatMap((rule) =>
-    rule.effect === 'deny' ? [{ ...rule }] : boundGrantByHost(hostRules, rule),
-  );
-}
-
-function keepLastRules(rules: readonly V2PermissionRule[]): V2PermissionRule[] {
-  const seen = new Set<string>();
-  // Last-match-wins: removing an earlier copy cannot change any decision.
-  return rules
-    .toReversed()
-    .filter((rule) => {
-      const key = JSON.stringify([rule.action, rule.resource, rule.effect]);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .reverse();
 }
 
 /**
@@ -990,79 +616,6 @@ function effectiveScalars(config: Record<string, unknown>): {
     ...(model ? { model } : {}),
     ...(variant ? { variant } : {}),
   };
-}
-
-function compileChildPermissionPolicy(
-  constraintsByAgent: Readonly<Record<string, PermissionCeilings | undefined>>,
-  denyCeilingsByAgent: Readonly<Record<string, readonly V2PermissionRule[]>>,
-  agent: string,
-  rules: readonly V2PermissionRule[],
-): readonly V2PermissionRule[] {
-  const constraints = constraintsByAgent[agent];
-  // Presence, not truthiness: a plain (non-marketplace) agent is stored as
-  // an explicit `undefined` ceiling — it has no package ceiling, but its
-  // child payload still compiles from the host rules alone.
-  if (!Object.hasOwn(constraintsByAgent, agent)) {
-    throw new Error(`child permission constraints unavailable for '${agent}'`);
-  }
-  const policy = compilePermissionPolicy({
-    // Marketplace child payloads open with the same conservative
-    // external_directory guard floor as the registered policy, so the
-    // ceiling's default-effect allow can never synthesize a grant for a
-    // child payload that never declared the guard. Non-marketplace agents
-    // have no ceilings and use the compacted host rules.
-    baselineRules: constraints ? EXTERNAL_DIRECTORY_GUARD_FLOOR : [],
-    hostRules: keepLastRules(rules),
-    ...(constraints ? { ceilings: constraints } : {}),
-  });
-  const compiled = policy.rules;
-  // The host appends the user's global (and per-agent) config rules AFTER
-  // the plugin's agent permissions (#1374), and v2 evaluates with
-  // findLast (last matching rule wins). A trailing `{'*','*',allow}` from
-  // the user's global config therefore defeats the plugin's declared
-  // denies stored earlier in the payload. One mechanism, two verified
-  // production incidents: stance-carrying children (explorer→explorer,
-  // observer→observer, oracle→explorer) spawned nested subagents despite
-  // an explicit `subagent/*:deny`, and a read-only child (explorer)
-  // completed edit/write despite the factory read-only matrix. Re-append
-  // the agent's DECLARATIVE DENY CEILING as the FINAL rules of every
-  // compiled plugin child payload so findLast always terminates on it.
-  // Derived from the same registered permission map the static policy was
-  // compiled from — never hardcoded per agent; empty for agents without
-  // declarations (the orchestrator), whose compacted payloads pass through.
-  // Input is finalized agent rules (setup.ts), not stored session rules.
-  // Recompiling stored output is not a supported contract.
-  //
-  // A deny tail is a monotone ceiling — appending it can only narrow what
-  // the host granted, so it is always safe; wildcard-action denies stay
-  // out because replaying the default floor last would erase the declared
-  // allow exceptions behind it, and each replayed deny rides with those
-  // declared exceptions (including exact actions under namespace denies).
-  // Ask rules never enter either: an appended
-  // ask parks a background child on input no one can answer. An ALLOW tail
-  // is a capability grant: appended last it would silently outrank a
-  // stricter host decision (deny/ask) for the same target — the guest
-  // plugin resurrecting a capability the user explicitly withheld. So each
-  // grant is emitted at meet(grant, host-effective): allow stays allow,
-  // ask is preserved, and deny is dropped (the deny ceiling already covers
-  // it). The meet runs over every resource the grant's pattern matches,
-  // not the pattern string alone: narrower host denies/asks inside the
-  // grant are re-appended after it (boundGrantByHost), so a broad replayed
-  // allow can never reopen a host-protected subpath.
-  // Marketplace directory guards follow finalized host order, including
-  // overrides of explicit owner denies. Replaying those denies here would
-  // make child policies disagree with the registered policy. Keep the
-  // declarative ceilings for tool, Skill, and MCP capabilities unchanged.
-  const denyCeiling = constraints
-    ? denyCeilingsByAgent[agent]?.filter(
-        (rule) => rule.action !== 'external_directory',
-      )
-    : denyCeilingsByAgent[agent];
-  const withDenyCeiling =
-    denyCeiling && denyCeiling.length > 0
-      ? keepLastRules([...compiled, ...buildChildTail(compiled, denyCeiling)])
-      : compiled;
-  return withDenyCeiling;
 }
 
 /** Finalize existing agents from the actual, pre-mutation host config. */
@@ -1322,7 +875,6 @@ export function buildResolvedAgentRegistry(
   > = {};
   const childPolicyConstraints: Record<string, PermissionCeilings | undefined> =
     {};
-  const childDenyCeilings: Record<string, V2PermissionRule[]> = {};
 
   // User/host entries win over plugin-injected built-ins on a key
   // collision (issue #1290).
@@ -1332,24 +884,12 @@ export function buildResolvedAgentRegistry(
     isMcpEnabled(mcpConfig[name]),
   );
   const selectableMcpSet = new Set(selectableMcpNames);
-  const knownMcpPermissionActions = new Set(
-    availableMcpNames.map(mcpPermissionKey),
-  );
   const recordPolicy = (
     key: string,
     result: ReturnType<typeof finalizeAgentPolicy>,
   ) => {
-    const { baselineRules, ceilings, policy } = result;
-    policyMap[key] = policy;
-    childPolicyConstraints[key] = ceilings;
-    const denyCeiling = denyCeilingTail(baselineRules);
-    childDenyCeilings[key] = ceilings
-      ? denyCeiling
-      : denyCeiling.filter(
-          (rule) =>
-            rule.action !== 'skill' &&
-            !knownMcpPermissionActions.has(rule.action),
-        );
+    policyMap[key] = result.policy;
+    childPolicyConstraints[key] = result.ceilings;
   };
   const preset = resolvedPreset(runtime);
   const overrideFor = (name: string) =>
@@ -1382,16 +922,7 @@ export function buildResolvedAgentRegistry(
     const configuredScalarVariant =
       typeof entry.variant === 'string' ? entry.variant : undefined;
     if (hostEntry) {
-      // Capture the factory stance first: Object.assign replaces
-      // `permission` wholesale, and a user map without a `task` key would
-      // otherwise silently drop the agent's nested-dispatch stance.
-      const factoryTask = (
-        entry.permission as Record<string, unknown> | undefined
-      )?.task;
       Object.assign(entry, clone(hostEntry));
-      entry.permission = mergeTaskStance(entry.permission, {
-        task: factoryTask,
-      });
     }
 
     const configured = modelArrays[name] ?? definition._modelArray ?? [];
@@ -1646,8 +1177,6 @@ export function buildResolvedAgentRegistry(
     if (policyMap[canonical]) policyMap[alias] = policyMap[canonical];
     if (Object.hasOwn(childPolicyConstraints, canonical))
       childPolicyConstraints[alias] = childPolicyConstraints[canonical];
-    if (childDenyCeilings[canonical])
-      childDenyCeilings[alias] = childDenyCeilings[canonical];
   }
   for (const definition of definitions) {
     const display = identities[definition.name];
@@ -1773,7 +1302,6 @@ export function buildResolvedAgentRegistry(
   const frozenIdentities = freeze(clone(identities));
   const frozenPolicies = Object.freeze({ ...policyMap });
   const frozenChildConstraints = freeze(clone(childPolicyConstraints));
-  const frozenDenyCeilings = freeze(clone(childDenyCeilings));
   const frozenMcps = freeze(clone(mcpConfig));
   const frozenPluginMcps = freeze(clone(pluginMcps));
   const managedAgentConfig: Record<string, unknown> = {};
@@ -1830,13 +1358,21 @@ export function buildResolvedAgentRegistry(
     compileChildPermissions: (
       agent: string,
       rules: readonly V2PermissionRule[],
-    ) =>
-      compileChildPermissionPolicy(
-        frozenChildConstraints,
-        frozenDenyCeilings,
-        agent,
-        rules,
-      ),
+    ) => {
+      if (!Object.hasOwn(frozenChildConstraints, agent)) {
+        throw new Error(
+          `child permission constraints unavailable for '${agent}'`,
+        );
+      }
+      const ceilings = frozenChildConstraints[agent];
+      return ceilings
+        ? compilePermissionPolicy({
+            baselineRules: EXTERNAL_DIRECTORY_GUARD_FLOOR,
+            hostRules: rules,
+            ceilings,
+          }).rules
+        : rules;
+    },
     mcpConfig: frozenMcps,
     managedMcpConfig: frozenPluginMcps,
     finalAgentConfig: frozenFinal,

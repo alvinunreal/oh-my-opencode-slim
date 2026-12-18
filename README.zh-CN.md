@@ -479,6 +479,9 @@ ping all agents
 > [!NOTE]
 > **为什么要独立出一个智能体？** 如果您的 Orchestrator 模型不是多模态模型，可以启用 Observer 来处理图像、屏幕截图和其他视觉文件。Observer 默认是禁用的，它在无需您更改核心推理模型的情况下，为 Orchestrator 赋予了专用的多模态读取能力。只需在您的配置中设置 `disabled_agents: []` 并指定一个 `observer` 模型即可。自带的 `opencode-go` 安装预设会自动执行此操作，因为其 GLM Orchestrator 不是多模态模型。省略 `image_routing` 会保留现有的条件式 Observer 行为。`image_routing: "auto"` 具备能力感知：接受图片输入的模型将附件内联保留（原生视觉直读）；非视觉链路则将附件存入 `.opencode/images/<session>/` 并按路径委派 Observer。`"direct"` 则始终将图片附件内联直达。
 
+> [!NOTE]
+> **`disabled_agents` 只跳过 Slim 注册。** 它不会删除同 ID 的宿主智能体（默认：`observer`）。若要将被禁用的智能体重建为主智能体，请使用精确的注册 ID 在宿主 `agent/<id>.md` 中定义，并在 `opencode.json[c]` 中添加 `agents.<id>.permissions`。同一目录下 Markdown frontmatter 在 JSON 之后应用，最后一个原生定义生效；若要抑制它，请在最后一个定义中设置 `disabled: true`。运行 `/reload` 并用 `/api/agent` 验证。
+
 > [!TIP]
 > **子代理读取图片。** 顾问型子代理（explorer、oracle、designer、councillor）可自行调度 `@observer` 读取磁盘上的图片文件。在 OpenCode v2 宿主上这需要放开一层嵌套，而宿主默认是关闭的——请在 opencode 配置中设置 `"experimental": { "subagent_depth": 2 }` 以启用。fixer 与 observer 自身按设计不可派生；council 合成代理可以使用只读工具核对仓库证据，但不能写文件、运行 shell 或继续派发子代理。
 
@@ -535,7 +538,7 @@ Skills 是注入智能体系统提示词的、基于提示词的指令，用于�
 | <img src="img/skills/reflect.webp" width="120" alt="Reflect artifact"><br>[`reflect`](src/skills/reflect/SKILL.md) | 将重复的工作流摩擦转化为可复用的 Skill、智能体或配置 | `orchestrator` | `/reflect` |
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | 配置并安全改进插件设置本身 | `orchestrator` | 请求调整您的设置 |
 
-Skill 分配即权限授予——智能体只能激活被授予的 Skill。每个智能体都有默认的角色授予；请用原生 `permission.skill` 规则按智能体调整，并在 `opencode.json[c]` 中添加 OpenCode `skill.use` 策略以全局拒绝某个 Skill。
+Skill 分配即权限授予——智能体只能激活被授予的 Skill。每个智能体都有默认的角色授予；请在 `opencode.json[c]` 中用原生 `agents.<id>.permissions` 规则（`action` 为 `skill`）按智能体调整，并在同一文件中添加 OpenCode `skill.use` 策略以全局拒绝某个 Skill。建议优先使用按智能体规则：全局 `*` allow 可能覆盖角色 deny。
 
 完整文档请参阅 **[Skills](docs/skills.md)**，或浏览图文概览 **[ohmyopencodeslim.com/skills](https://ohmyopencodeslim.com/skills)**。
 

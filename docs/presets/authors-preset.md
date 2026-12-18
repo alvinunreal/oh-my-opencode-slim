@@ -20,70 +20,20 @@ This is the exact configuration the author runs day-to-day.
     "openai": {
       "orchestrator": {
         "model": "openai/gpt-6-sol-fast",
-        "permission": {
-          "skill": { "*": "allow", "make-interfaces-feel-better": "deny" },
-          "context7_*": "deny",
-          "gh_app_*": "deny",
-        },
       },
       "oracle": {
         "model": "openai/gpt-6-sol-fast",
         "variant": "high",
-        "permission": {
-          "skill": {
-            "*": "deny",
-            "ce-brainstorm": "allow",
-            "workers-best-practices": "allow",
-            "web-perf": "allow",
-          },
-          "codegraph_*": "allow",
-          "searxng_*": "allow",
-          "crawl4ai_*": "allow",
-        },
       },
       "explorer": {
         "model": "openai/gpt-5.3-codex-spark",
         "variant": "low",
-        "permission": {
-          "skill": { "*": "deny", "customer-research": "allow" },
-          "codegraph_*": "allow",
-          "gh_grep_*": "deny",
-          "gh_app_*": "allow",
-          "searxng_*": "allow",
-          "crawl4ai_*": "allow",
-        },
       },
       "designer": {
         "model": "omniroute/antigravity/gemini-3-flash-agent",
-        "permission": {
-          "skill": {
-            "*": "deny",
-            "make-interfaces-feel-better": "allow",
-            "better-icons": "allow",
-            "vue": "allow",
-            "nuxt": "allow",
-            "motion": "allow",
-            "image": "allow",
-            "marketing-psychology": "allow",
-            "video": "allow",
-          },
-          "codegraph_*": "allow",
-        },
       },
       "fixer": {
         "model": "xai/grok-4.5",
-        "permission": {
-          "skill": {
-            "*": "deny",
-            "vitest": "allow",
-            "pnpm": "allow",
-            "vite": "allow",
-            "tsdown": "allow",
-          },
-          "codegraph_*": "allow",
-          "searxng_*": "allow",
-          "crawl4ai_*": "allow",
-        },
       },
     },
   },
@@ -113,12 +63,79 @@ This is the exact configuration the author runs day-to-day.
 }
 ```
 
+The Slim config above carries models and feature switches only. The same
+per-agent Skill and MCP grants live natively in `opencode.json[c]`:
+
+```jsonc
+{
+  "agents": {
+    "orchestrator": {
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "allow" },
+        { "action": "skill", "resource": "make-interfaces-feel-better", "effect": "deny" },
+        { "action": "context7_*", "resource": "*", "effect": "deny" },
+        { "action": "gh_app_*", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "oracle": {
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "ce-brainstorm", "effect": "allow" },
+        { "action": "skill", "resource": "workers-best-practices", "effect": "allow" },
+        { "action": "skill", "resource": "web-perf", "effect": "allow" },
+        { "action": "codegraph_*", "resource": "*", "effect": "allow" },
+        { "action": "searxng_*", "resource": "*", "effect": "allow" },
+        { "action": "crawl4ai_*", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "explorer": {
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "customer-research", "effect": "allow" },
+        { "action": "codegraph_*", "resource": "*", "effect": "allow" },
+        { "action": "gh_grep_*", "resource": "*", "effect": "deny" },
+        { "action": "gh_app_*", "resource": "*", "effect": "allow" },
+        { "action": "searxng_*", "resource": "*", "effect": "allow" },
+        { "action": "crawl4ai_*", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "designer": {
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "make-interfaces-feel-better", "effect": "allow" },
+        { "action": "skill", "resource": "better-icons", "effect": "allow" },
+        { "action": "skill", "resource": "vue", "effect": "allow" },
+        { "action": "skill", "resource": "nuxt", "effect": "allow" },
+        { "action": "skill", "resource": "motion", "effect": "allow" },
+        { "action": "skill", "resource": "image", "effect": "allow" },
+        { "action": "skill", "resource": "marketing-psychology", "effect": "allow" },
+        { "action": "skill", "resource": "video", "effect": "allow" },
+        { "action": "codegraph_*", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "fixer": {
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "vitest", "effect": "allow" },
+        { "action": "skill", "resource": "pnpm", "effect": "allow" },
+        { "action": "skill", "resource": "vite", "effect": "allow" },
+        { "action": "skill", "resource": "tsdown", "effect": "allow" },
+        { "action": "codegraph_*", "resource": "*", "effect": "allow" },
+        { "action": "searxng_*", "resource": "*", "effect": "allow" },
+        { "action": "crawl4ai_*", "resource": "*", "effect": "allow" }
+      ]
+    }
+  }
+}
+```
+
 ## Skill Reference
 
-Each skill is listed with a short description and its source. The config block
-above expresses grants as `permission.skill` rules and MCP access as `<name>_*`
-permission keys; `author` means the author's own third party skill (not part of
-the plugin); `public` means a public tool, framework, or MCP server.
+Each skill is listed with a short description and its source. The native block
+expresses grants as native `permissions` rules: `skill` actions select Skill
+IDs and `<server>_*` actions select MCP servers; the last matching rule wins.
+`author` means the author's own third party skill (not part of the plugin);
+`public` means a public tool, framework, or MCP server.
 
 | Skill | Description | Source |
 | --- | --- | --- |
