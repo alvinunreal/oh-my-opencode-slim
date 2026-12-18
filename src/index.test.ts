@@ -2954,7 +2954,7 @@ describe('plugin config model inheritance', () => {
         );
       }
       const savedChain = [{ id: 'test/slim' }, { id: 'backup/slim' }];
-      hooks['v2.pinSessionChains']('switched', {
+      hooks.fallbackService?.pinSessionChains('switched', {
         explorer: savedChain,
         explore: savedChain,
       });
@@ -3808,9 +3808,15 @@ describe('plugin foreground fallback host gating', () => {
       const bridge = createSessionPromptBridge(
         async (input) =>
           hooks['chat.message']?.(input as never, undefined as never),
-        hooks['v2.noteExternalPromptIntent'],
-        hooks['v2.noteExternalSelection'],
-        hooks['v2.stampExternalPrompt'],
+        hooks.fallbackService?.observeExternalPromptIntent.bind(
+          hooks.fallbackService,
+        ),
+        hooks.fallbackService?.noteV2ExternalSelection.bind(
+          hooks.fallbackService,
+        ),
+        hooks.fallbackService?.stampV2ExternalPrompt.bind(
+          hooks.fallbackService,
+        ),
       );
       const context = (
         messageID: string,
@@ -3927,15 +3933,18 @@ describe('plugin foreground fallback host gating', () => {
         type: 'enqueued' | 'delivered',
         admission: typeof manual,
       ) =>
-        hooks['v2.observeInbox']?.(`session.inbox.${type}`, {
-          sessionID,
-          inboxID: admission.messageID,
-          item: { type: 'user', payload: { metadata: admission.metadata } },
+        hooks.fallbackService?.handleEvent({
+          type: `session.inbox.${type}`,
+          data: {
+            sessionID,
+            inboxID: admission.messageID,
+            item: { type: 'user', payload: { metadata: admission.metadata } },
+          },
         });
-      inbox('enqueued', manual);
-      inbox('delivered', manual);
-      inbox('enqueued', later);
-      inbox('delivered', later);
+      await inbox('enqueued', manual);
+      await inbox('delivered', manual);
+      await inbox('enqueued', later);
+      await inbox('delivered', later);
       await context(later.messageID, 'gpt-b', 'openai', later.metadata);
       await fallback();
       expect(delegate()).toBe('backup/child');
@@ -4260,7 +4269,7 @@ describe('plugin foreground fallback host gating', () => {
       } as never);
       // The refusal outcome is created by the failed step event itself; the
       // pending-outcome read only observes it.
-      const pending = hooks['v2.pendingRefusalOutcome']?.(
+      const pending = hooks.fallbackService?.pendingRefusalOutcome(
         data.sessionID,
         data.assistantMessageID,
       );

@@ -23,7 +23,6 @@ import { mapV2EventToV1 } from '../../v2/event-adapter';
 import { recordInternalAdmission } from '../../v2/internal-admissions';
 import { createV2InterviewBridge, markerText } from '../../v2/interview-bridge';
 import { createSessionPromptBridge } from '../../v2/setup';
-import { SessionLifecycle } from '../session-lifecycle';
 import {
   ForegroundFallbackManager,
   type ForegroundFallbackOptions,
@@ -36,39 +35,12 @@ import {
 
 // ACCEPTANCE GAP: config() hook behaviour is not covered by CI — verify live.
 
-// Shared session reference so our mock.module for getClient returns the
-// current test's mock session without relying on this.input (which is
-// undefined in tests — always set in production).
-let currentMockSession: Record<string, unknown> | null = null;
-
 afterEach(() => {
-  currentMockSession = null;
   const globalSet = (globalThis as Record<symbol, Set<string>>)[
     Symbol.for('oh-my-opencode-slim.foreground-fallback.in-progress')
   ];
   globalSet?.clear();
 });
-
-// Override manager.test.ts's global mock.module for getClient. Called
-// at module load AND from createMockClient so it takes effect regardless of
-// test file load order.
-function installGetClientMock(): void {
-  mock.module('../../utils/opencode-client', () => ({
-    // Bun keeps module mocks across files. Respect the host client once
-    // this fixture has been cleared by afterEach.
-    getClient: (input?: { client?: unknown }) =>
-      !currentMockSession && input?.client
-        ? input.client
-        : {
-            session: currentMockSession ?? {
-              abort: mock(() => Promise.resolve()),
-              messages: mock(() => Promise.resolve({ data: [] })),
-              promptAsync: mock(() => Promise.resolve()),
-            },
-          },
-  }));
-}
-installGetClientMock();
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -105,19 +77,8 @@ function createMockClient(overrides?: {
     promptAsync,
   };
 
-  // Store for getClient mock
-  currentMockSession = session;
-  // Re-register the mock.module at test time so it survives any
-  // overwrite from other test files loaded in the same process.
-  installGetClientMock();
-
-  return {
-    client: {
-      session,
-    } as never,
-    session,
-    mocks: { promptAsync, abort, messages },
-  };
+  const client = { session } as never;
+  return { client, session, mocks: { promptAsync, abort, messages } };
 }
 
 function deferred<T>() {
@@ -145,10 +106,11 @@ function makeChains(
 const retryMgr = (
   ids: string[],
   onChanged?: (sessionID: string, model: string) => void,
+  client?: ForegroundFallbackOptions['input']['client'],
 ): ForegroundFallbackManager =>
   timedManager({
     chains: { orchestrator: ids.map((id) => `test/${id}`) },
-    input: { directory: '/test' } as any,
+    input: { directory: '/test', client } as any,
     maxRetries: 0, // Existing hook-switch tests isolate switching from host retry budgets.
     onSessionModelChanged: onChanged,
   });
@@ -172,13 +134,12 @@ function makeOptions(
   return {
     chains: { orchestrator: ['test/a', 'test/b', 'test/c'] },
     maxRetries: 3,
-    coordinator: undefined,
     onSessionModelChanged: undefined,
     retryDelayMs: 500,
     timers: undefined,
     ...overrides,
     v2RetryEnabled: overrides.v2RetryEnabled ?? true,
-    input: { ...input },
+    input: { ...input, client: input.client ?? createMockClient().client },
   };
 }
 
@@ -196,7 +157,7 @@ function makeManager({
   onChanged?: (sessionID: string, model: string) => void;
   timers?: ForegroundFallbackTimers;
 } = {}) {
-  const { mocks } = createMockClient({
+  const { client, mocks } = createMockClient({
     messagesData: [
       {
         info: { id: 'user-message', role: 'user' },
@@ -208,7 +169,7 @@ function makeManager({
     manager: new ForegroundFallbackManager(
       makeOptions({
         chains: { orchestrator: chain },
-        input: { directory: '/test' } as never,
+        input: { directory: '/test', client } as never,
         maxRetries: maxRetries,
         onSessionModelChanged: onChanged,
         retryDelayMs: retryDelayMs,
@@ -328,7 +289,7 @@ describe('foreground fallback redo harness', () => {
     ]);
   });
   test('T2: v2 chain walk skips providers abandoned by the session or its parent', async () => {
-    const { mocks } = createMockClient();
+    const { client, mocks } = createMockClient();
     const manager = timedManager({
       chains: {
         orchestrator: [
@@ -343,7 +304,7 @@ describe('foreground fallback redo harness', () => {
           'google/gemini-3-flash',
         ],
       },
-      input: { directory: '/test' } as never,
+      input: { directory: '/test', client } as never,
       maxRetries: 0,
       retryDelayMs: 0,
       v2RetryEnabled: true,
@@ -395,7 +356,6 @@ describe('foreground fallback redo harness', () => {
     expect(mocks.promptAsync).not.toHaveBeenCalled();
   });
   test('F1: successive v2 content-filter failures walk the chain', async () => {
-    createMockClient();
     const chain = [
       'anthropic/claude-opus-5-5',
       'openai/gpt-6.1-sol-fast',
@@ -441,7 +401,6 @@ describe('foreground fallback redo harness', () => {
     ]);
   });
   test('G1: successful mapped v2 steps re-arm retries within one execution', async () => {
-    createMockClient();
     const manager = timedManager({
       chains: {
         orchestrator: ['anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol-fast'],
@@ -826,7 +785,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         parentID: options?.parentID,
         agent: 'orchestrator',
       };
-    const { client, mocks } = createMockClient({
+    const { client, session, mocks } = createMockClient({
       getData: info,
       promptAsyncImpl: options?.promptAsyncImpl,
       messagesData: options?.messagesData,
@@ -854,7 +813,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         timers: options?.timers,
       }),
     );
-    return { manager, mocks, switchModel, onChanged, durable, info };
+    return { manager, session, mocks, switchModel, onChanged, durable, info };
   }
 
   const started = (id: string, model = 'a', message = 'assistant-1') => ({
@@ -887,8 +846,13 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       },
     },
   });
-  const settle = async () => {
-    for (let i = 0; i < 30; i++) await Promise.resolve();
+  const refuse = async (
+    manager: ForegroundFallbackManager,
+    event: ReturnType<typeof failed>,
+  ) => {
+    await manager.handleEvent(event);
+    const { sessionID, assistantMessageID } = event.data;
+    return manager.pendingRefusalOutcome(sessionID, assistantMessageID);
   };
 
   const noRoute = (sessionID: string, model = 'test/a') => ({
@@ -902,23 +866,23 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       },
     },
   });
-  function installV2History(history: Array<Record<string, unknown>>) {
+  function installV2History(
+    session: Record<string, unknown>,
+    history: Array<Record<string, unknown>>,
+  ) {
     const context = mock(async () => history);
     const messages = mock(async ({ limit }: { limit: number }) => ({
       data: history.slice(-limit).reverse(),
     }));
     const input = buildPluginInput({ session: { context, messages } } as never);
-    if (!currentMockSession) throw new Error('fixture session missing');
-    currentMockSession.messages = (
+    session.messages = (
       input.client as { session: { messages: unknown } }
     ).session.messages;
     return { context, messages };
   }
 
   test('promptAsync is invoked bound: a this-reading implementation must not throw', async () => {
-    const { manager } = fixture();
-    const session = currentMockSession;
-    if (!session) throw new Error('fixture session missing');
+    const { manager, session } = fixture();
     const receivers: unknown[] = [];
     session._client = {};
     session.promptAsync = async function (this: { _client: unknown }) {
@@ -926,13 +890,12 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       void this._client;
       return {};
     };
-    installV2History([
+    installV2History(session, [
       { id: 'user', type: 'user', time: { created: Date.now() - 1 } },
     ]);
 
     for (const event of mapV2EventToV1(noRoute('sess-unbound')))
       await manager.handleEvent(event);
-    await settle();
 
     expect(receivers).toEqual([session]);
     manager.dispose();
@@ -953,11 +916,10 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         time: { created: created + i + 1 },
       })),
     ];
-    const { manager, mocks, switchModel } = fixture();
-    const host = installV2History(history);
+    const { manager, session, mocks, switchModel } = fixture();
+    const host = installV2History(session, history);
     for (const event of mapV2EventToV1(noRoute('root-no-route')))
       await manager.handleEvent(event);
-    await settle();
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(manager.getActiveFallback('root-no-route')?.model).toBe('test/b');
     expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
@@ -976,8 +938,8 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   });
 
   test('v2 root no-route falls back to the bounded tail if context fails', async () => {
-    const { manager, mocks, switchModel } = fixture();
-    const host = installV2History([
+    const { manager, session, mocks, switchModel } = fixture();
+    const host = installV2History(session, [
       { id: 'user', type: 'user', time: { created: Date.now() - 1 } },
     ]);
     host.context.mockImplementationOnce(async () => {
@@ -996,9 +958,9 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   });
 
   test('v2 no-route falls back when the session has no selected model', async () => {
-    const { manager, mocks, switchModel, info } = fixture();
+    const { manager, session, mocks, switchModel, info } = fixture();
     info.model = undefined;
-    installV2History([
+    installV2History(session, [
       {
         id: 'user',
         type: 'user',
@@ -1021,8 +983,10 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   });
 
   test('v2 native child no-route continues in place without a parent completion write', async () => {
-    const { manager, mocks, switchModel } = fixture({ parentID: 'parent' });
-    installV2History([
+    const { manager, session, mocks, switchModel } = fixture({
+      parentID: 'parent',
+    });
+    installV2History(session, [
       { id: 'user', type: 'user', time: { created: Date.now() - 1 } },
     ]);
     await manager.handleEvent({
@@ -1031,7 +995,6 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     });
     for (const event of mapV2EventToV1(noRoute('native-child')))
       await manager.handleEvent(event);
-    await settle();
     expect(switchModel).toHaveBeenCalledWith('native-child', {
       providerID: 'test',
       id: 'b',
@@ -1059,7 +1022,6 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       data: { sessionID: 'native-child' },
     }))
       await manager.handleEvent(event);
-    await settle();
     expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
     expect(
       mocks.promptAsync.mock.calls.map(
@@ -1153,8 +1115,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     });
     const sessionID = 'request-rejection-v2';
     await manager.handleEvent(started(sessionID));
-    await manager.handleEvent(failed(sessionID));
-    await settle();
+    await refuse(manager, failed(sessionID));
     await manager.handleEvent({
       type: 'session.step.ended',
       data: { sessionID, finish: 'tool-calls' },
@@ -1216,8 +1177,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     });
     const sessionID = 'new-prompt-request-rejection-v2';
     await manager.handleEvent(started(sessionID));
-    await manager.handleEvent(failed(sessionID));
-    await settle();
+    await refuse(manager, failed(sessionID));
     await manager.handleEvent({
       type: 'session.step.ended',
       data: { sessionID, finish: 'tool-calls' },
@@ -1243,17 +1203,6 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     ]);
   });
 
-  test('v2 refusal continuation names the refused step agent', async () => {
-    const { manager, mocks } = fixture();
-    await manager.handleEvent(started('agent'));
-    await manager.handleEvent(failed('agent'));
-    await settle();
-    expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
-    expect(mocks.promptAsync.mock.calls[0]?.[0]).toMatchObject({
-      body: { agent: 'orchestrator' },
-    });
-  });
-
   test('v2 refusal reports a failed switch without implying a retry hook', async () => {
     const logSpy = spyOn(logger, 'log').mockImplementation(() => {});
     try {
@@ -1263,8 +1212,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         },
       });
       await manager.handleEvent(started('failed-log'));
-      await manager.handleEvent(failed('failed-log'));
-      await settle();
+      await refuse(manager, failed('failed-log'));
       expect(logSpy).toHaveBeenCalledWith(
         '[foreground-fallback] v2 model switch failed',
         expect.objectContaining({ sessionID: 'failed-log' }),
@@ -1277,29 +1225,29 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   test('v2 refusal consumes one step and accepts the next distinct step', async () => {
     const { manager, mocks, switchModel, durable } = fixture();
     await manager.handleEvent(started('consume'));
-    await manager.handleEvent(failed('consume'));
-    await settle();
-    await manager.handleEvent(failed('consume'));
-    await settle();
+    await refuse(manager, failed('consume'));
+    await refuse(manager, failed('consume'));
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
 
     durable.id = 'b';
     durable.variant = 'high';
     await manager.handleEvent(started('consume', 'b', 'assistant-2'));
-    await manager.handleEvent(failed('consume'));
-    await settle();
+    await refuse(manager, failed('consume'));
     expect(switchModel).toHaveBeenCalledTimes(1);
-    await manager.handleEvent(failed('consume', 'assistant-2'));
-    await settle();
+    await refuse(manager, failed('consume', 'assistant-2'));
     expect(switchModel).toHaveBeenCalledTimes(2);
     expect(mocks.promptAsync).toHaveBeenCalledTimes(2);
   });
 
   test('v2 refusal does not race a pending retry-hook switch', async () => {
     const pending = deferred<void>();
+    const entered = deferred<void>();
     const { manager, mocks, switchModel } = fixture({
-      switchModel: () => pending.promise,
+      switchModel: () => {
+        entered.resolve();
+        return pending.promise;
+      },
     });
     await manager.handleEvent(started('retry-race'));
     const retry = manager.handleV2Retry(
@@ -1307,16 +1255,14 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       switchModel,
     );
     try {
-      await settle();
+      await entered.promise;
       expect(switchModel).toHaveBeenCalledTimes(1);
-      await manager.handleEvent(failed('retry-race'));
-      await settle();
+      await refuse(manager, failed('retry-race'));
       expect(switchModel).toHaveBeenCalledTimes(1);
       expect(mocks.promptAsync).not.toHaveBeenCalled();
     } finally {
       pending.resolve();
       await retry;
-      await settle();
     }
   });
 
@@ -1334,7 +1280,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     await manager.handleEvent(started('late-refusal'));
     await manager.handleEvent(failed('late-refusal'));
     expect(manager.isFallbackInProgress('late-refusal')).toBe(false);
-    await settle();
+    await manager.pendingRefusalOutcome('late-refusal', 'assistant-1');
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync).not.toHaveBeenCalled();
     const retry = {
@@ -1347,18 +1293,17 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   });
 
   test('v2 child refusal with no chain does not delay terminal bookkeeping', async () => {
-    const { manager, mocks, switchModel } = fixture({
+    const { manager, session, mocks, switchModel } = fixture({
       parentID: 'parent',
       chains: { orchestrator: [] },
     });
-    const get = spyOn(currentMockSession as any, 'get');
+    const get = session.get;
     await manager.handleEvent({
       type: 'session.created',
       properties: { info: { id: 'no-chain-child', parentID: 'parent' } },
     });
     await manager.handleEvent(started('no-chain-child'));
-    await manager.handleEvent(failed('no-chain-child'));
-    await settle();
+    await refuse(manager, failed('no-chain-child'));
     expect(get).not.toHaveBeenCalled();
     expect(manager.isFallbackInProgress('no-chain-child')).toBe(false);
     expect(switchModel).not.toHaveBeenCalled();
@@ -1371,8 +1316,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     durable.variant = 'high';
     manager.noteExternalTurn('stale-model', 'test/b');
     await manager.handleEvent(started('stale-model'));
-    await manager.handleEvent(failed('stale-model'));
-    await settle();
+    await refuse(manager, failed('stale-model'));
     expect(switchModel).not.toHaveBeenCalled();
     expect(mocks.promptAsync).not.toHaveBeenCalled();
   });
@@ -1381,73 +1325,50 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     const { manager, mocks, switchModel } = fixture();
     await manager.handleEvent(started('old-step'));
     manager.noteV2Prompt('old-step');
-    await manager.handleEvent(failed('old-step'));
-    await settle();
+    await refuse(manager, failed('old-step'));
     expect(switchModel).not.toHaveBeenCalled();
     expect(mocks.promptAsync).not.toHaveBeenCalled();
   });
 
   test('v2 content-filter ignores a failure before step start', async () => {
     const { manager, switchModel } = fixture();
-    await manager.handleEvent(failed('root'));
-    await settle();
+    await refuse(manager, failed('root'));
     expect(switchModel).not.toHaveBeenCalled();
   });
 
   test('v2 content-filter ignores a failure for a different step', async () => {
     const { manager, switchModel } = fixture();
     await manager.handleEvent(started('root'));
-    await manager.handleEvent(failed('root', 'other'));
-    await settle();
+    await refuse(manager, failed('root', 'other'));
     expect(switchModel).not.toHaveBeenCalled();
   });
 
   test('v2 content-filter ignores other step finishes', async () => {
     const { manager, switchModel } = fixture();
     await manager.handleEvent(started('root'));
-    await manager.handleEvent(failed('root', 'assistant-1', ''));
-    await settle();
+    await refuse(manager, failed('root', 'assistant-1', ''));
     expect(switchModel).not.toHaveBeenCalled();
   });
 
-  test('v2 content-filter switches to the configured fallback variant', async () => {
-    const { manager, switchModel } = fixture();
+  test('v2 content-filter projects the fallback variant and continues internally as the same agent', async () => {
+    const { manager, switchModel, onChanged, mocks } = fixture();
     await manager.handleEvent(started('root'));
-    await manager.handleEvent(failed('root'));
-    await settle();
+    expect(await refuse(manager, failed('root'))).toBe('test/b');
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(switchModel).toHaveBeenCalledWith('root', {
       providerID: 'test',
       id: 'b',
       variant: 'high',
     });
-  });
-
-  test('v2 content-filter projects the confirmed agent and variant', async () => {
-    const { manager, onChanged } = fixture();
-    await manager.handleEvent(started('root'));
-    await manager.handleEvent(failed('root'));
-    await settle();
     expect(onChanged).toHaveBeenCalledWith('root', 'test/b', {
       agentName: 'orchestrator',
       variant: 'high',
     });
-  });
-
-  test('v2 content-filter does not mark the provider down', async () => {
-    const { manager } = fixture();
-    await manager.handleEvent(started('root'));
-    await manager.handleEvent(failed('root'));
-    await settle();
     expect(manager.getActiveFallback('root')?.downProviders.size).toBe(0);
-  });
-
-  test('v2 content-filter continuation is internal and does not override the model', async () => {
-    const { manager, mocks } = fixture();
-    await manager.handleEvent(started('root'));
-    await manager.handleEvent(failed('root'));
-    await settle();
     expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.promptAsync.mock.calls[0]?.[0]).toMatchObject({
+      body: { agent: 'orchestrator' },
+    });
     const request = mocks.promptAsync.mock.calls[0]?.[0] as {
       body: { parts: unknown[]; model?: unknown };
     };
@@ -1457,21 +1378,26 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
 
   test('v2 content-filter remains in progress until continuation admission settles', async () => {
     const admission = deferred<void>();
-    const { manager } = fixture({ promptAsyncImpl: () => admission.promise });
+    const entered = deferred<void>();
+    const { manager } = fixture({
+      promptAsyncImpl: () => {
+        entered.resolve();
+        return admission.promise;
+      },
+    });
     await manager.handleEvent(started('root'));
-    await manager.handleEvent(failed('root'));
-    await settle();
+    const outcome = refuse(manager, failed('root'));
+    await entered.promise;
     expect(manager.isFallbackInProgress('root')).toBe(true);
     admission.resolve();
-    await settle();
+    await outcome;
     expect(manager.isFallbackInProgress('root')).toBe(false);
   });
 
   test('v2 content-filter child continues in place', async () => {
     const { manager, mocks, switchModel } = fixture({ parentID: 'parent' });
     await manager.handleEvent(started('child'));
-    await manager.handleEvent(failed('child'));
-    await settle();
+    await refuse(manager, failed('child'));
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync.mock.calls[0]?.[0]).toMatchObject({
@@ -1481,13 +1407,17 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
 
   test('refusal recovery survives rejected idle until continuation idle', async () => {
     const switching = deferred<void>();
+    const entered = deferred<void>();
     const { manager, switchModel } = fixture({
       parentID: 'parent',
-      switchModel: () => switching.promise,
+      switchModel: () => {
+        entered.resolve();
+        return switching.promise;
+      },
     });
     await manager.handleEvent(started('recovery-child'));
-    await manager.handleEvent(failed('recovery-child'));
-    await settle();
+    const outcome = refuse(manager, failed('recovery-child'));
+    await entered.promise;
     expect(switchModel).toHaveBeenCalledTimes(1);
     await manager.handleEvent({
       type: 'session.status',
@@ -1495,7 +1425,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     });
     expect(manager.refusalRecovery('recovery-child')).toBeDefined();
     switching.resolve();
-    await settle();
+    await outcome;
     expect(await manager.refusalRecovery('recovery-child')?.model).toBe(
       'test/b',
     );
@@ -1519,8 +1449,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   test('an undefined refusal decision remains until idle', async () => {
     const { manager } = fixture({ chains: { orchestrator: ['test/a'] } });
     await manager.handleEvent(started('no-fallback'));
-    await manager.handleEvent(failed('no-fallback'));
-    await settle();
+    await refuse(manager, failed('no-fallback'));
     const recovery = manager.refusalRecovery('no-fallback');
     expect(recovery).toBeDefined();
     expect(await recovery?.model).toBeUndefined();
@@ -1535,13 +1464,17 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   test('refusal recovery decision has a two-second fake-timer bound', async () => {
     const timers = createTimerHarness();
     const pending = deferred<void>();
+    const entered = deferred<void>();
     const { manager } = fixture({
       timers,
-      promptAsyncImpl: () => pending.promise,
+      promptAsyncImpl: () => {
+        entered.resolve();
+        return pending.promise;
+      },
     });
     await manager.handleEvent(started('recovery-timeout'));
-    await manager.handleEvent(failed('recovery-timeout'));
-    await settle();
+    const outcome = refuse(manager, failed('recovery-timeout'));
+    await entered.promise;
     const recovery = manager.refusalRecovery('recovery-timeout');
     expect(recovery).toBeDefined();
     const model = recovery?.model;
@@ -1553,7 +1486,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     expect(settled).toBe(true);
     expect(await model).toBeUndefined();
     pending.resolve();
-    await settle();
+    await outcome;
     manager.dispose();
   });
 
@@ -1562,57 +1495,59 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     delete info.model;
     info.agent = 'explorer';
     await manager.handleEvent(started('implicit'));
-    await manager.handleEvent(failed('implicit'));
-    await settle();
+    await refuse(manager, failed('implicit'));
     expect(switchModel).not.toHaveBeenCalled();
     info.agent = 'orchestrator';
     await manager.handleEvent(started('implicit', 'a', 'assistant-2'));
-    await manager.handleEvent(failed('implicit', 'assistant-2'));
-    await settle();
+    await refuse(manager, failed('implicit', 'assistant-2'));
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
   });
 
-  test('v2 content-filter matches the host default variant to an unpinned durable selection', async () => {
-    const { manager, mocks, switchModel, durable } = fixture();
-    (durable as { variant?: string }).variant = undefined;
-    const start = started('default');
-    start.data.model.variant = 'default';
-    await manager.handleEvent(start);
-    await manager.handleEvent(failed('default'));
-    await settle();
-    expect(switchModel).toHaveBeenCalledTimes(1);
-    expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
-  });
+  test.each([undefined, null])(
+    'v2 content-filter matches the host default variant to durable variant %p',
+    async (variant) => {
+      const { manager, mocks, switchModel, durable } = fixture();
+      (durable as { variant?: string | null }).variant = variant;
+      const start = started('default');
+      start.data.model.variant = 'default';
+      await manager.handleEvent(start);
+      await refuse(manager, failed('default'));
+      expect(switchModel).toHaveBeenCalledTimes(1);
+      expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test('v2 content-filter refuses a stale durable variant then handles the current step', async () => {
     const { manager, mocks, switchModel, durable } = fixture();
     durable.variant = 'newer';
     await manager.handleEvent(started('stale'));
-    await manager.handleEvent(failed('stale'));
-    await settle();
+    await refuse(manager, failed('stale'));
     expect(switchModel).not.toHaveBeenCalled();
     expect(mocks.promptAsync).not.toHaveBeenCalled();
     durable.variant = 'source';
     await manager.handleEvent(started('stale', 'a', 'assistant-2'));
-    await manager.handleEvent(failed('stale', 'assistant-2'));
-    await settle();
+    await refuse(manager, failed('stale', 'assistant-2'));
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
   });
 
   test('v2 content-filter does not continue over a newer external prompt', async () => {
     const pending = deferred<void>();
+    const entered = deferred<void>();
     const { manager, mocks, switchModel } = fixture({
-      switchModel: () => pending.promise,
+      switchModel: () => {
+        entered.resolve();
+        return pending.promise;
+      },
     });
     await manager.handleEvent(started('epoch'));
-    await manager.handleEvent(failed('epoch'));
-    await settle();
+    const outcome = refuse(manager, failed('epoch'));
+    await entered.promise;
     expect(switchModel).toHaveBeenCalledTimes(1);
     manager.noteV2Prompt('epoch');
     pending.resolve();
-    await settle();
+    await outcome;
     expect(manager.getActiveFallback('epoch')?.model).toBe('test/b');
     expect(mocks.promptAsync).not.toHaveBeenCalled();
   });
@@ -1625,13 +1560,11 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       },
     });
     await manager.handleEvent(started('retry'));
-    await manager.handleEvent(failed('retry'));
-    await settle();
+    await refuse(manager, failed('retry'));
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync).not.toHaveBeenCalled();
     await manager.handleEvent(started('retry', 'a', 'assistant-2'));
-    await manager.handleEvent(failed('retry', 'assistant-2'));
-    await settle();
+    await refuse(manager, failed('retry', 'assistant-2'));
     expect(switchModel).toHaveBeenCalledTimes(2);
     expect(switchModel.mock.calls[1]?.[1]).toEqual({
       providerID: 'test',
@@ -1644,16 +1577,13 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   test('v2 content-filter keeps the existing sticky retry and exhaustion policy', async () => {
     const { manager, mocks, switchModel, durable } = fixture();
     await manager.handleEvent(started('exhaust'));
-    await manager.handleEvent(failed('exhaust'));
-    await settle();
+    await refuse(manager, failed('exhaust'));
     durable.id = 'b';
     durable.variant = 'high';
     await manager.handleEvent(started('exhaust', 'b', 'assistant-2'));
-    await manager.handleEvent(failed('exhaust', 'assistant-2'));
-    await settle();
+    await refuse(manager, failed('exhaust', 'assistant-2'));
     await manager.handleEvent(started('exhaust', 'b', 'assistant-3'));
-    await manager.handleEvent(failed('exhaust', 'assistant-3'));
-    await settle();
+    await refuse(manager, failed('exhaust', 'assistant-3'));
     expect(switchModel).toHaveBeenCalledTimes(2);
     expect(mocks.promptAsync).toHaveBeenCalledTimes(2);
   });
@@ -1733,7 +1663,6 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
   });
 
   test('v2 transport timeout switches providers and continues the turn', async () => {
-    createMockClient();
     const mgr = new ForegroundFallbackManager(
       makeOptions({
         chains: { orchestrator: ['p1/a', 'p2/b'] },
@@ -1768,9 +1697,9 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
   test.each([{ retry: true, delay: 2000 }, { retry: false }])(
     'switches in place without abort or re-prompt (initial decision %p)',
     async (decision) => {
-      const { mocks } = createMockClient();
+      const { client, mocks } = createMockClient();
       const onChanged = mock();
-      const mgr = retryMgr(['A', 'B'], onChanged);
+      const mgr = retryMgr(['A', 'B'], onChanged, client);
       const switchModel = mock(async () => {});
       const event = retryEvent('c', 'A', { ...decision });
       await mgr.handleV2Retry(event, switchModel);
@@ -1840,15 +1769,18 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
         messages: [{ id: messageID, role: 'user', content: [], metadata }],
         tools: {},
       });
-    const inbox = (
+    const inbox = async (
       type: 'enqueued' | 'delivered' | 'cancelled',
       inboxID: string,
       metadata?: Record<string, unknown>,
     ) => {
-      const cancelled = manager.observeV2Inbox(`session.inbox.${type}`, {
-        sessionID,
-        inboxID,
-        item: { type: 'user', payload: { metadata } },
+      const cancelled = await manager.handleEvent({
+        type: `session.inbox.${type}`,
+        data: {
+          sessionID,
+          inboxID,
+          item: { type: 'user', payload: { metadata } },
+        },
       });
       if (cancelled) bridge.forgetCancelledAdmission(cancelled);
     };
@@ -1862,13 +1794,13 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       const finish = bridge.observePromptIntent(event);
       await bridge.handlePrompt(event);
       finish?.();
-      if (admit) inbox('enqueued', messageID, event.metadata);
+      if (admit) await inbox('enqueued', messageID, event.metadata);
       return event.metadata;
     };
     await context('old');
     const firstMetadata = await prepare('queued-1');
     await prepare('queued-2');
-    inbox('delivered', 'queued-1');
+    await inbox('delivered', 'queued-1');
     await context('queued-1', firstMetadata);
     const first = auth(sessionID, 401);
     await manager.handleV2Retry(first, switchModel);
@@ -1889,9 +1821,9 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     await manager.handleV2Retry(second, switchModel);
     expect(second.decision).toEqual({ retry: true, delay: 0 });
     expect(switchModel).toHaveBeenCalledTimes(1);
-    inbox('cancelled', 'queued-2');
-    inbox('enqueued', 'queued-2', secondMetadata);
-    inbox('delivered', 'queued-2');
+    await inbox('cancelled', 'queued-2');
+    await inbox('enqueued', 'queued-2', secondMetadata);
+    await inbox('delivered', 'queued-2');
     await context('queued-2', secondMetadata);
     await prepare('rejected-before-inbox', false);
     const admissions = (manager as any).externalAdmissions.get(sessionID);
@@ -1986,8 +1918,8 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
   ])(
     'failed switch keeps its target retryable (next failure on %s switches to %s)',
     async (hostModel, target) => {
-      const { mocks } = createMockClient();
-      const mgr = retryMgr(['B', 'C', 'D']);
+      const { client, mocks } = createMockClient();
+      const mgr = retryMgr(['B', 'C', 'D'], undefined, client);
       const sessionID = 'retry-unconsumed';
       const decision = { retry: false };
       const failed = retryEvent(sessionID, 'B', decision);
@@ -2028,7 +1960,8 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     if (advance) await mgr.handleV2Retry(retryEvent(sid, 'B'), async () => {});
     // A late B must reconcile only if no later retry has advanced to C.
     resolveSwitch();
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    // The manager registered its synchronous reconciliation before this await.
+    await switchRequest;
     expect(observed).toEqual(calls);
   });
 
@@ -2140,7 +2073,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
 
       // Old switch resolves late
       resolveSwitch();
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await switchRequest;
 
       // Reconcile must be suppressed by epoch check even though session model is still 'test/A'
       expect(observed).toEqual([]);
@@ -2166,7 +2099,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
 
       // Turn is still current (no intent arrived); resolve late switch
       resolveSwitch();
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await switchRequest;
 
       // In current epoch without newer selection, late B must reconcile
       expect(observed).toEqual(['test/B']);
@@ -2425,7 +2358,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
 
       mgrLate.dispose();
       resolve2();
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await switchReq2;
       expect(observedLate).toEqual([]);
       expect(mgrLate.getActiveFallback(sidLate)).toBeUndefined();
     });
@@ -2453,14 +2386,15 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       // In turn 2, a descent tries B
       const triedSet = (mgr as any).sessionTried.get(sid) as Set<string>;
       expect(triedSet).toBeDefined();
-      triedSet.add('test/B');
+      const triedKey = JSON.stringify(['test/B', 'default']);
+      triedSet.add(triedKey);
 
       // Late rejection arrives from turn 1
       rejectSwitch(new Error('late host error'));
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await expect(switchRequest).rejects.toThrow('late host error');
 
       // Fresh tried state for B must remain intact
-      expect(triedSet.has('test/B')).toBe(true);
+      expect(triedSet.has(triedKey)).toBe(true);
     });
   });
 });
@@ -3380,19 +3314,6 @@ describe('ForegroundFallbackManager spent allowance (issue #966)', () => {
     expect(switchModel).toHaveBeenCalledTimes(2);
     expect(last.decision).toEqual({ retry: true });
   });
-  test('session delete clears the exhausted providers', () => {
-    const coordinator = new SessionLifecycle(() => {});
-    createMockClient();
-    const mgr = timedManager({
-      chains: { orchestrator: ['p1/a', 'p2/b'] },
-      input: { directory: '/test' } as any,
-      maxRetries: 3,
-      coordinator: coordinator,
-    });
-    (mgr as any).quotaExhaustedProviders.set('gone', new Set(['p1']));
-    coordinator.dispatchSessionDeleted('gone');
-    expect((mgr as any).quotaExhaustedProviders.has('gone')).toBe(false);
-  });
   test('v2 retry hook steers a spent quota to another provider', async () => {
     const { manager } = makeManager({ chain: ['p1/a', 'p1/b', 'p2/c'] });
     const switchModel = mock(async () => {});
@@ -3504,14 +3425,12 @@ describe('ForegroundFallbackManager session.deleted', () => {
     ).resolves.toBeUndefined();
   });
 
-  test('does NOT clear inProgress when session.deleted fires', () => {
-    const coordinator = new SessionLifecycle(() => {});
+  test('does NOT clear inProgress when session.deleted fires', async () => {
     const mgr = new ForegroundFallbackManager(
       makeOptions({
         chains: makeChains(),
         input: { directory: '/test' } as any,
         maxRetries: 3,
-        coordinator: coordinator,
       }),
     );
 
@@ -3521,14 +3440,14 @@ describe('ForegroundFallbackManager session.deleted', () => {
     expect(mgr.isFallbackInProgress(sessionID)).toBe(true);
 
     // Session deletion must not clear the shared in-progress slot.
-    coordinator.dispatchSessionDeleted(sessionID);
+    await mgr.handleEvent({ type: 'session.deleted', data: { sessionID } });
 
     // The retry or continuation owns the slot until its finally cleanup.
     expect(mgr.isFallbackInProgress(sessionID)).toBe(true);
     (mgr as any).inProgress.delete(sessionID);
   });
 
-  test('handleEvent session.deleted clears sessionParent without a coordinator', async () => {
+  test('handleEvent session.deleted clears sessionParent', async () => {
     const mgr = new ForegroundFallbackManager(
       makeOptions({
         chains: makeChains(),
@@ -3588,54 +3507,61 @@ function seedMap(target, id) {
 }
 
 describe('ForegroundFallbackManager forgetSession cleanup', () => {
-  test.each([
-    'sessionModel',
-    'sessionParent',
-    'activeFallback',
-    'restoredFrom',
-    'downProviders',
-    'sessionAgent',
-    'sessionTried',
-    'sessionChains',
-    'sessionRetryEnabled',
-    'authGrace',
-    'externalAdmissions',
-    'turnEpoch',
-    'sessionRetries',
-    'chainExhaustion',
-    'quotaExhaustedProviders',
-  ])('%s entry is removed on session.deleted', (mapName) => {
-    const coordinator = new SessionLifecycle(() => {});
+  test('deleting one session clears its fallback state without touching its neighbor', async () => {
     const mgr = new ForegroundFallbackManager(
       makeOptions({
         chains: makeChains(),
         input: { directory: '/test' } as never,
         maxRetries: 3,
-        coordinator: coordinator,
       }),
     );
-    const target = (mgr as any)[mapName];
-    expect(target).toBeDefined();
-    seedMap(target, 'gone');
-    seedMap(target, 'keep');
-    coordinator.dispatchSessionDeleted('gone');
-    expect(target.has('gone')).toBe(false);
-    expect(target.has('keep')).toBe(true);
+    const fields = [
+      'sessionModel',
+      'sessionParent',
+      'activeFallback',
+      'restoredFrom',
+      'downProviders',
+      'sessionAgent',
+      'sessionTried',
+      'sessionChains',
+      'sessionRetryEnabled',
+      'authGrace',
+      'externalAdmissions',
+      'turnEpoch',
+      'sessionRetries',
+      'chainExhaustion',
+      'quotaExhaustedProviders',
+    ];
+    for (const field of fields) {
+      seedMap((mgr as any)[field], 'gone');
+      seedMap((mgr as any)[field], 'keep');
+    }
+    await mgr.handleEvent({
+      type: 'session.deleted',
+      data: { sessionID: 'gone' },
+    });
+    expect(fields.filter((field) => (mgr as any)[field].has('gone'))).toEqual(
+      [],
+    );
+    expect(fields.filter((field) => !(mgr as any)[field].has('keep'))).toEqual(
+      [],
+    );
   });
 
   test('teardown closes the idle gate for a disabled manager', async () => {
-    const coordinator = new SessionLifecycle(() => {});
     const mgr = new ForegroundFallbackManager(
       makeOptions({
         chains: makeChains(),
         v2RetryEnabled: false,
         input: { directory: '/test' } as never,
         maxRetries: 3,
-        coordinator: coordinator,
       }),
     );
     (mgr as any).sessionRetryEnabled.set('gone', true);
-    coordinator.dispatchSessionDeleted('gone');
+    await mgr.handleEvent({
+      type: 'session.deleted',
+      data: { sessionID: 'gone' },
+    });
     const event = {
       type: 'session.step.started',
       data: {
@@ -3751,7 +3677,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   test.each([true, false])(
     'a native agent switch stops using the old agent chain (retry hint: %p)',
     async (hinted) => {
-      createMockClient();
       const manager = makeGenerationManager({ explorer: ['test/a', 'test/b'] });
       const switchModel = mock(async () => {});
       const sessionID = 'switched-child';
@@ -3776,7 +3701,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   );
 
   test('durable team chains override an early event pin and isolate new A/B children from global refresh', async () => {
-    createMockClient();
     const chains = {
       orchestrator: [{ id: 'test/global' }, { id: 'test/new-global' }],
     };
@@ -3845,7 +3769,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   });
 
   test('registered child finishes its descent on its original chain across a swap', async () => {
-    createMockClient();
     const chains: Record<
       string,
       ReadonlyArray<string | { id: string; variant?: string }>
@@ -3897,7 +3820,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   });
 
   test('lazy pin at first descent uses the generation current at that descent', async () => {
-    createMockClient();
     const chains: Record<
       string,
       ReadonlyArray<string | { id: string; variant?: string }>
@@ -3924,7 +3846,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   });
 
   test('releaseSessionChains lets a retry pin the current generation', async () => {
-    createMockClient();
     const chains: Record<
       string,
       ReadonlyArray<string | { id: string; variant?: string }>
@@ -3960,7 +3881,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   });
 
   test('a pinned snapshot without a chain for the agent falls back to the live chain table (#1927)', async () => {
-    createMockClient();
     const chains: Record<
       string,
       ReadonlyArray<string | { id: string; variant?: string }>
@@ -4001,7 +3921,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   });
 
   test('reinstalling the active agent’s equivalent policy preserves its retry budget', async () => {
-    createMockClient();
     const manager = timedManager({
       ...makeOptions({ maxRetries: 1 }),
       chains: { orchestrator: ['test/a', 'test/b'] },
@@ -4034,7 +3953,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   });
 
   test('a replacement leaves an in-flight switch owned but cannot commit its old descent', async () => {
-    createMockClient();
     const manager = retryMgr(['a', 'b']);
     const sid = 'replace-during-switch';
     const ack = deferred<void>();
@@ -4057,7 +3975,6 @@ describe('ForegroundFallbackManager chain generation pins', () => {
   });
 
   test('an adopted live chain keeps its models and variants across refresh', async () => {
-    createMockClient();
     const chains: Record<
       string,
       ReadonlyArray<string | { id: string; variant?: string }>
@@ -4104,8 +4021,38 @@ describe('ForegroundFallbackManager chain generation pins', () => {
     }
   });
 
+  test('a live chain adopted by one session does not outlive refresh in another session', async () => {
+    const chains = { designer: ['test/a', 'test/old'] };
+    const manager = makeGenerationManager(chains);
+    const switchModel = mock(async () => {});
+    const fail = (sessionID: string) =>
+      manager.handleV2Retry(
+        {
+          sessionID,
+          agent: 'designer',
+          model: { providerID: 'test', id: 'a' },
+          error: { message: 'Rate limit exceeded' },
+        },
+        switchModel,
+      );
+    try {
+      manager.pinSessionChains('adopted', {});
+      manager.pinSessionChains('pinned');
+      await fail('adopted');
+      chains.designer = ['test/a', 'test/new'];
+      manager.pinSessionChains('adopted', {});
+      manager.pinSessionChains('pinned', {});
+      await fail('pinned');
+      expect(switchModel.mock.calls).toEqual([
+        ['adopted', { providerID: 'test', id: 'old' }],
+        ['pinned', { providerID: 'test', id: 'new' }],
+      ]);
+    } finally {
+      manager.dispose();
+    }
+  });
+
   test('an explicitly disabled chain stays disabled even when the live table has a chain (#1927)', async () => {
-    createMockClient();
     const chains: Record<
       string,
       ReadonlyArray<string | { id: string; variant?: string }>
@@ -4345,29 +4292,72 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
     ).toBe(true);
   });
   describe('Antigravity 412 and quota-reset recognition on v2', () => {
-    test('handleV2Retry switches immediately on Antigravity 412 account pool unavailable without status field', async () => {
+    const poolModel = {
+      providerID: 'google',
+      id: 'antigravity-claude-sonnet-5-5',
+    };
+    const paidFallback = {
+      providerID: 'opencode-go',
+      id: 'deepseek-v4.1-flash',
+      variant: 'high',
+    };
+    const { variant: _variant, ...unconfiguredFallback } = paidFallback;
+    const quotaRetry = async (
+      sessionID: string,
+      error: unknown,
+      decision: { retry: boolean; delay?: number },
+    ) => {
+      const manager = new ForegroundFallbackManager(
+        makeOptions({
+          chains: {
+            reviewer: [
+              `${poolModel.providerID}/${poolModel.id}`,
+              `${paidFallback.providerID}/${paidFallback.id}`,
+            ],
+          },
+        }),
+      );
+      const switchModel = mock(async () => {});
+      const event = {
+        sessionID,
+        agent: 'reviewer',
+        model: poolModel,
+        error,
+        decision,
+      };
+      await manager.handleV2Retry(event, switchModel);
+      return { manager, event, switchModel };
+    };
+    const poolManager = (sameProviderTail = false) => {
       const { client } = createMockClient();
-      const mgr = new ForegroundFallbackManager(
+      return new ForegroundFallbackManager(
         makeOptions({
           chains: {
             reviewer: [
               { id: 'google/antigravity-claude-sonnet-5-5', variant: 'medium' },
               { id: 'opencode-go/deepseek-v4.1-flash', variant: 'high' },
-              { id: 'google/antigravity-gemini-3.8-flash', variant: 'high' },
+              ...(sameProviderTail
+                ? [
+                    {
+                      id: 'google/antigravity-gemini-3.8-flash',
+                      variant: 'high',
+                    },
+                  ]
+                : []),
             ],
           },
           input: { client, directory: '/test' } as any,
           maxRetries: 3,
         }),
       );
-      const switched: Array<{
-        sessionID: string;
-        model: { providerID: string; id: string; variant?: string };
-      }> = [];
+    };
+    test('handleV2Retry switches immediately on Antigravity 412 account pool unavailable without status field', async () => {
+      const mgr = poolManager(true);
+      const switchModel = mock(async () => {});
       const event = {
         sessionID: 'ses-ag-pool-412',
         agent: 'reviewer',
-        model: { providerID: 'google', id: 'antigravity-claude-sonnet-5-5' },
+        model: poolModel,
         error: {
           message:
             'Antigravity account pool has no account available within the configured wait limit. Add accounts with `opencode auth login` or wait for account availability. Quota resets in 142h 40m 46s.',
@@ -4375,45 +4365,18 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
         decision: { retry: false },
       };
 
-      await mgr.handleV2Retry(event, async (sessionID, model) => {
-        switched.push({ sessionID, model });
-      });
-
-      expect(switched).toEqual([
-        {
-          sessionID: 'ses-ag-pool-412',
-          model: {
-            providerID: 'opencode-go',
-            id: 'deepseek-v4.1-flash',
-            variant: 'high',
-          },
-        },
-      ]);
+      await mgr.handleV2Retry(event, switchModel);
+      expect(switchModel.mock.calls).toEqual([[event.sessionID, paidFallback]]);
       expect(event.decision.retry).toBe(true);
     });
 
     test('handleV2Retry switches immediately on Antigravity HTTP 412 account pool error with top-level status and active retry decision', async () => {
-      const { client } = createMockClient();
-      const mgr = new ForegroundFallbackManager(
-        makeOptions({
-          chains: {
-            reviewer: [
-              { id: 'google/antigravity-claude-sonnet-5-5', variant: 'medium' },
-              { id: 'opencode-go/deepseek-v4.1-flash', variant: 'high' },
-            ],
-          },
-          input: { client, directory: '/test' } as any,
-          maxRetries: 3,
-        }),
-      );
-      const switched: Array<{
-        sessionID: string;
-        model: { providerID: string; id: string; variant?: string };
-      }> = [];
+      const mgr = poolManager();
+      const switchModel = mock(async () => {});
       const event = {
         sessionID: 'ses-ag-412-status',
         agent: 'reviewer',
-        model: { providerID: 'google', id: 'antigravity-claude-sonnet-5-5' },
+        model: poolModel,
         error: {
           status: 412,
           message:
@@ -4422,46 +4385,16 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
         decision: { retry: true, delay: 1000 },
       };
 
-      await mgr.handleV2Retry(event, async (sessionID, model) => {
-        switched.push({ sessionID, model });
-      });
-
-      expect(switched).toEqual([
-        {
-          sessionID: 'ses-ag-412-status',
-          model: {
-            providerID: 'opencode-go',
-            id: 'deepseek-v4.1-flash',
-            variant: 'high',
-          },
-        },
-      ]);
+      await mgr.handleV2Retry(event, switchModel);
+      expect(switchModel.mock.calls).toEqual([[event.sessionID, paidFallback]]);
       expect(event.decision.retry).toBe(true);
       expect((mgr as any).sessionRetries.get('ses-ag-412-status') ?? 0).toBe(0);
     });
 
     test('handleV2Retry switches immediately on Antigravity Quota resets in ... error with nested body error code', async () => {
-      const { client } = createMockClient();
-      const mgr = new ForegroundFallbackManager(
-        makeOptions({
-          chains: {
-            reviewer: [
-              { id: 'google/antigravity-claude-sonnet-5-5' },
-              { id: 'opencode-go/deepseek-v4.1-flash' },
-            ],
-          },
-          input: { client, directory: '/test' } as any,
-        }),
-      );
-      const switched: Array<{
-        sessionID: string;
-        model: { providerID: string; id: string };
-      }> = [];
-      const event = {
-        sessionID: 'ses-ag-quota-reset',
-        agent: 'reviewer',
-        model: { providerID: 'google', id: 'antigravity-claude-sonnet-5-5' },
-        error: {
+      const { event, switchModel } = await quotaRetry(
+        'ses-ag-quota-reset',
+        {
           data: {
             body: {
               error: {
@@ -4471,188 +4404,72 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
             },
           },
         },
-        decision: { retry: false },
-      };
-
-      await mgr.handleV2Retry(event, async (sessionID, model) => {
-        switched.push({ sessionID, model });
-      });
-
-      expect(switched).toEqual([
-        {
-          sessionID: 'ses-ag-quota-reset',
-          model: {
-            providerID: 'opencode-go',
-            id: 'deepseek-v4.1-flash',
-          },
-        },
+        { retry: false },
+      );
+      expect(switchModel.mock.calls).toEqual([
+        [event.sessionID, unconfiguredFallback],
       ]);
       expect(event.decision.retry).toBe(true);
     });
 
     test('handleV2Retry switches immediately on FAILED_PRECONDITION error without top-level status field', async () => {
-      const { client } = createMockClient();
-      const mgr = new ForegroundFallbackManager(
-        makeOptions({
-          chains: {
-            reviewer: [
-              { id: 'google/antigravity-claude-sonnet-5-5' },
-              { id: 'opencode-go/deepseek-v4.1-flash' },
-            ],
-          },
-          input: { client, directory: '/test' } as any,
-        }),
-      );
-      const switched: Array<{
-        sessionID: string;
-        model: { providerID: string; id: string };
-      }> = [];
-      const event = {
-        sessionID: 'ses-ag-failed-precondition',
-        agent: 'reviewer',
-        model: { providerID: 'google', id: 'antigravity-claude-sonnet-5-5' },
-        error: {
+      const { event, switchModel } = await quotaRetry(
+        'ses-ag-failed-precondition',
+        {
           message:
             'FAILED_PRECONDITION: requested Antigravity model is not available to the configured accounts',
         },
-        decision: { retry: true, delay: 500 },
-      };
-
-      await mgr.handleV2Retry(event, async (sessionID, model) => {
-        switched.push({ sessionID, model });
-      });
-
-      expect(switched).toEqual([
-        {
-          sessionID: 'ses-ag-failed-precondition',
-          model: {
-            providerID: 'opencode-go',
-            id: 'deepseek-v4.1-flash',
-          },
-        },
+        { retry: true, delay: 500 },
+      );
+      expect(switchModel.mock.calls).toEqual([
+        [event.sessionID, unconfiguredFallback],
       ]);
       expect(event.decision.retry).toBe(true);
     });
 
     test('handleV2Retry switches immediately on bare FAILED_PRECONDITION error with status 412', async () => {
-      const { client } = createMockClient();
-      const mgr = new ForegroundFallbackManager(
-        makeOptions({
-          chains: {
-            reviewer: [
-              { id: 'google/antigravity-claude-sonnet-5-5' },
-              { id: 'opencode-go/deepseek-v4.1-flash' },
-            ],
-          },
-          input: { client, directory: '/test' } as any,
-        }),
-      );
-      const switched: Array<{
-        sessionID: string;
-        model: { providerID: string; id: string };
-      }> = [];
-      const event = {
-        sessionID: 'ses-bare-412-precondition',
-        agent: 'reviewer',
-        model: { providerID: 'google', id: 'antigravity-claude-sonnet-5-5' },
-        error: {
+      const { event, switchModel } = await quotaRetry(
+        'ses-bare-412-precondition',
+        {
           status: 412,
           message: 'FAILED_PRECONDITION',
         },
-        decision: { retry: false },
-      };
-
-      await mgr.handleV2Retry(event, async (sessionID, model) => {
-        switched.push({ sessionID, model });
-      });
-
-      expect(switched).toEqual([
-        {
-          sessionID: 'ses-bare-412-precondition',
-          model: {
-            providerID: 'opencode-go',
-            id: 'deepseek-v4.1-flash',
-          },
-        },
+        { retry: false },
+      );
+      expect(switchModel.mock.calls).toEqual([
+        [event.sessionID, unconfiguredFallback],
       ]);
       expect(event.decision.retry).toBe(true);
     });
 
     test('handleV2Retry does not switch on generic 412 without Antigravity pool or precondition text', async () => {
-      const { client } = createMockClient();
-      const mgr = new ForegroundFallbackManager(
-        makeOptions({
-          chains: {
-            reviewer: [
-              { id: 'google/antigravity-claude-sonnet-5-5' },
-              { id: 'opencode-go/deepseek-v4.1-flash' },
-            ],
-          },
-          input: { client, directory: '/test' } as any,
-        }),
-      );
-      const switched: Array<{
-        sessionID: string;
-        model: { providerID: string; id: string };
-      }> = [];
-      const event = {
-        sessionID: 'ses-generic-412',
-        agent: 'reviewer',
-        model: { providerID: 'google', id: 'antigravity-claude-sonnet-5-5' },
-        error: {
+      const { event, switchModel } = await quotaRetry(
+        'ses-generic-412',
+        {
           status: 412,
           message: 'If-Match header validation failed',
         },
-        decision: { retry: false },
-      };
-
-      await mgr.handleV2Retry(event, async (sessionID, model) => {
-        switched.push({ sessionID, model });
-      });
-
-      expect(switched).toHaveLength(0);
+        { retry: false },
+      );
+      expect(switchModel).not.toHaveBeenCalled();
       expect(event.decision.retry).toBe(false);
     });
 
     test('handleV2Retry absorbs host retry for HTTP 412 with short-horizon quota reset instead of switching immediately', async () => {
-      const { client } = createMockClient();
-      const mgr = new ForegroundFallbackManager(
-        makeOptions({
-          chains: {
-            reviewer: [
-              { id: 'google/antigravity-claude-sonnet-5-5' },
-              { id: 'opencode-go/deepseek-v4.1-flash' },
-            ],
-          },
-          input: { client, directory: '/test' } as any,
-          maxRetries: 3,
-        }),
-      );
-      const switched: Array<{
-        sessionID: string;
-        model: { providerID: string; id: string };
-      }> = [];
       const error = {
         status: 412,
         message: 'Rate limited, quota resets in 30s',
       };
       expect(isPermanentQuotaBillingError(error)).toBe(false);
 
-      const event = {
-        sessionID: 'ses-412-short-reset',
-        agent: 'reviewer',
-        model: { providerID: 'google', id: 'antigravity-claude-sonnet-5-5' },
+      const { manager, event, switchModel } = await quotaRetry(
+        'ses-412-short-reset',
         error,
-        decision: { retry: true, delay: 1000 },
-      };
-
-      await mgr.handleV2Retry(event, async (sessionID, model) => {
-        switched.push({ sessionID, model });
-      });
-
-      expect(switched).toHaveLength(0);
+        { retry: true, delay: 1000 },
+      );
+      expect(switchModel).not.toHaveBeenCalled();
       expect(event.decision.retry).toBe(true);
-      expect((mgr as any).sessionRetries.get('ses-412-short-reset')).toBe(1);
+      expect((manager as any).sessionRetries.get(event.sessionID)).toBe(1);
     });
 
     test('isSpentQuotaError keeps whole JSON responseBody together and does not classify retry-eligible bodies as spent', () => {
@@ -4674,6 +4491,7 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
 describe('fallback restoration', () => {
   const sid = 'restore-session';
   const ttl = 30 * 60 * 1000;
+  const probeHold = 5 * 60 * 60 * 1000;
   const origin = { providerID: 'primary', id: 'a', variant: 'high' };
   const backup = { providerID: 'backup', id: 'b' };
   const outage = { status: 503, message: 'provider unavailable' };
@@ -4739,7 +4557,7 @@ describe('fallback restoration', () => {
         { sessionID: sid, agent, model, error },
         switchModel,
       );
-    const refuse = async (
+    const emitRefusal = async (
       id = 'refused',
       model: typeof info.model = origin,
     ) => {
@@ -4761,7 +4579,10 @@ describe('fallback restoration', () => {
           error: rejection,
         },
       });
-      for (let i = 0; i < 40; i++) await Promise.resolve();
+    };
+    const refuse = async (id = 'refused', model = origin) => {
+      await emitRefusal(id, model);
+      await manager.pendingRefusalOutcome(sid, id);
     };
     return {
       manager,
@@ -4769,10 +4590,18 @@ describe('fallback restoration', () => {
       switchModel,
       changed,
       retry,
+      startOutage: () => retry(origin, outage),
+      emitRefusal,
       refuse,
       session,
       mocks,
     };
+  }
+
+  async function startProbe(f: ReturnType<typeof fixture>) {
+    await f.startOutage();
+    await clock.advance(probeHold);
+    await f.manager.prepareV2InternalContinuation(sid);
   }
 
   async function startStep(
@@ -4799,12 +4628,11 @@ describe('fallback restoration', () => {
       type: 'session.step.ended',
       data: { sessionID: sid, assistantMessageID, finish: 'tool-calls' },
     });
-    for (let i = 0; i < 40; i++) await Promise.resolve();
   }
 
   async function restoreWithInFlightStep(f: ReturnType<typeof fixture>) {
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     await clock.advance(ttl);
     await toolStep(f.manager);
     // The host can start this step before the event subscriber restores.
@@ -4813,7 +4641,7 @@ describe('fallback restoration', () => {
 
   async function restoreWithPendingAck(f: ReturnType<typeof fixture>) {
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     await startStep(f.manager, 'before-restore', backup);
     await clock.advance(ttl);
     const applied = deferred<void>();
@@ -4837,10 +4665,10 @@ describe('fallback restoration', () => {
 
   test('v2 primary re-probe is not recovery until the matching primary step succeeds', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual(backup);
 
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.handleEvent(idle());
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(1);
@@ -4856,10 +4684,13 @@ describe('fallback restoration', () => {
 
     await startStep(f.manager, 'probe-success', origin);
     f.manager.observeExternalPromptIntent(sid, 'queued-during-probe');
-    f.manager.observeV2Inbox('session.inbox.enqueued', {
-      sessionID: sid,
-      inboxID: 'queued-during-probe',
-      item: { type: 'user', payload: { text: 'queued' } },
+    await f.manager.handleEvent({
+      type: 'session.inbox.enqueued',
+      data: {
+        sessionID: sid,
+        inboxID: 'queued-during-probe',
+        item: { type: 'user', payload: { text: 'queued' } },
+      },
     });
     await f.manager.handleEvent({
       type: 'session.step.ended',
@@ -4915,7 +4746,6 @@ describe('fallback restoration', () => {
   });
 
   test('an incomplete stream uses the host retry budget and deterministic output errors do not', async () => {
-    createMockClient();
     const manager = timedManager(makeOptions({ maxRetries: 1 }));
     const request = () =>
       retryEvent('incomplete-stream', 'a', { retry: true, delay: 100 });
@@ -4940,7 +4770,7 @@ describe('fallback restoration', () => {
       chain: ['backup/b', 'primary/a'],
       reprobeAfterHours: 5,
     });
-    await f.retry(origin, outage);
+    await f.startOutage();
     await f.manager.handleEvent({
       type: 'session.execution.succeeded',
       data: { sessionID: sid },
@@ -4972,7 +4802,7 @@ describe('fallback restoration', () => {
 
   test('disabling the live default cancels restoration without disabling a pinned child', async () => {
     const f = fixture();
-    await f.retry(origin, outage);
+    await f.startOutage();
     await f.manager.handleEvent(idle());
     expect(clock.pending()).toBe(1);
     const child = 'enabled-child';
@@ -4998,9 +4828,7 @@ describe('fallback restoration', () => {
         parentID: 'parent',
         reprobeAfterHours: 5,
       });
-      await f.retry(origin, outage);
-      await clock.advance(5 * 60 * 60 * 1000);
-      await f.manager.prepareV2InternalContinuation(sid);
+      await startProbe(f);
       expect(f.info.model).toEqual(origin);
       if (state === 'already-rolled-back') f.info.model = retained;
       f.mocks.messages.mockResolvedValue({
@@ -5066,7 +4894,7 @@ describe('fallback restoration', () => {
       expect(f.mocks.promptAsync).toHaveBeenCalledWith(
         expect.objectContaining({ path: { id: sid } }),
       );
-      await clock.advance(5 * 60 * 60 * 1000);
+      await clock.advance(probeHold);
       await f.manager.prepareV2InternalContinuation(sid);
       expect(f.info.model).toEqual(retained);
     },
@@ -5074,9 +4902,7 @@ describe('fallback restoration', () => {
 
   test('session.execution.succeeded without a matching step ID does not confirm a probe', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
-    await f.manager.prepareV2InternalContinuation(sid);
+    await startProbe(f);
     await startStep(f.manager, 'probe-success-id', origin);
 
     await f.manager.handleEvent({
@@ -5098,9 +4924,7 @@ describe('fallback restoration', () => {
 
   test('session success on the held fallback without a primary step re-arms the hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
-    await f.manager.prepareV2InternalContinuation(sid);
+    await startProbe(f);
     expect(f.info.model).toEqual(origin);
 
     // The host completed the session on the already-held fallback before it
@@ -5113,7 +4937,7 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(2);
     await clock.advance(1);
@@ -5123,8 +4947,8 @@ describe('fallback restoration', () => {
 
   test('a due probe runs at the tool-call continuation boundary', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
 
     await toolStep(f.manager, 'fallback-tool-step');
     expect(f.switchModel).toHaveBeenLastCalledWith(sid, origin);
@@ -5133,8 +4957,8 @@ describe('fallback restoration', () => {
 
   test('a failed primary re-probe returns to the held fallback and restarts the interval', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await startStep(f.manager, 'probe-failure', origin);
 
@@ -5151,7 +4975,7 @@ describe('fallback restoration', () => {
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
     await f.manager.prepareV2InternalContinuation(sid);
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5161,11 +4985,11 @@ describe('fallback restoration', () => {
 
   test('a native refusal during a three-model re-probe returns to the held fallback', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
+    await f.startOutage();
     await f.retry({ providerID: 'backup', id: 'b' }, outage);
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.info.model).toEqual(origin);
 
@@ -5177,14 +5001,14 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
     expect(f.manager.getActiveFallback(sid)?.model).toBe('third/c');
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(4);
   });
 
   test('a rejected primary probe stays excluded if the held fallback fails next', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
+    await f.startOutage();
     await startStep(f.manager, 'successful-held-fallback', backup);
     await f.manager.handleEvent({
       type: 'session.step.ended',
@@ -5195,7 +5019,7 @@ describe('fallback restoration', () => {
       },
     });
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await f.refuse('request-rejected-primary-probe', origin);
     expect(f.info.model).toEqual(backup);
@@ -5211,7 +5035,7 @@ describe('fallback restoration', () => {
 
   test('a retry-hook rejection during a primary probe stays excluded on the next failure', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
+    await f.startOutage();
     await startStep(f.manager, 'retry-fallback-success', backup);
     await f.manager.handleEvent({
       type: 'session.step.ended',
@@ -5222,7 +5046,7 @@ describe('fallback restoration', () => {
       },
     });
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await startStep(f.manager, 'retry-probe-rejection', origin);
     const rejection = {
@@ -5245,7 +5069,7 @@ describe('fallback restoration', () => {
 
   test('a terminal probe rejection stays excluded on the next fallback failure', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
+    await f.startOutage();
     await startStep(f.manager, 'terminal-fallback-success', backup);
     await f.manager.handleEvent({
       type: 'session.step.ended',
@@ -5256,7 +5080,7 @@ describe('fallback restoration', () => {
       },
     });
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await f.manager.handleEvent({
       type: 'session.execution.failed',
@@ -5282,7 +5106,7 @@ describe('fallback restoration', () => {
         chain: ['backup/b', 'primary/a'],
         reprobeAfterHours: 5,
       });
-      await f.retry(origin, outage);
+      await f.startOutage();
       await startStep(f.manager, `tail-fallback-success-${route}`, backup);
       await f.manager.handleEvent({
         type: 'session.step.ended',
@@ -5293,7 +5117,7 @@ describe('fallback restoration', () => {
         },
       });
 
-      await clock.advance(5 * 60 * 60 * 1000);
+      await clock.advance(probeHold);
       await f.manager.prepareV2InternalContinuation(sid);
       if (route === 'retry-hook') {
         await startStep(f.manager, 'tail-retry-probe', origin);
@@ -5332,8 +5156,8 @@ describe('fallback restoration', () => {
 
   test('a request-scoped primary rejection also keeps the re-probe hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await startStep(f.manager, 'policy-probe', origin);
 
@@ -5349,7 +5173,7 @@ describe('fallback restoration', () => {
     expect(f.switchModel).toHaveBeenLastCalledWith(sid, backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.handleEvent(idle());
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5374,7 +5198,7 @@ describe('fallback restoration', () => {
     );
     expect(isPermanentQuotaBillingError(error)).toBe(true);
     await billing.retry(origin, error);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await billing.manager.handleEvent(idle());
     await billing.manager.prepareV2InternalContinuation(sid);
     expect(billing.switchModel).toHaveBeenCalledTimes(1);
@@ -5383,7 +5207,7 @@ describe('fallback restoration', () => {
 
     const policy = fixture({ reprobeAfterHours: 5 });
     await policy.retry(origin, rejection);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await policy.manager.handleEvent(idle());
     await policy.manager.prepareV2InternalContinuation(sid);
     expect(policy.switchModel).toHaveBeenCalledTimes(1);
@@ -5414,8 +5238,8 @@ describe('fallback restoration', () => {
 
   test('a billing failure during a primary probe keeps its origin out after the mark expires', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await f.retry(origin, { status: 402, message: 'payment required' });
     expect(f.info.model).toEqual(backup);
@@ -5472,15 +5296,15 @@ describe('fallback restoration', () => {
     });
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenLastCalledWith(sid, origin);
   });
 
   test('an interrupted primary probe returns to the fallback and restarts the hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await startStep(f.manager, 'interrupted-primary-probe', origin);
 
@@ -5491,7 +5315,7 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5501,8 +5325,8 @@ describe('fallback restoration', () => {
 
   test('an interrupt before step.started rolls back the primary selection', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.info.model).toEqual(origin);
 
@@ -5513,7 +5337,7 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5524,7 +5348,7 @@ describe('fallback restoration', () => {
   test('a native model or variant choice before rollback drops the stale hold', async () => {
     const model = fixture({ reprobeAfterHours: 5 });
     await model.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await model.manager.prepareV2InternalContinuation(sid);
     model.info.model = { providerID: 'manual', id: 'picked', variant: 'fast' };
     await model.manager.handleEvent({
@@ -5541,7 +5365,7 @@ describe('fallback restoration', () => {
 
     const variant = fixture({ reprobeAfterHours: 5 });
     await variant.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await variant.manager.prepareV2InternalContinuation(sid);
     variant.info.model = { ...origin, variant: 'manual' };
     await variant.manager.handleEvent({
@@ -5555,8 +5379,8 @@ describe('fallback restoration', () => {
 
   test('a native agent change before rollback drops the stale hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     f.info.agent = 'fixer';
 
@@ -5572,8 +5396,8 @@ describe('fallback restoration', () => {
 
   test('a terminal transient execution failure without a retry hook re-arms the hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.info.model).toEqual(origin);
 
@@ -5584,7 +5408,7 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5594,9 +5418,7 @@ describe('fallback restoration', () => {
 
   test('a terminal policy execution failure without a retry hook blocks re-probes', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
-    await f.manager.prepareV2InternalContinuation(sid);
+    await startProbe(f);
 
     await f.manager.handleEvent({
       type: 'session.execution.failed',
@@ -5605,16 +5427,14 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
   });
 
   test('a new prompt invalidates the second rollback lookup even when it returns a selection', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
-    await f.manager.prepareV2InternalContinuation(sid);
+    await startProbe(f);
 
     const verifying = Promise.withResolvers<void>();
     const lookup = Promise.withResolvers<{ data: typeof f.info }>();
@@ -5641,8 +5461,8 @@ describe('fallback restoration', () => {
 
   test('a rejected rollback stays pending until a later admission confirms fallback', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     f.switchModel.mockImplementationOnce(async () => {
       throw new Error('host rejected fallback switch');
@@ -5659,15 +5479,15 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(4);
   });
 
   test('a late primary switch is rolled back after an external turn starts a new hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
 
     const entered = Promise.withResolvers<void>();
     const lateSwitch = Promise.withResolvers<void>();
@@ -5684,12 +5504,14 @@ describe('fallback restoration', () => {
 
     f.manager.observeExternalPromptIntent(sid, 'new-turn-after-timeout');
     f.manager.noteExternalTurn(sid, 'backup/b');
+    const reconciled = deferred<void>();
+    f.changed.mockImplementationOnce(() => reconciled.resolve());
     lateSwitch.resolve();
-    for (let i = 0; i < 100; i++) await Promise.resolve();
+    await reconciled.promise;
 
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5699,8 +5521,8 @@ describe('fallback restoration', () => {
 
   test('a timed-out primary switch is reconciled when the turn changed before timeout', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
 
     const entered = Promise.withResolvers<void>();
     const lateSwitch = Promise.withResolvers<void>();
@@ -5718,13 +5540,15 @@ describe('fallback restoration', () => {
     await pendingProbe;
     expect(f.info.model).toEqual(backup);
 
+    const reconciled = deferred<void>();
+    f.changed.mockImplementationOnce(() => reconciled.resolve());
     lateSwitch.resolve();
-    for (let i = 0; i < 100; i++) await Promise.resolve();
+    await reconciled.promise;
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
     expect(f.switchModel).toHaveBeenCalledTimes(3);
 
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5734,8 +5558,8 @@ describe('fallback restoration', () => {
 
   test('a successful stale primary switch ACK is reconciled after an external turn', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
 
     const entered = Promise.withResolvers<void>();
     const ack = Promise.withResolvers<void>();
@@ -5755,7 +5579,7 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
     expect(f.switchModel).toHaveBeenCalledTimes(3);
-    await clock.advance(5 * 60 * 60 * 1000 - 1);
+    await clock.advance(probeHold - 1);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(3);
     await clock.advance(1);
@@ -5765,7 +5589,7 @@ describe('fallback restoration', () => {
 
   test('an external turn restarts the per-session reprobe hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
+    await f.startOutage();
     await clock.advance(4 * 60 * 60 * 1000);
     f.manager.noteExternalTurn(sid, 'backup/b');
 
@@ -5855,8 +5679,8 @@ describe('fallback restoration', () => {
 
   test('an external prompt during the session lookup fences the primary switch', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
-    await clock.advance(5 * 60 * 60 * 1000);
+    await f.startOutage();
+    await clock.advance(probeHold);
 
     const lookupStarted = Promise.withResolvers<void>();
     const lookup = Promise.withResolvers<{ data: typeof f.info }>();
@@ -5876,7 +5700,7 @@ describe('fallback restoration', () => {
 
   test('session deletion clears a pending reprobe hold', async () => {
     const f = fixture({ reprobeAfterHours: 5 });
-    await f.retry(origin, outage);
+    await f.startOutage();
 
     await f.manager.handleEvent({
       type: 'session.deleted',
@@ -5884,7 +5708,7 @@ describe('fallback restoration', () => {
     });
     expect(f.manager.getActiveFallback(sid)).toBeUndefined();
 
-    await clock.advance(5 * 60 * 60 * 1000);
+    await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     expect(f.switchModel).toHaveBeenCalledTimes(1);
   });
@@ -5895,7 +5719,7 @@ describe('fallback restoration', () => {
     });
     const sibling = { providerID: 'primary', id: 'y' };
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual(sibling);
     await clock.advance(ttl / 2);
     await f.retry(sibling, rejection);
@@ -5940,7 +5764,7 @@ describe('fallback restoration', () => {
 
     const f = fixture({ chain: ['primary/a', 'primary/y', 'backup/b'] });
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     await f.retry(
       { providerID: 'primary', id: 'y' },
       { status: 402, message: 'payment required' },
@@ -5965,11 +5789,11 @@ describe('fallback restoration', () => {
   test('mid-turn repeated outages start a fresh deadline without timers', async () => {
     const f = fixture();
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     await clock.advance(ttl);
     await toolStep(f.manager);
     expect(f.info.model).toEqual(origin);
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual(backup);
     await toolStep(f.manager);
     await clock.advance(ttl - 1);
@@ -5985,7 +5809,7 @@ describe('fallback restoration', () => {
   test('mid-turn preserves a manually selected fallback variant', async () => {
     const f = fixture();
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     f.info.model = { ...backup, variant: 'manual' };
     await clock.advance(ttl);
     await toolStep(f.manager);
@@ -5997,7 +5821,7 @@ describe('fallback restoration', () => {
   test('F1 queued fallback success retains attribution for the next fallback refusal', async () => {
     const f = fixture();
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     await startStep(f.manager, 'fallback-n', backup);
     await clock.advance(ttl);
     await toolStep(f.manager, 'fallback-n');
@@ -6015,7 +5839,7 @@ describe('fallback restoration', () => {
   test('F2 spent quota on the origin provider disables a later mid-turn probe', async () => {
     const f = fixture({ chain: ['primary/a', 'primary/y', 'backup/b'] });
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     await f.retry(
       { providerID: 'primary', id: 'y' },
       { message: 'usage limit reached' },
@@ -6031,7 +5855,7 @@ describe('fallback restoration', () => {
   test('mid-turn restore holds the event pump until the switch is acknowledged', async () => {
     const f = fixture();
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     await startStep(f.manager, 'before-restore', backup);
     await clock.advance(ttl);
     const applied = deferred<void>();
@@ -6056,7 +5880,7 @@ describe('fallback restoration', () => {
       });
     try {
       await applied.promise;
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(settled).toBe(false);
     } finally {
       ack.resolve();
@@ -6085,7 +5909,7 @@ describe('fallback restoration', () => {
     expect(f.info.model).toEqual(origin);
     expect(f.manager.getActiveFallback(sid)).toBeUndefined();
     expect((f.manager as any).restoredFrom.has(sid)).toBe(false);
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
     f.manager.dispose();
 
@@ -6127,7 +5951,7 @@ describe('fallback restoration', () => {
     await f.manager.handleV2Retry(event, f.switchModel);
     expect(event.decision).toEqual({ retry: true, delay: 0 });
     expect(f.info.model).toEqual(origin);
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
   });
 
@@ -6144,7 +5968,7 @@ describe('fallback restoration', () => {
     await f.manager.handleV2Retry(event, f.switchModel);
     expect(event.decision).toEqual({ retry: true, delay: 0 });
     expect(f.info.model).toEqual(origin);
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
   });
 
@@ -6187,7 +6011,7 @@ describe('fallback restoration', () => {
       },
     });
     expect((f.manager as any).restoredFrom.has(sid)).toBe(false);
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual(backup);
     await f.retry(backup, outage);
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
@@ -6197,7 +6021,7 @@ describe('fallback restoration', () => {
     const f = fixture();
     await restoreWithInFlightStep(f);
     expect(f.info.model).toEqual(origin);
-    await f.retry(origin, outage);
+    await f.startOutage();
     await f.retry(backup, outage);
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
     expect(f.switchModel).toHaveBeenCalledTimes(4);
@@ -6249,7 +6073,7 @@ describe('fallback restoration', () => {
     expect(request.body.model).toBeUndefined();
     expect(isInternalInitiatorPart(request.body.parts[0])).toBe(true);
     await f.manager.handleEvent(busy());
-    await f.retry(origin, outage);
+    await f.startOutage();
     expect(f.info.model).toEqual({ providerID: 'third', id: 'c' });
   });
 
@@ -6257,6 +6081,9 @@ describe('fallback restoration', () => {
     const f = fixture();
     await f.retry();
     await f.retry({ providerID: 'backup', id: 'b', variant: 'default' });
+    f.session.get = mock(async () => ({
+      data: { ...f.info, model: { ...f.info.model, variant: null } },
+    }));
     await f.manager.handleEvent(idle());
     expect(f.switchModel).toHaveBeenLastCalledWith(sid, origin);
     expect(f.manager.getActiveFallback(sid)).toBeUndefined();
@@ -6287,13 +6114,20 @@ describe('fallback restoration', () => {
 
   test('T3: v2 does not restore during an in-flight refusal', async () => {
     const pending = deferred<unknown>();
-    const f = fixture({ promptAsyncImpl: () => pending.promise });
-    await f.refuse();
+    const admitted = deferred<void>();
+    const f = fixture({
+      promptAsyncImpl: () => {
+        admitted.resolve();
+        return pending.promise;
+      },
+    });
+    await f.emitRefusal();
+    await admitted.promise;
     expect(f.manager.isFallbackInProgress(sid)).toBe(true);
     await f.manager.handleEvent(idle());
     expect(f.switchModel).toHaveBeenCalledTimes(1);
     pending.resolve({});
-    for (let i = 0; i < 40; i++) await Promise.resolve();
+    await f.manager.pendingRefusalOutcome(sid, 'refused');
     await f.manager.handleEvent({
       type: 'session.status',
       properties: { sessionID: sid, status: { type: 'busy' } },
@@ -6357,11 +6191,18 @@ describe('fallback restoration', () => {
     await f.manager.handleEvent(idle());
     await f.manager.handleEvent(busy());
     const pending = deferred<unknown>();
-    f.session.get = mock(() => pending.promise);
-    await f.refuse('exhausted', fallback);
+    const reading = deferred<void>();
+    f.session.get = mock(() => {
+      reading.resolve();
+      return pending.promise;
+    });
+    const restored = deferred<void>();
+    f.changed.mockImplementationOnce(() => restored.resolve());
+    await f.emitRefusal('exhausted', fallback);
+    await reading.promise;
     await f.manager.handleEvent(idle());
     pending.resolve({ data: f.info });
-    for (let i = 0; i < 40; i++) await Promise.resolve();
+    await restored.promise;
     expect(f.switchModel).toHaveBeenLastCalledWith(sid, origin);
   });
 
@@ -6427,7 +6268,7 @@ describe('fallback restoration', () => {
         resolveAgentName: (name) => (name === 'Scout' ? 'explorer' : name),
       });
       try {
-        await f.retry(origin, outage);
+        await f.startOutage();
         expect(f.info.model).toEqual(backup);
         await f.manager.handleEvent(idle());
         expect(clock.pending()).toBe(1);
@@ -6470,6 +6311,16 @@ describe('fallback restoration', () => {
     expect(f.switchModel).toHaveBeenCalledTimes(1);
     expect(f.manager.getActiveFallback(sid)).toBeUndefined();
     expect(f.manager.restoreTarget(sid)).toBeUndefined();
+  });
+
+  test('v2 does not restore over a malformed host variant', async () => {
+    const f = fixture();
+    await f.retry();
+    f.session.get = mock(async () => ({
+      data: { ...f.info, model: { ...backup, variant: 42 } },
+    }));
+    await f.manager.handleEvent(idle());
+    expect(f.switchModel).toHaveBeenCalledTimes(1);
   });
 
   test('T6b: v2 preserves a manual model with the fallback variant', async () => {
@@ -6526,7 +6377,6 @@ describe('fallback restoration', () => {
       data: { sessionID: sid, error },
     }))
       await f.manager.handleEvent(event);
-    for (let i = 0; i < 40; i++) await Promise.resolve();
     expect(f.switchModel).toHaveBeenCalledTimes(2);
 
     for (const event of mapV2EventToV1({
@@ -6535,7 +6385,6 @@ describe('fallback restoration', () => {
       data: { sessionID: sid },
     }))
       await f.manager.handleEvent(event);
-    for (let i = 0; i < 40; i++) await Promise.resolve();
     expect(f.manager.restoreTarget(sid)).toBeUndefined();
     expect(
       f.session.promptAsync.mock.calls.every(

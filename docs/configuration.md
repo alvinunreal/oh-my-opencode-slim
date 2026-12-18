@@ -524,11 +524,11 @@ through a fallback restore or landing on an exhausted primary is not itself
 fresh recovery. Request-rejected models stay excluded until the next external
 prompt even if other recovery resets occur.
 
-OpenCode 2.3 ends content-filter steps without a retry-hook call. Slim uses the
-failed-step evidence to switch and continue that same session. The host reports
-child periods; Slim adds no second completion notifier. A late model switch is
-reconciled only if the observed selection is still its source or target; a
-newer user-selected model is untouched.
+When OpenCode sends a content-filter refusal to `session.retry`, Slim can
+switch models and continue the same turn directly. Failed-step recovery remains
+available when the host ends the step without retrying. The host reports child
+periods; Slim adds no second completion notifier. A late switch is reconciled
+only when the observed selection still matches its source or target.
 
 `fallback.enabled: false` stops intervention but retains retry bookkeeping for
 live/session-applied configuration. `disabled_hooks: ["foreground-fallback"]`

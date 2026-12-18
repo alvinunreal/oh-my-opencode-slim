@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { fromNativeModel, sameEntry } from './model-selection';
 import { SessionPresetLocationMismatch } from './preset-rpc';
 import type { V2AgentRuntimeProfiles } from './runtime-profiles';
 import type { V2Context } from './types';
@@ -79,14 +80,10 @@ function modelPosition(
 ): number {
   const parsed = model.safeParse(selection);
   if (!parsed.success || !chain) return -1;
-  const { providerID, id, variant } = parsed.data;
+  const selected = fromNativeModel(parsed.data);
   // Native selection cannot distinguish identical entries. Use the last
   // occurrence so a retry never revisits the segment between duplicates.
-  return chain.findLastIndex(
-    (entry) =>
-      entry.id === `${providerID}/${id}` &&
-      (entry.variant ?? 'default') === (variant ?? 'default'),
-  );
+  return chain.findLastIndex((entry) => sameEntry(entry, selected));
 }
 
 async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal) {
@@ -748,8 +745,8 @@ export function createSessionPresets(options: {
       if (!available) return;
       await serial(id, async () => {
         check();
-        await storage().remove(key(id));
         cache.delete(id);
+        await storage().remove(key(id));
       });
     },
     async dispose() {

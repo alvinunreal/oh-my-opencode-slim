@@ -85,6 +85,7 @@ messages and other finishes do not establish recovery.
 ## Integration
 
 `src/index.ts` constructs the manager and supplies chains and runtime options.
-The v2 bridge forwards retry hooks and lifecycle events. `SessionLifecycle`
-coordinates deletion cleanup, while `getActiveFallback` exposes the confirmed
-model and provider marks to delegation routing.
+The v2 bridge uses the private `fallbackService` for policy and admission
+correlation and registers `session.retry` separately. The manager normalizes
+event payloads, handles deletion itself, and exposes the confirmed model and
+provider marks to delegation routing via `getActiveFallback`.

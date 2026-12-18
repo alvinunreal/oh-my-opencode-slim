@@ -27,6 +27,9 @@ const INBOX_TYPES = [
   'session.inbox.delivered',
   'session.inbox.cancelled',
 ] as const;
+type InboxEventType = (typeof INBOX_TYPES)[number];
+export const isV2InboxEvent = (type: string): type is InboxEventType =>
+  INBOX_TYPES.some((name) => name === type);
 
 const INPUT_TYPES = [
   'form.created',
@@ -42,7 +45,7 @@ export type V2EventSubscriptionType =
   | (typeof IDENTITY_TYPES)[number]
   | (typeof LIFECYCLE_TYPES)[number]
   | (typeof STEP_TYPES)[number]
-  | (typeof INBOX_TYPES)[number]
+  | InboxEventType
   | (typeof INPUT_TYPES)[number]
   | (typeof INTERVIEW_TEXT_TYPES)[number];
 
