@@ -92,6 +92,36 @@ afterAll(() => {
 });
 
 describe('processImageAttachments routing', () => {
+  it('saves images without decoding unrelated attachment payloads', () => {
+    const data = Buffer.alloc(4096).toString('base64');
+    const attachments = [
+      { type: 'file', mime: 'application/pdf', filename: 'report.pdf', data },
+      { type: 'media', mediaType: 'audio/mpeg', data },
+      { type: 'media', mediaType: 'application/octet-stream', data },
+    ];
+    const message = makeUserMsg([...attachments, IMG]);
+    const workDir = path.join(TEST_DIR, 'mixed-attachments');
+    const from = spyOn(Buffer, 'from');
+    try {
+      expect(
+        processImageAttachments({
+          messages: [message],
+          workDir,
+          ...AUTO,
+          modelAcceptsImages: false,
+        }),
+      ).toBe(false);
+      expect(from.mock.calls.some(([input]) => input === data)).toBe(false);
+      expect(message.parts.slice(0, attachments.length)).toEqual(attachments);
+      expect(message.parts).not.toContain(IMG);
+      const files = savedFiles(path.join(workDir, '.opencode', 'images'));
+      expect(files).toHaveLength(1);
+      expect(readFileSync(files[0])).toEqual(IMG_BYTES);
+    } finally {
+      from.mockRestore();
+    }
+  });
+
   it('recognizes inline and untyped images without decoding the full payload', () => {
     const bytes = Buffer.concat([IMG_BYTES, Buffer.alloc(2048)]);
     const data = bytes.toString('base64');
@@ -203,9 +233,9 @@ describe('processImageAttachments routing', () => {
 
     expect(processAuto([message], workDir)).toBe(false);
     expect(imagePartCount(message)).toBe(0);
-    expect(nudgeText(message)).toContain('Image saved to:');
-    expect(nudgeText(message)).toContain('@observer');
-    expect(nudgeText(message)).toContain(path.join('.opencode', 'images'));
+    expect(nudgeText(message)).toBe(
+      `[Image saved to:\n- ${path.join(workDir, '.opencode', 'images', 's1', IMG_CONTENT_NAME)}\nDelegate to @observer.]`,
+    );
     expect(readFileSync(gitignorePath(workDir), 'utf8')).toBe(IMAGES_GITIGNORE);
     expect(savedFiles(path.join(workDir, '.opencode', 'images'))).toHaveLength(
       1,
