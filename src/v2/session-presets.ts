@@ -463,6 +463,7 @@ export function createSessionPresets(options: {
     id: string,
     signal?: AbortSignal,
     explicitModel?: boolean,
+    expected?: { parentID: string; agent?: string },
   ): Promise<SessionPresetAdmission | undefined> {
     check(signal);
     if (!available) return undefined;
@@ -470,6 +471,11 @@ export function createSessionPresets(options: {
       const info = await absentWhenUnknown(id);
       if (!info) return undefined;
       check(signal);
+      if (
+        expected &&
+        (info.parentID !== expected.parentID || info.agent !== expected.agent)
+      )
+        throw new Error('Subagent resume identity changed');
       const record = await ensureTransaction(id, signal, explicitModel, info);
       return { record, identity: admissionIdentity(info) };
     });
@@ -811,20 +817,8 @@ export function wrapSessionPresetSubagent(options: {
     );
     // Unchanged teams retain manual model/fallback selections. Legacy and
     // different-agent continuations keep their existing admission behavior.
-    const revokeLaunch =
-      previous?.record?.explicitLaunch &&
-      (changed || admission.explicitModel || !sameAgent);
-    if (
-      existingID &&
-      !changed &&
-      !revokeLaunch &&
-      (admission.explicitModel || !sameAgent)
-    )
-      await options.presets.ensure(
-        existingID,
-        context.signal,
-        admission.explicitModel,
-      );
+    const updateSelection =
+      !changed && previous?.record && (admission.explicitModel || !sameAgent);
     options.presets.checkActive(context.signal);
     let adopted: SessionPresetRecord | undefined;
     let finishProfile: ((committed: boolean) => void) | undefined;
@@ -843,22 +837,19 @@ export function wrapSessionPresetSubagent(options: {
               if (existingID) {
                 if (update.sessionID !== existingID)
                   throw new Error('Subagent resume identity changed');
-                if (
-                  revokeLaunch &&
-                  previous?.record?.parentID !== context.sessionID
-                )
-                  throw new Error('Subagent resume parent changed');
                 const current = await options.presets.ensureAdmission(
                   existingID,
                   context.signal,
-                  revokeLaunch ? admission.explicitModel : undefined,
+                  updateSelection ? admission.explicitModel : undefined,
+                  updateSelection || changed
+                    ? {
+                        parentID: context.sessionID,
+                        agent:
+                          typeof args.agent === 'string' ? args.agent : agent,
+                      }
+                    : undefined,
                 );
                 if (changed && current?.record && !adopted) {
-                  if (
-                    current.identity.parentID !== context.sessionID ||
-                    current.identity.agent !== previous?.identity.agent
-                  )
-                    throw new Error('Subagent resume identity changed');
                   // Native selection is already applied. Options retain their
                   // captured inheritance origin, not an explicit override's
                   // provider (the same source used when binding a new child).

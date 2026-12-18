@@ -3371,6 +3371,20 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const fallbackBinding = (sessionID: string) =>
         sessionProfileBridge?.effectiveBinding(sessionID) ??
         sessionPresets?.peek(sessionID);
+      const readLaunch = (sessionID: string) => {
+        const record = fallbackBinding(sessionID);
+        if (!record?.parentID) return;
+        const launch = record.explicitLaunch;
+        if (launch === undefined && !record.explicitModel) return;
+        const execution = record.execution ?? record.bundle;
+        return launch && pluginAgents.has(launch.agent)
+          ? {
+              ...launch,
+              entries: execution.chains[launch.agent] ?? [],
+              enabled: execution.fallbackEnabled,
+            }
+          : (false as const);
+      };
       const switchModel = ctx.session.switchModel;
       const switchLaunch:
         | NonNullable<
@@ -3392,15 +3406,23 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               );
             }
           : undefined;
-      const pinBoundSessionChains = (sessionID: string) => {
+      const pinBoundSessionChains = (
+        sessionID: string,
+        identity?: Parameters<ForegroundFallbackManager['pinSessionChains']>[3],
+      ) => {
         const record = fallbackBinding(sessionID);
+        const parentID = identity ? identity.parentID : record?.parentID;
+        if (!parentID || (identity?.agent && !pluginAgents.has(identity.agent)))
+          return;
         const execution = record?.execution ?? record?.bundle;
-        const explicit =
-          record?.explicitLaunch !== undefined || record?.explicitModel;
+        const launch = readLaunch(sessionID);
         pinSessionChainsHook['v2.pinSessionChains']?.(
           sessionID,
-          explicit ? {} : execution?.chains,
-          explicit ? false : execution?.fallbackEnabled,
+          execution?.chains,
+          launch === undefined
+            ? execution?.fallbackEnabled
+            : !!launch && launch.enabled,
+          identity ?? { parentID },
         );
       };
       if (presetRoutingEnabled) {
@@ -3408,18 +3430,15 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         if (!presets) throw new Error('Session preset routing unavailable');
         if (presets.available)
           pinSessionChainsHook['v2.setFallbackPolicyLoader']?.(
-            presets.loadFallbackBinding,
-            (sessionID) => {
-              const record = fallbackBinding(sessionID);
-              const launch = record?.explicitLaunch;
-              if (launch === undefined && !record?.explicitModel) return;
-              const execution = record?.execution ?? record?.bundle;
-              return launch &&
-                pluginAgents.has(launch.agent) &&
-                execution?.fallbackEnabled
-                ? { ...launch, entries: execution.chains[launch.agent] ?? [] }
-                : false;
+            (sessionID, signal) => {
+              const pending = presets.loadFallbackBinding(sessionID, signal);
+              if (pending)
+                return pending.then(() => {
+                  if (!signal.aborted) pinBoundSessionChains(sessionID);
+                });
+              pinBoundSessionChains(sessionID);
             },
+            readLaunch,
             switchLaunch,
           );
         const { modelExistsInCatalog } = await import(
@@ -3503,13 +3522,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 profiles.effectiveBinding(event.sessionID) ?? admission?.record;
               // A resumed, already-profiled child may acquire an explicit
               // per-call model. Re-pin its execution policy on every admission.
-              if (
-                binding?.parentID &&
-                admission?.identity.agent &&
-                pluginAgents.has(admission.identity.agent)
-              ) {
-                pinBoundSessionChains(event.sessionID);
-              }
+              if (admission)
+                pinBoundSessionChains(event.sessionID, admission.identity);
               await profiles.ensureSessionProfile(
                 event.sessionID,
                 admission?.identity,

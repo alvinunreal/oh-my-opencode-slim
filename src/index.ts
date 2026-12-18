@@ -1685,6 +1685,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       publishChainGeneration(chains, freshRuntime, (name) =>
         runtime.hasModelSwitched(name),
       );
+      foregroundFallback?.setRetryDefault(bundle.fallbackEnabled);
       return { ok: true, profiles, projection, bundle, fallback };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -1771,6 +1772,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       sessionID: string,
       chains?: SessionTeamBundle['chains'],
       enabled?: boolean,
+      identity?: Parameters<ForegroundFallbackManager['pinSessionChains']>[3],
     ) => {
       const registered = resolvedAgentRegistry?.managedAgentConfig;
       foregroundFallback?.pinSessionChains(
@@ -1783,6 +1785,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
             )
           : chains,
         enabled,
+        identity,
       );
     },
     // v2-only extension hook: release the pin when the admission that

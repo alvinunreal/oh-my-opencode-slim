@@ -43,6 +43,7 @@ import { acquireMarketplaceLease } from '../marketplace/lease';
 import { MarketplaceStore } from '../marketplace/store';
 import { flushLoggerForTesting } from '../utils/logger';
 import { tick } from '../utils/test-timers';
+import * as configWatch from './config-watch';
 import { FRESH_DELEGATION_POLICY } from './fresh-delegation';
 import { compilePermissionPolicy } from './permissions';
 import type { SessionPresetRecord } from './session-presets';
@@ -1282,6 +1283,19 @@ describe('createV2Setup e2e', () => {
       expect(
         stored.get(`session-preset/v1/${agentlessChild}`).explicitModel,
       ).toBe(false);
+      const ordinaryBinding = stored.get(`session-preset/v1/${agentlessChild}`);
+      nativeFailure = 'switch';
+      await expect(
+        launch('agentless-rejected', 'root', {
+          agent: undefined,
+          sessionID: agentlessChild,
+          model: 'manual/agentless#low',
+        }),
+      ).rejects.toThrow('native switch failed');
+      nativeFailure = undefined;
+      expect(stored.get(`session-preset/v1/${agentlessChild}`)).toEqual(
+        ordinaryBinding,
+      );
       await launch('agentless-resume', 'root', {
         agent: undefined,
         sessionID: agentlessChild,
@@ -2019,22 +2033,32 @@ describe('createV2Setup e2e', () => {
     }
   }, 20_000);
 
-  const prepareExplicitFallbackHarness = async () => {
-    await Bun.write(
-      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
-      JSON.stringify({
-        companion: { enabled: false },
-        agents: {
-          explorer: {
-            model: [
-              { id: 'p/model', variant: 'high' },
-              { id: 'p/model', variant: 'low' },
-              'q/backup',
-            ],
-          },
-        },
-      }),
+  const prepareExplicitFallbackHarness = async (
+    explicit = true,
+    explorerModels: Array<string | { id: string; variant: string }> = [
+      { id: 'p/model', variant: 'high' },
+      { id: 'p/model', variant: 'low' },
+      'q/backup',
+    ],
+  ) => {
+    const configPath = path.join(
+      projectDir,
+      '.opencode',
+      'oh-my-opencode-slim.json',
     );
+    const writeConfig = (enabled: boolean) =>
+      Bun.write(
+        configPath,
+        JSON.stringify({
+          companion: { enabled: false },
+          fallback: { enabled, maxRetries: 1 },
+          agents: {
+            orchestrator: { model: ['p/root-model', 'q/root-backup'] },
+            explorer: { model: explorerModels },
+          },
+        }),
+      );
+    await writeConfig(true);
     const { ctx, calls } = makeMockV2Context(projectDir);
     const identities = new Map<string, any>([
       [
@@ -2043,7 +2067,7 @@ describe('createV2Setup e2e', () => {
           id: 'root',
           directory: projectDir,
           agent: 'orchestrator',
-          model: { providerID: 'native', id: 'root-model' },
+          model: { providerID: 'p', id: 'root-model' },
         },
       ],
     ]);
@@ -2118,15 +2142,18 @@ describe('createV2Setup e2e', () => {
     const dispose = async () => {
       await cleanup();
     };
-    try {
-      await calls.activatePlugins();
+    const admit = async (sessionID: string) => {
       const promptHook = calls.promptHookCb;
       if (!promptHook) throw new Error('prompt hook not registered');
       await promptHook({
-        sessionID: 'root',
-        messageID: 'root-first',
-        prompt: { text: 'start' },
+        sessionID,
+        messageID: `resume-${sessionID}`,
+        prompt: { text: 'resume' },
       });
+    };
+    try {
+      await calls.activatePlugins();
+      await admit('root');
       const call = {
         tool: 'subagent',
         sessionID: 'root',
@@ -2135,7 +2162,7 @@ describe('createV2Setup e2e', () => {
           agent: 'explorer',
           prompt: 'work',
           background: false,
-          model: 'p/model#high',
+          ...(explicit ? { model: 'p/model#high' } : {}),
         },
       };
       if (!calls.toolBeforeCb)
@@ -2152,6 +2179,8 @@ describe('createV2Setup e2e', () => {
         identities,
         switches,
         childID,
+        admit,
+        writeConfig,
         readRecord: async () => {
           const record = (await ctx.storage?.get(
             `session-preset/v1/${childID}`,
@@ -2177,6 +2206,157 @@ describe('createV2Setup e2e', () => {
       throw error;
     }
   };
+
+  test('a cold ordinary child retry uses its enabled execution bundle instead of the disabled live default', async () => {
+    const harness = await prepareExplicitFallbackHarness(false);
+    try {
+      expect((await harness.readRecord()).explicitModel).toBe(false);
+      await Bun.write(
+        path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          companion: { enabled: false },
+          fallback: { enabled: false },
+          agents: { explorer: { model: ['other/a', 'other/b'] } },
+        }),
+      );
+      await harness.recreate();
+      await harness.retry({
+        sessionID: harness.childID,
+        agent: 'explorer',
+        model: { providerID: 'p', id: 'model', variant: 'high' },
+        error: { type: 'provider.content-filter', message: 'content filter' },
+        decision: { retry: false },
+      });
+      expect(harness.switches.at(-1)).toEqual({
+        sessionID: harness.childID,
+        model: { providerID: 'p', id: 'model', variant: 'low' },
+      });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('explicit fallback advances on a free-tier limit and honors the budget for an incomplete stream', async () => {
+    const harness = await prepareExplicitFallbackHarness(true, [
+      { id: 'p/model', variant: 'high' },
+      { id: 'p/model', variant: 'low' },
+      'p/paid',
+      'q/backup',
+    ]);
+    try {
+      await harness.retry({
+        sessionID: harness.childID,
+        agent: 'explorer',
+        model: { providerID: 'p', id: 'model', variant: 'high' },
+        error: {
+          type: 'provider.free-limit',
+          message: 'The usage limit has been reached',
+        },
+        decision: { retry: true },
+      });
+      expect((await harness.readRecord()).explicitLaunch).toMatchObject({
+        start: 2,
+      });
+      expect(harness.switches.at(-1)).toEqual({
+        sessionID: harness.childID,
+        model: { providerID: 'p', id: 'paid' },
+      });
+      const incomplete = {
+        sessionID: harness.childID,
+        agent: 'explorer',
+        model: { providerID: 'p', id: 'paid' },
+        error: {
+          type: 'provider.invalid-output',
+          message: 'OpenAI Chat stream ended without finish_reason',
+        },
+      };
+      await harness.retry({ ...incomplete, decision: { retry: true } });
+      expect(harness.switches).toHaveLength(1);
+      await harness.retry({
+        ...incomplete,
+        error: {
+          ...incomplete.error,
+          message: 'Mistral Chat stream ended without finish_reason',
+        },
+        decision: { retry: true },
+      });
+      expect((await harness.readRecord()).explicitLaunch).toMatchObject({
+        start: 3,
+      });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('live reload preserves the root’s retry budget and a resumed child skips its parent’s down provider', async () => {
+    let refresh: (() => Promise<void>) | undefined;
+    const watcher = spyOn(
+      configWatch,
+      'watchPluginConfigFiles',
+    ).mockImplementation(({ onChanged }) => {
+      refresh = async () => {
+        await onChanged(new AbortController().signal);
+      };
+      return { dispose: async () => {} };
+    });
+    try {
+      const harness = await prepareExplicitFallbackHarness();
+      try {
+        if (!refresh) throw new Error('profile refresh not registered');
+        const rootError = {
+          sessionID: 'root',
+          agent: 'orchestrator',
+          model: { providerID: 'p', id: 'root-model' },
+          error: { type: 'provider.transport', message: 'socket hang up' },
+        };
+        await harness.retry({ ...rootError, decision: { retry: true } });
+        expect(harness.switches).toEqual([]);
+        await harness.writeConfig(false);
+        await refresh();
+        await harness.retry({ ...rootError, decision: { retry: false } });
+        expect(harness.switches).toEqual([]);
+        await Bun.write(
+          path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+          '{',
+        );
+        await expect(refresh()).rejects.toThrow();
+        await harness.retry({ ...rootError, decision: { retry: false } });
+        expect(harness.switches).toEqual([]);
+        await harness.writeConfig(true);
+        await refresh();
+        await harness.retry({ ...rootError, decision: { retry: true } });
+        expect(harness.switches).toEqual([
+          { sessionID: 'root', model: { providerID: 'q', id: 'root-backup' } },
+        ]);
+
+        const sessionID = 'historical-child';
+        const model = { providerID: 'p', id: 'model', variant: 'high' };
+        harness.identities.set(sessionID, {
+          id: sessionID,
+          directory: projectDir,
+          parentID: 'root',
+          agent: 'explorer',
+          model,
+        });
+        await harness.admit(sessionID);
+        await harness.retry({
+          sessionID,
+          agent: 'explorer',
+          model,
+          error: { type: 'provider.content-filter', message: 'blocked' },
+          decision: { retry: false },
+        });
+        expect(harness.switches.at(-1)).toEqual({
+          sessionID,
+          model: { providerID: 'q', id: 'backup' },
+        });
+      } finally {
+        await harness.dispose();
+      }
+    } finally {
+      watcher.mockRestore();
+    }
+  });
 
   test('an explicit subagent launch advances same-model variants and cold-recovers its launch position', async () => {
     const harness = await prepareExplicitFallbackHarness();
