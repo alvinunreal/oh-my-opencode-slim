@@ -2967,6 +2967,28 @@ describe('isFailoverError', () => {
     ).toBe(true);
   });
 
+  test('matches relay 404 with status under data.response and message in the body', () => {
+    expect(
+      isFailoverError({
+        data: {
+          response: { status: 404 },
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      }),
+    ).toBe(true);
+  });
+
+  test('matches "Resource not found" with trailing model detail', () => {
+    expect(
+      isFailoverError({
+        status: 404,
+        message: 'Resource not found: relay/model-a',
+      }),
+    ).toBe(true);
+  });
+
   test('returns false for 404 or "Resource not found" without both signals', () => {
     expect(isFailoverError({ status: 404, message: 'Not Found' })).toBe(false);
     expect(isFailoverError({ message: 'Resource not found' })).toBe(false);
