@@ -1228,10 +1228,17 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     setNativeMcpReader(reader) {
       nativeMcpReader = reader;
     },
-    async verifyMarketplaceDependencies() {
+    async verifyMarketplaceDependencies(agent) {
       if (selectedMarketplacePackageIds.length === 0) return;
-      const requirements =
-        registryBridge.requireRegistry().marketplaceRequiredDependencies;
+      const registry = registryBridge.requireRegistry();
+      const selectedPackage = registry.marketplacePackages.find(
+        ({ runtimeName }) =>
+          runtimeName === agent || registry.identities[runtimeName] === agent,
+      );
+      if (!selectedPackage) return;
+      const requirements = registry.marketplaceRequiredDependencies.filter(
+        ({ packageId }) => packageId === selectedPackage.id,
+      );
       const needsSkills = requirements.some(({ skills }) => skills.length > 0);
       const needsMcps = requirements.some(({ mcps }) => mcps.length > 0);
       if (!needsSkills && !needsMcps) return;

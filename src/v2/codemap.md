@@ -43,7 +43,9 @@ keeps no child-job ledger or secondary completion path.
   frozen for a generation. Native OpenCode `skill.use`/`mcp.use` policies and
   `agents.<id>.permissions` rules remain the user controls for Skill/MCP access;
   role defaults precede those native rules; Marketplace manifest ceilings still
-  cap package agents. Foreign agents
+  cap package agents. Per-request dependency checks use the requesting package's
+  canonical/display identity; a missing dependency does not block ordinary or
+  other package agents. Foreign agents
   keep their native configuration. Startup and refreshed profiles share config
   snapshots; a failed refresh retains the last valid state. Marketplace reports
   desired/live differences, not a claimed host reload. A native reload creates

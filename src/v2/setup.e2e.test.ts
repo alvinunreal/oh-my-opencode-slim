@@ -4316,6 +4316,7 @@ describe('createV2Setup e2e', () => {
       JSON.stringify({
         companion: { enabled: false },
         disabled_hooks: ['chat-headers'],
+        backgroundJobs: { mode: 'off' },
         preset: 'marketplace-test',
         presets: {
           'marketplace-test': { marketplace: { agents: ['team/skills'] } },
@@ -4323,7 +4324,17 @@ describe('createV2Setup e2e', () => {
       }),
     );
     const { ctx, calls } = makeMockV2Context(projectDir);
-    ctx.session.update = async () => {};
+    const session = {
+      id: 'ses_skill_dependency',
+      parentID: 'ses_parent',
+      directory: projectDir,
+      agent: 'skill-user',
+    };
+    ctx.session.get = async ({ sessionID }) =>
+      sessionID === session.id
+        ? session
+        : { id: sessionID, directory: projectDir, agent: 'orchestrator' };
+    ctx.session.update = async (input) => Object.assign(session, input);
     let skillReads = 0;
     let mcpReads = 0;
     (ctx.mcp as unknown as { list: () => Promise<unknown> }).list =
@@ -4365,14 +4376,26 @@ describe('createV2Setup e2e', () => {
       expect(calls.skillAdds.map(({ id }) => id)).toContain('deepwork');
       await calls.activatePlugins();
       expect(calls.modelRequestHookCb).toBeDefined();
+      await calls.promptHookCb?.({
+        sessionID: session.id,
+        messageID: 'msg_skill_dependency',
+        prompt: { text: 'Use the package skills.' },
+      });
       const request = {
-        sessionID: 'ses_resume',
-        agent: 'orchestrator',
+        sessionID: session.id,
+        agent: 'skill-user',
         model: { id: 'model', providerID: 'provider' },
         kind: 'primary',
         headers: {},
         body: {},
       };
+      const unrelated = {
+        ...request,
+        sessionID: 'ses_resume',
+        agent: 'orchestrator',
+      };
+      await calls.modelRequestHookCb?.(unrelated);
+      expect(skillReads).toBe(0);
       await calls.modelRequestHookCb?.(request);
       expect(skillReads).toBe(1);
       expect(mcpReads).toBe(0);
@@ -4381,8 +4404,14 @@ describe('createV2Setup e2e', () => {
       await expect(calls.modelRequestHookCb?.(request)).rejects.toThrow(
         'team/skills',
       );
+      await calls.modelRequestHookCb?.(unrelated);
+      expect(skillReads).toBe(2);
       expect(mcpReads).toBe(0);
       inventory = undefined;
+      await expect(calls.modelRequestHookCb?.(request)).rejects.toThrow(
+        'Could not verify the native skill inventory',
+      );
+      await calls.modelRequestHookCb?.(unrelated);
       const inspect = calls.toolAdds.find(
         (item) => item.name === 'marketplace_inspect',
       );
@@ -4399,87 +4428,156 @@ describe('createV2Setup e2e', () => {
     }
   });
 
-  test('marketplace MCP dependencies check the final native inventory before model requests', async () => {
-    new MarketplaceStore({ pluginVersion: '2.2.25' }).install({
-      manifest: {
-        schemaVersion: 2,
-        id: 'team/mcp-dependency',
-        version: '1.0.0',
-        displayName: 'MCP dependency user',
-        description: 'MCP dependency fixture',
-        agentName: 'mcp-dependency-user',
-        prompt: 'Use the required MCP.',
-        skills: [],
-        mcps: ['package-mcp'],
-        tools: ['read'],
-        author: { name: 'Test' },
-        tags: [],
-        license: 'MIT',
-        compatibility: { plugin: '>=2.0.0' },
-        model: { source: 'explicit', candidates: ['provider/model'] },
-        routing: {
-          description: 'MCP dependency user',
-          when: 'Testing MCP dependencies',
-          keywords: ['mcp'],
-        },
-      } as never,
-    });
+  test('marketplace dependency checks isolate packages and ordinary agents', async () => {
+    const store = new MarketplaceStore({ pluginVersion: '2.2.25' });
+    for (const [id, agent, mcp] of [
+      ['team/mcp-dependency', 'mcp-dependency-user', 'package-mcp'],
+      ['team/healthy', 'healthy-user', 'healthy-mcp'],
+    ]) {
+      store.install({
+        manifest: {
+          schemaVersion: 2,
+          id,
+          version: '1.0.0',
+          displayName: agent,
+          description: 'MCP dependency fixture',
+          agentName: agent,
+          prompt: 'Use the required MCP.',
+          skills: [],
+          mcps: [mcp],
+          tools: ['read'],
+          author: { name: 'Test' },
+          tags: [],
+          license: 'MIT',
+          compatibility: { plugin: '>=2.0.0' },
+          model: { source: 'explicit', candidates: ['provider/model'] },
+          routing: {
+            description: agent,
+            when: 'Testing MCP dependencies',
+            keywords: ['mcp'],
+          },
+        } as never,
+      });
+    }
     await Bun.write(
       path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
       JSON.stringify({
         companion: { enabled: false },
+        backgroundJobs: { mode: 'off' },
         disabled_hooks: ['chat-headers'],
+        agents: {
+          'mcp-dependency-user': { displayName: 'McpDependent' },
+          'healthy-user': { displayName: 'HealthyPackage' },
+        },
         preset: 'marketplace-mcp-test',
         presets: {
           'marketplace-mcp-test': {
-            marketplace: { agents: ['team/mcp-dependency'] },
+            marketplace: { agents: ['team/mcp-dependency', 'team/healthy'] },
           },
         },
       }),
     );
     const { ctx, calls } = makeMockV2Context(projectDir, true, {
-      mcpInventory: [['package-mcp', { type: 'local' }]],
+      mcpInventory: [
+        ['package-mcp', { type: 'local' }],
+        ['healthy-mcp', { type: 'local' }],
+      ],
     });
-    ctx.session.update = async () => {};
+    const sessions = new Map<string, Record<string, unknown>>();
+    ctx.session.get = async ({ sessionID }) => sessions.get(sessionID);
+    ctx.session.update = async ({ sessionID, ...fields }) => {
+      const session = sessions.get(sessionID);
+      if (!session) throw new Error('Unknown session');
+      Object.assign(session, fields);
+    };
     let mcpReads = 0;
-    let nativeInventory: Array<Record<string, unknown>> = [
+    let nativeInventory: Array<Record<string, unknown>> | undefined = [
       { name: 'package-mcp', status: { status: 'connected' } },
+      { name: 'healthy-mcp', status: { status: 'connected' } },
     ];
     (ctx.mcp as unknown as { list: () => Promise<unknown> }).list =
       async () => {
         mcpReads++;
+        if (!nativeInventory) throw new Error('inventory unavailable');
         return { data: nativeInventory };
       };
+    const skillList = jest.fn(async () => {
+      throw new Error('MCP-only packages must not read the skill inventory');
+    });
+    ctx.skill.list = skillList;
 
     const cleanup = await createV2Setup()(ctx);
     try {
       await calls.activatePlugins();
-      expect(calls.modelRequestHookCb).toBeDefined();
-      const request = {
-        sessionID: 'ses_mcp_dependency',
-        agent: 'orchestrator',
+      const request = (agent: string) => ({
+        sessionID: `ses_${agent}`,
+        agent,
         model: { id: 'model', providerID: 'provider' },
         kind: 'primary',
         headers: {},
         body: {},
-      };
-      await calls.modelRequestHookCb?.(request);
-      expect(mcpReads).toBe(1);
+      });
+      for (const agent of [
+        'orchestrator',
+        'foreign-agent',
+        'mcp-dependency-user',
+        'McpDependent',
+        'healthy-user',
+        'HealthyPackage',
+      ]) {
+        sessions.set(`ses_${agent}`, {
+          id: `ses_${agent}`,
+          directory: projectDir,
+          ...(['orchestrator', 'foreign-agent'].includes(agent)
+            ? {}
+            : { parentID: 'ses_orchestrator' }),
+          agent,
+        });
+        await calls.promptHookCb?.({
+          sessionID: `ses_${agent}`,
+          messageID: `msg_${agent}`,
+          prompt: { text: 'Use this agent.' },
+        });
+        await calls.modelRequestHookCb?.(request(agent));
+      }
+      const initialMcpReads = mcpReads;
+      expect(skillList).not.toHaveBeenCalled();
 
-      nativeInventory = [
-        { name: 'package-mcp', status: { status: 'disabled' } },
-      ];
-      await expect(calls.modelRequestHookCb?.(request)).rejects.toThrow(
-        'team/mcp-dependency: MCP package-mcp',
-      );
+      for (const unavailable of [
+        [{ name: 'package-mcp', status: { status: 'disabled' } }],
+        [],
+      ]) {
+        nativeInventory = [{ name: 'healthy-mcp' }, ...unavailable];
+        for (const agent of ['orchestrator', 'foreign-agent']) {
+          for (const kind of ['primary', 'compaction', 'title', 'generate']) {
+            const before = mcpReads;
+            await calls.modelRequestHookCb?.({ ...request(agent), kind });
+            expect(mcpReads).toBe(before);
+          }
+        }
+        for (const agent of ['healthy-user', 'HealthyPackage']) {
+          await calls.modelRequestHookCb?.(request(agent));
+        }
+        for (const agent of ['mcp-dependency-user', 'McpDependent']) {
+          for (const kind of ['primary', 'compaction', 'title', 'generate']) {
+            await expect(
+              calls.modelRequestHookCb?.({ ...request(agent), kind }),
+            ).rejects.toThrow('team/mcp-dependency: MCP package-mcp');
+          }
+        }
+      }
+      nativeInventory = undefined;
+      await expect(
+        calls.modelRequestHookCb?.(request('mcp-dependency-user')),
+      ).rejects.toThrow('Could not verify the native MCP inventory');
+      const before = mcpReads;
+      await calls.modelRequestHookCb?.(request('orchestrator'));
+      expect(mcpReads).toBe(before);
 
-      nativeInventory = [];
-      await expect(calls.modelRequestHookCb?.(request)).rejects.toThrow(
-        'team/mcp-dependency: MCP package-mcp',
-      );
-
-      nativeInventory = [{ name: 'package-mcp' }];
-      await calls.modelRequestHookCb?.(request);
+      nativeInventory = [{ name: 'package-mcp' }, { name: 'healthy-mcp' }];
+      await calls.modelRequestHookCb?.(request('mcp-dependency-user'));
+      expect(initialMcpReads).toBe(4);
+      expect(skillList).not.toHaveBeenCalled();
     } finally {
       await cleanup();
     }

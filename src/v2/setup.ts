@@ -3100,7 +3100,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     event.agent,
                   );
                 }
-                await registryBridge.verifyMarketplaceDependencies();
+                await registryBridge.verifyMarketplaceDependencies(event.agent);
               }
               await headers?.(event);
             },

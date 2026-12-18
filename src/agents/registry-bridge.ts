@@ -7,7 +7,7 @@ export interface RegistryFactoryBridge {
   readonly hasSelectedMarketplaceAgents: boolean;
   setNativeSkillReader(reader: () => Promise<readonly string[]>): void;
   setNativeMcpReader(reader: () => Promise<readonly string[]>): void;
-  verifyMarketplaceDependencies(): Promise<void>;
+  verifyMarketplaceDependencies(agent: string): Promise<void>;
   /** Resolve management state on demand; absent when Marketplace is disabled. */
   readonly getMarketplaceService?: () => Promise<
     Pick<MarketplaceService, 'status' | 'requestReload'>

@@ -153,9 +153,12 @@ Declare native permissions separately in `opencode.json[c]`:
 Marketplace packages still see only Skill and MCP capabilities declared by their
 manifest; native permission rules can narrow the package ceiling but cannot
 expand it. If a global policy removes a manifest-required dependency from the
-native inventory, model requests to that package are rejected. The removed
-`skills`, `skills_add`, `skills_remove`, `skills_include_local` and `mcps`
-fields are dropped with warnings; use the native rules above.
+native inventory, model requests to that package are rejected, including its
+display-name alias. After registry finalization, each request checks only its
+package's requirements; ordinary agents and other packages remain usable, so
+Marketplace management can repair the selection. The removed `skills`, `skills_add`, `skills_remove`,
+`skills_include_local` and `mcps` fields are dropped with warnings; use the
+native rules above.
 
 Local skill and MCP rules do **not** expand the marketplace package's
 core-tool permissions. Effective native rules can further restrict grants,
