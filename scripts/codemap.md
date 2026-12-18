@@ -43,12 +43,6 @@ Maintain repository-level build, packaging, and release validation automation. G
     consistency offline; does not need the native checkout or release tags.
   - Requires the complete supported release-asset set and valid SHA-256 digests.
   - Runs from `prepublishOnly` so npm publish fails closed on stale Companion metadata.
-- `verify-v2-native-lifecycle.ts`
-  - Builds temporary OpenCode environment (bin from bun add opencode-ai), mounts the plugin tarball,
-    launches opencode serve, and probes http://127.0.0.1:<port>/global/health.
-  - Uses OPENCODE_SMOKE_VERSION when set so scheduled CI can test the pinned supported host and latest-host canary;
-    defaults to latest for local and release smoke runs.
-  - Captures logs and fails on failed to load plugin and cannot find module patterns.
 - `benchmark-opencode-cache.ts`
   - Executes baseline provider runs and benchmarks cache-hit rates across multiple scenarios.
   - Reports per-provider cache effectiveness: ratios of cache reads to total requests, identifies plateaus
@@ -79,7 +73,7 @@ Maintain repository-level build, packaging, and release validation automation. G
   - Separates Node coverage runs (evaluated module/byte totals) from timing samples; timing reports CPU/heap/code stats.
   - Fails verify mode when the fully disabled baseline no longer loads strictly fewer package bytes than the cold-gated controls.
 - `verify-v2-native-lifecycle.ts`
-  - Packed-artifact, headless OpenCode verification over a deterministic local model stub. The default pin is 2.4.3; `V2_LIFECYCLE_HOST` selects the binary and `V2_LIFECYCLE_HOST_VERSION` overrides the asserted version (e.g. 2.5.0). On hosts 2.6.0+, the off-mode Observer case also verifies native Build → Explorer → Observer → image read without a configured depth override. It captures provider output for native Orchestrator prompt overrides and verbatim text across alias delegation.
+  - Packed-artifact, headless OpenCode verification with a deterministic local model stub. The default pin is 2.6.0; `V2_LIFECYCLE_HOST` selects the binary and `V2_LIFECYCLE_HOST_VERSION` sets the asserted supported version. The off-mode Observer case verifies native Build → Slim Explorer → Observer → image read with host-default depth. It also checks prompt overrides and literal text across alias delegation.
   - Covers default/native/off background child lifecycles, permission status/reply, restart recovery, explicit-managed startup rejection,
     and content-filter refusal continuation with host-owned per-period reports and no duplicate Slim completion.
   - Council proof holds three provider responses, invokes synthesis early, and releases seats across native completion barriers. It checks no synthesis at 0/1/2 terminal seats, one complete synthesis at 3, all-unusable refusal, mixed success/failure, and parent cancellation without cancelling seats.

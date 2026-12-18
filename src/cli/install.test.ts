@@ -6,10 +6,10 @@ test('installer accepts unknown preview versions but rejects old releases', () =
   expect(checkOpenCodeInstalled({ ...host, version: 'opencode vlocal' })).toBe(
     true,
   );
-  expect(checkOpenCodeInstalled({ ...host, version: 'opencode v2.4.2' })).toBe(
+  expect(checkOpenCodeInstalled({ ...host, version: 'opencode v2.5.9' })).toBe(
     false,
   );
-  expect(checkOpenCodeInstalled({ ...host, version: 'opencode v2.4.3' })).toBe(
+  expect(checkOpenCodeInstalled({ ...host, version: 'opencode v2.6.0' })).toBe(
     true,
   );
 });

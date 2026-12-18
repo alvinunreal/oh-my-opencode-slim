@@ -80,7 +80,7 @@ This codemap covers the plugin repository itself and excludes the nested `openco
    - Prompt content is injected only through the cache-safe helpers in `src/hooks/cache-safe-injection.ts` so provider prompt-cache prefixes stay byte-stable.
 
 3. **Delegated execution**
-   - On V2, OpenCode 2.3+ owns native background child execution, same-session continuation, steering, Job persistence, completion delivery, and restart recovery. The plugin registers exact-ID `task_status`/`task_cancel`/`task_reply` and child `task_report`; it reads host sessions on demand, keeps no child-job ledger, and adds no second completion message.
+   - OpenCode 2.6.0+ owns native background child execution, same-session continuation, steering, Job persistence, completion delivery, and restart recovery. The plugin registers exact-ID `task_status`/`task_cancel`/`task_reply` and child `task_report`; it reads host sessions on demand, keeps no child-job ledger, and adds no second completion message.
    - The TUI client (`src/tui.ts` → `src/multiplexer/client/`) optionally mirrors those sessions into tmux, Zellij, Herdr, Rex, cmux-tui, kitty, WezTerm, or Orca panes/surfaces; each client anchors new panes to its own pane resolved from the client environment at spawn time (never a shared registry).
    - Results flow back into the parent session through notifications/output polling.
 

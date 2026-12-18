@@ -162,7 +162,7 @@ bun run build
 
 ### Getting Started
 
-Slim requires OpenCode **2.4.3 or newer**. OpenCode delivers subagent completions to the parent. Slim removed its five-minute idle TODO reminder. See the [upgrade guide](docs/installation.md#upgrading) for the host update and configuration changes.
+Slim requires **OpenCode 2.6.0 or newer**. See the [upgrade guide](docs/installation.md#upgrading).
 
 The installer generates both OpenAI and OpenCode Go presets, with OpenAI active by default.
 
@@ -653,7 +653,7 @@ activation, and update flow.
 > **Why a separate agent?** If your Orchestrator model is not multimodal, enable Observer to handle images, screenshots, and other visual files. Observer is disabled by default and gives the Orchestrator a dedicated multimodal reader without forcing you to change your main reasoning model. Set `disabled_agents: []` and an `observer` model in your configuration. The bundled `opencode-go` install preset does this automatically because its GLM Orchestrator is not multimodal. Omitting `image_routing` preserves existing conditional Observer behavior. `"auto"` is capability-aware: models that accept image input keep attachments inline for native vision; non-vision chains get attachments saved under `.opencode/images/<session>/` with a delegation nudge by path. `"direct"` always keeps image parts inline. Saved workspace images are not automatically deleted. Remove the whole `.opencode/images/` directory or a single session subdirectory manually when no longer needed (references in old conversations then stop resolving); images from session-less messages are saved at the top level.
 
 > [!TIP]
-> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) read visual files directly when they can and can delegate to `@observer` when they need help. OpenCode v2.6.0+ allows two levels of subagents by default, so this needs no override. OpenCode v2.4.3–2.5.x needs `"experimental": { "subagent_depth": 2 }` in opencode config for the extra hop. OMOS still scopes these agents to Observer-only delegation when Observer is enabled. Fixer and observer stay non-spawning by design; the council synthesizer can inspect repository evidence with read-only tools but cannot write, run shell commands, or delegate.
+> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) can read images directly or delegate only to `@observer` when enabled. OpenCode 2.6.0+ defaults to two levels of subagents; no depth override is needed. Fixer, Observer and the Council synthesizer cannot spawn subagents.
 
 <table>
   <tr>

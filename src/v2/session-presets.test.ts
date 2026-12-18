@@ -81,6 +81,15 @@ function storageKey(id: string) {
   return `session-preset/v1/${id}`;
 }
 
+/** The OpenCode 2.6 promise adapter's public SessionNotFoundError shape. */
+function publicSessionNotFound(sessionID: string) {
+  return Object.assign(new Error(`Session not found: ${sessionID}`), {
+    name: 'SessionNotFoundError',
+    _tag: 'SessionNotFoundError',
+    sessionID,
+  });
+}
+
 describe('ensureAdmission', () => {
   test('returns record + precise identity from one identity read and one KV lookup', async () => {
     const h = makeHarness();
@@ -224,12 +233,7 @@ describe('ensureAdmission', () => {
     });
     h.setGetResponse((input: { sessionID: string }) =>
       input.sessionID === 'root-1'
-        ? Promise.reject(
-            Object.assign(new Error(''), {
-              _tag: 'Session.NotFoundError',
-              sessionID: 'root-1',
-            }),
-          )
+        ? Promise.reject(publicSessionNotFound('root-1'))
         : {
             data: {
               id: 'child-1',
@@ -315,13 +319,8 @@ describe('ensureAdmission', () => {
 
   test('a continuation the host does not know reports absence, not a failure', async () => {
     const h = makeHarness();
-    // The host's tagged not-found carries an EMPTY message; surfacing it as
-    // the tool rejection is the empty "tool.execution" error this guards.
-    const notFound = Object.assign(new Error(''), {
-      _tag: 'Session.NotFoundError',
-      sessionID: 'ses_unused',
-    });
-    h.setGetResponse(Promise.reject(notFound));
+    // Advisory lookup must let the native host own its missing-ID refusal.
+    h.setGetResponse(Promise.reject(publicSessionNotFound('ses_unused')));
     // Absent identity, so the caller keeps its own agent and the host's own
     // lookup owns the refusal wording.
     expect(await h.presets.ensureAdmission('ses_unused')).toBeUndefined();
@@ -342,11 +341,7 @@ describe('ensureAdmission', () => {
 
   test('a snapshot/model re-pin for an unknown continuation stays absent instead of failing', async () => {
     const h = makeHarness();
-    const notFound = Object.assign(new Error(''), {
-      _tag: 'Session.NotFoundError',
-      sessionID: 'ses_unused',
-    });
-    h.setGetResponse(Promise.reject(notFound));
+    h.setGetResponse(Promise.reject(publicSessionNotFound('ses_unused')));
     expect(await h.presets.ensure('ses_unused')).toBeUndefined();
     expect([...h.storage.keys()]).toEqual([]);
   });
@@ -372,18 +367,11 @@ describe('ensureAdmission', () => {
 
   test('strict bindChild rejects an unknown child with the host not-found', async () => {
     const h = makeHarness();
-    h.setGetResponse(
-      Promise.reject(
-        Object.assign(new Error(''), {
-          _tag: 'Session.NotFoundError',
-          sessionID: 'ses_unused',
-        }),
-      ),
-    );
+    h.setGetResponse(Promise.reject(publicSessionNotFound('ses_unused')));
     // bindChild is strict: the parent link is verified, never inferred.
     await expect(
       h.presets.bindChild('ses_unused', 'root-1', BUNDLE),
-    ).rejects.toMatchObject({ _tag: 'Session.NotFoundError' });
+    ).rejects.toMatchObject({ _tag: 'SessionNotFoundError' });
     expect([...h.storage.keys()]).toEqual([]);
   });
 });
