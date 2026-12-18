@@ -31,7 +31,8 @@ server-side sidebar recorder: no state-file writes or parent-hydration
 also leaves the sidebar-state implementation unloaded; enabled sidebars retain
 the same file locking, batching and activity semantics.
 `disabled_tools: ["webfetch"]` skips the enhanced implementation. Even when
-enabled, its JSDOM parser stays unloaded until HTML extraction is requested.
+enabled, its HTML extraction stack (JSDOM, Readability, Turndown) stays
+unloaded until HTML extraction is requested.
 Companion request detection keeps its 250ms interval; its config refresh is a
 separate once-per-second duty.
 
