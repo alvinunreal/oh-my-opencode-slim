@@ -127,8 +127,8 @@ export type SessionTeamAdmission = {
   bundle: SessionTeamBundle | null;
   explicitModel: boolean;
   inheritedProviderID?: string;
-  /** Native continuation selection, captured from the direct parent's team. */
-  model?: string;
+  /** Uses captured routing, checking the catalog only if adopting a team. */
+  resolveResumeModel?: () => Promise<string | undefined>;
   /** No catalog-compatible override: keep the host's choice for a new child. */
   preserveNativeModel?: true;
   /** Parent binding provenance; absent legacy bindings are explicit. */
@@ -819,15 +819,18 @@ export function wrapSessionPresetSubagent(options: {
     const updateSelection =
       !changed && previous?.record && (admission.explicitModel || !sameAgent);
     options.presets.checkActive(context.signal);
+    let resumeModel: string | undefined;
+    if (changed && !admission.explicitModel && admission.resolveResumeModel) {
+      resumeModel = await admission.resolveResumeModel();
+      options.presets.checkActive(context.signal);
+    }
     let adopted: SessionPresetRecord | undefined;
     let finishProfile: ((committed: boolean) => void) | undefined;
     let submitted = false;
     let committed = false;
     try {
       const result = await options.execute(
-        changed && !admission.explicitModel && admission.model
-          ? { ...args, model: admission.model }
-          : input,
+        resumeModel ? { ...args, model: resumeModel } : input,
         {
           ...context,
           progress: async (update: Record<string, unknown>) => {

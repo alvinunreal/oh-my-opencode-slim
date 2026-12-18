@@ -1360,7 +1360,7 @@ describe('createV2Setup e2e', () => {
       // Same-ID continuation installs B before the real prompt/context hooks,
       // while KV still contains A. The parent's before-hook intention wins
       // even if another Apply lands before execute starts.
-      (ctx as any).model = {
+      const modelDomain = {
         list: async () => ({
           data: [
             { providerID: 'test', id: 'a', variants: [{ id: 'high' }] },
@@ -1395,6 +1395,8 @@ describe('createV2Setup e2e', () => {
           ],
         }),
       };
+      (ctx as any).model = modelDomain;
+      const modelList = spyOn(modelDomain, 'list');
       // Native running is already a successful submission. A later KV error
       // must report failure without discarding the running child's B inference.
       const beforeFailedCommit = structuredClone(
@@ -1520,8 +1522,10 @@ describe('createV2Setup e2e', () => {
           background: true,
         },
       };
+      modelList.mockClear();
       await calls.toolBeforeCb?.(continuation);
       expect((continuation.input as any).model).toBeUndefined();
+      expect(modelList).not.toHaveBeenCalled();
       await rpc.apply(
         { sessionID: 'root', presetName: 'A' },
         { signal: new AbortController().signal },
@@ -1555,6 +1559,7 @@ describe('createV2Setup e2e', () => {
         id: continuation.id,
         signal: new AbortController().signal,
         progress: async () => {
+          expect(modelList).toHaveBeenCalledTimes(1);
           expect(identities.get('ses_child-1').model).toEqual({
             providerID: 'test',
             id: 'b',
@@ -1648,9 +1653,11 @@ describe('createV2Setup e2e', () => {
       const beforeResumeRetry = switches.length;
       await retry('ses_child-1', 'manual', 'resumed');
       expect(switches).toHaveLength(beforeResumeRetry);
+      modelList.mockClear();
       await launch('fallback-resume-call', 'root', {
         sessionID: 'ses_child-1',
       });
+      expect(modelList).not.toHaveBeenCalled();
       expect(stored.get('session-preset/v1/ses_child-1').explicitModel).toBe(
         true,
       );

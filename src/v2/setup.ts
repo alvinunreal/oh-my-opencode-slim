@@ -3859,7 +3859,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           const after = v1Hooks['tool.execute.after'] as
             | ((i: unknown, o: unknown) => Promise<void>)
             | undefined;
-          const resolveDelegatedModel = v1Hooks['v2.resolveDelegatedModel'] as
+          const prepareDelegatedModel = v1Hooks['v2.resolveDelegatedModel'] as
             | ((input: {
                 agentType: string;
                 parentSessionID: string;
@@ -3869,9 +3869,12 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   id: string;
                   variant?: string;
                 };
-                isAvailable?: ChatModelAvailability;
-              }) => string | undefined)
+              }) => (isAvailable?: ChatModelAvailability) => string | undefined)
             | undefined;
+          const readAvailability = async () =>
+            (
+              await import('../utils/model-image-capability')
+            ).readChatModelAvailability(ctx.model);
           const councilSeats = v1Hooks['v2.councilSeats'] as
             | ReturnType<typeof createCouncilSeatHook>
             | undefined;
@@ -3932,6 +3935,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 }) => {
                   const key = captureKey(parentSessionID, callID);
                   const explicitModel = typeof args.model === 'string';
+                  const resume = typeof args.task_id === 'string';
                   // A resume may omit the agent. Reuse the validated host
                   // identity before classifying its owner; named native
                   // targets keep the no-read passthrough below.
@@ -3981,7 +3985,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       typeof model.providerID !== 'string' ||
                       typeof model.id !== 'string'
                     ) {
-                      if (!explicitModel && typeof args.task_id !== 'string')
+                      if (!explicitModel && !resume)
                         throw new Error(
                           'Inherited subagent parent model unavailable',
                         );
@@ -4002,29 +4006,30 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       };
                   }
                   let model: string | undefined;
-                  let isAvailable: ChatModelAvailability | undefined;
-                  if (!explicitModel && resolveDelegatedModel) {
-                    const { readChatModelAvailability } = await import(
-                      '../utils/model-image-capability'
-                    );
-                    isAvailable = await readChatModelAvailability(ctx.model);
-                    model = resolveDelegatedModel({
+                  let preserveNativeModel: true | undefined;
+                  let resolveResumeModel: SessionTeamAdmission['resolveResumeModel'];
+                  if (!explicitModel && prepareDelegatedModel) {
+                    const selection = {
                       agentType,
                       parentSessionID,
                       bundle,
                       parentModel,
-                      isAvailable,
-                    });
+                    };
+                    if (resume) {
+                      const pick = prepareDelegatedModel(selection);
+                      resolveResumeModel = async () =>
+                        pick(await readAvailability());
+                    } else {
+                      const isAvailable = await readAvailability();
+                      model = prepareDelegatedModel(selection)(isAvailable);
+                      if (!model && isAvailable) preserveNativeModel = true;
+                    }
                   }
                   rememberCapture(key, {
                     bundle,
                     explicitModel,
-                    ...(model ? { model } : {}),
-                    ...(!model &&
-                    isAvailable &&
-                    typeof args.task_id !== 'string'
-                      ? { preserveNativeModel: true }
-                      : {}),
+                    resolveResumeModel,
+                    preserveNativeModel,
                     ...(binding?.selection
                       ? { selection: binding.selection }
                       : {}),
@@ -4032,8 +4037,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       ? { inheritedProviderID: parentModel.providerID }
                       : {}),
                   });
-                  if (typeof args.task_id === 'string' || explicitModel)
-                    return undefined;
                   return model;
                 };
               })()

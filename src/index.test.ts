@@ -2992,7 +2992,7 @@ describe('plugin config model inheritance', () => {
         (hooks as any)['v2.resolveDelegatedModel']({
           agentType: 'operator',
           parentSessionID: 'parent',
-        }),
+        })(),
       ).toBeUndefined();
       const switchModel = mock(async () => ({}));
       await hooks['v2.session.retry']?.(
@@ -3013,7 +3013,7 @@ describe('plugin config model inheritance', () => {
         (hooks as any)['v2.resolveDelegatedModel']({
           agentType: 'operator',
           parentSessionID: 'parent',
-        }),
+        })(),
       ).toBe('backup/child#max');
 
       // v2's model-discovery update can contain no parts. With timed probes
@@ -3040,7 +3040,7 @@ describe('plugin config model inheritance', () => {
         (hooks as any)['v2.resolveDelegatedModel']({
           agentType: 'operator',
           parentSessionID: 'parent',
-        }),
+        })(),
       ).toBeUndefined();
     } finally {
       await hooks.dispose?.();
@@ -3901,7 +3901,7 @@ describe('plugin foreground fallback host gating', () => {
           agentType: 'explorer',
           parentSessionID: sessionID,
           bundle: result.bundle,
-        });
+        })();
       expect(delegate()).toBe('backup/child');
       const manual = {
         sessionID,
@@ -4439,8 +4439,7 @@ describe('plugin foreground fallback host gating', () => {
           agentType: 'explorer',
           parentSessionID: retryEvent.sessionID,
           bundle: result.bundle,
-          isAvailable,
-        });
+        })(isAvailable);
       expect(delegate(() => true)).toBe('retired/primary');
       expect(delegate(({ id }) => id === 'backup')).toBeUndefined();
       await hooks.dispose?.();

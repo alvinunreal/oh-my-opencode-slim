@@ -1615,19 +1615,17 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     }
   };
 
-  // Only the v2 bridge consumes this native provider/model#variant override.
+  // Capture routing before a continuation's optional catalog lookup.
   const resolveV2DelegatedModel = ({
     agentType,
     parentSessionID,
     bundle,
     parentModel,
-    isAvailable,
   }: {
     agentType: string;
     parentSessionID: string;
     bundle?: SessionTeamBundle | null;
     parentModel?: { providerID: string; id: string; variant?: string };
-    isAvailable?: ChatModelAvailability;
   }) => {
     const agentName = resolveRuntimeAgentName(runtime, agentType);
     const profile = bundle?.profiles[agentType] ?? bundle?.profiles[agentName];
@@ -1646,10 +1644,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     const down = fallbackEnabled
       ? foregroundFallback?.getActiveFallback(parentSessionID)?.downProviders
       : undefined;
-    const available = (entry: ModelChainEntry, down?: ReadonlySet<string>) => {
-      const ref = toNativeModel(entry);
-      return ref && !down?.has(ref.providerID) && (isAvailable?.(ref) ?? true);
-    };
     const inherited =
       inheritance === 'session' || inheritance === 'orchestrator';
     const parent = parentModel ? fromNativeModel(parentModel) : undefined;
@@ -1669,20 +1663,31 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       !initial &&
       chain?.find(({ id }) => parseModelReference(id));
     const abandoned = head && down?.has(toNativeModel(head)?.providerID ?? '');
-    let entry: ModelChainEntry | undefined;
-    if (initial && available(initial, inherited ? undefined : down)) {
-      entry = initial;
-    } else if (initial || abandoned) {
-      entry = chain?.find(
-        (candidate, index) =>
-          (inherited ||
-            !initial ||
-            index !== 0 ||
-            candidate.id !== initial.id) &&
-          available(candidate, down),
-      );
-    }
-    return entry?.variant ? `${entry.id}#${entry.variant}` : entry?.id;
+    return (isAvailable?: ChatModelAvailability) => {
+      const available = (
+        entry: ModelChainEntry,
+        down?: ReadonlySet<string>,
+      ) => {
+        const ref = toNativeModel(entry);
+        return (
+          ref && !down?.has(ref.providerID) && (isAvailable?.(ref) ?? true)
+        );
+      };
+      let entry: ModelChainEntry | undefined;
+      if (initial && available(initial, inherited ? undefined : down)) {
+        entry = initial;
+      } else if (initial || abandoned) {
+        entry = chain?.find(
+          (candidate, index) =>
+            (inherited ||
+              !initial ||
+              index !== 0 ||
+              candidate.id !== initial.id) &&
+            available(candidate, down),
+        );
+      }
+      return entry?.variant ? `${entry.id}#${entry.variant}` : entry?.id;
+    };
   };
 
   const hooks = {
