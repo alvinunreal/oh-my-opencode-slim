@@ -69,7 +69,10 @@ import {
   SLIM_INTERNAL_INITIATOR_MARKER,
 } from '../utils/internal-initiator';
 import { initLogger, log } from '../utils/logger';
-import type { ModelImageCapabilityCache } from '../utils/model-image-capability';
+import type {
+  ChatModelAvailability,
+  ModelImageCapabilityCache,
+} from '../utils/model-image-capability';
 import { OperationTimeoutError, withTimeout } from '../utils/session';
 import {
   adaptTool,
@@ -236,6 +239,7 @@ export type V1ChatMessageInput = {
   model?: { providerID: string; modelID: string; variant?: string };
   messageID?: string;
   parts?: unknown[];
+  v2Admission?: true;
 };
 
 /** Deps injected into the single session context hook. */
@@ -684,7 +688,12 @@ export interface V2SessionPromptBridge {
   handlePrompt(event: V2SessionPromptEvent): Promise<void>;
   /** Early synchronous external-prompt intent observer. Runs on the first line
    *  of the registered `prompt` callback before any permission or profile awaits. */
-  observePromptIntent(event: V2SessionPromptEvent): void;
+  observePromptIntent(event: V2SessionPromptEvent): (() => void) | undefined;
+  forgetCancelledAdmission(
+    admission: NonNullable<
+      ReturnType<ForegroundFallbackManager['observeV2Inbox']>
+    >,
+  ): void;
   /** Record per-session agent/model from context events; forward NEWLY
    * learned state to the v1 chat.message hook, flushing any deferred
    * first admission with the agent attached. */
@@ -1846,10 +1855,23 @@ export function createPermissionRulesBridge(
  */
 export function createSessionPromptBridge(
   chatMessage: (input: V1ChatMessageInput, output: unknown) => Promise<void>,
-  noteExternalPromptIntent?: (sessionID: string, messageID: string) => void,
+  noteExternalPromptIntent?: (
+    sessionID: string,
+    messageID: string,
+    ticket?: number,
+  ) => unknown,
+  noteExternalSelection?: ForegroundFallbackManager['noteV2ExternalSelection'],
+  stampExternalPrompt?: ForegroundFallbackManager['stampV2ExternalPrompt'],
 ): V2SessionPromptBridge {
+  const preparing = new Map<
+    string,
+    { count: number; ticket?: number; handled?: true; finish?: () => void }
+  >();
   /** Last admitted messageID per session (once-per-admission dedupe). */
-  const seenAdmissions = new Map<string, string>();
+  const seenAdmissions = new Map<
+    string,
+    { messageID: string; ticket?: number }
+  >();
   /** Latest known agent/model per session (learned from context). */
   const sessionState = new Map<
     string,
@@ -1860,7 +1882,10 @@ export function createSessionPromptBridge(
   >();
   /** First admitted prompt per session, deferred until the agent is
    * learned from a context event (bounded: one per session). */
-  const pendingPrompts = new Map<string, V1ChatMessageInput>();
+  const pendingPrompts = new Map<
+    string,
+    { input: V1ChatMessageInput; ticket?: number }
+  >();
 
   async function deliver(
     label: string,
@@ -1874,7 +1899,8 @@ export function createSessionPromptBridge(
   }
 
   return {
-    observePromptIntent(event: V2SessionPromptEvent): void {
+    observePromptIntent(event) {
+      if (!noteExternalPromptIntent) return;
       if (!event || typeof event !== 'object') return;
       const sessionID = event.sessionID;
       const messageID = event.messageID;
@@ -1895,17 +1921,46 @@ export function createSessionPromptBridge(
       // Only metadata proves a Slim admission; marker text alone (which a
       // user can paste) skips the fence without widening the registry.
       if (internalMetadata) recordInternalAdmission(sessionID, messageID);
-      if (internalMetadata || internalMarker) return;
+      if (internalMetadata || (internalMarker && !stampExternalPrompt)) return;
 
       if (isInternalAdmission(sessionID, messageID)) {
         return;
       }
 
-      try {
-        noteExternalPromptIntent?.(sessionID, messageID);
-      } catch (err) {
-        log('[v2] external prompt intent observer failed', String(err));
+      const key = JSON.stringify([sessionID, messageID]);
+      let slot = preparing.get(key);
+      const ticket = stampExternalPrompt?.(event, slot?.ticket);
+      if (!slot) {
+        slot = { count: 0, ticket };
+        preparing.set(key, slot);
+        try {
+          const finish = internalMarker
+            ? undefined
+            : noteExternalPromptIntent(sessionID, messageID, ticket);
+          if (typeof finish === 'function')
+            slot.finish = () => {
+              finish();
+            };
+        } catch (err) {
+          log('[v2] external prompt intent observer failed', String(err));
+        }
       }
+      slot.count++;
+      return () => {
+        if (--slot.count === 0) {
+          preparing.delete(key);
+          slot.finish?.();
+        }
+      };
+    },
+
+    forgetCancelledAdmission({ sessionID, messageID, ticket }) {
+      const seen = seenAdmissions.get(sessionID);
+      if (seen?.messageID === messageID && seen.ticket === ticket)
+        seenAdmissions.delete(sessionID);
+      const pending = pendingPrompts.get(sessionID);
+      if (pending?.input.messageID === messageID && pending.ticket === ticket)
+        pendingPrompts.delete(sessionID);
     },
 
     async handlePrompt(event) {
@@ -1914,10 +1969,6 @@ export function createSessionPromptBridge(
       const messageID = event.messageID;
       if (typeof sessionID !== 'string' || !sessionID) return;
       if (typeof messageID !== 'string' || !messageID) return;
-      if (seenAdmissions.get(sessionID) === messageID) return;
-      seenAdmissions.set(sessionID, messageID);
-      pruneSessionMap(seenAdmissions);
-
       const state = sessionState.get(sessionID);
       const prompt: Record<string, unknown> = isRecord(event.prompt)
         ? event.prompt
@@ -1938,6 +1989,9 @@ export function createSessionPromptBridge(
       if (internalInitiator) {
         recordInternalAdmission(sessionID, messageID);
       }
+      const slot = preparing.get(JSON.stringify([sessionID, messageID]));
+      if (slot?.handled) return;
+      if (slot) slot.handled = true;
       // Rebuild the v1 parts view: observeChatMessage gates on a
       // non-synthetic text/file part being present.
       const parts: Array<Record<string, unknown>> = [];
@@ -1958,9 +2012,20 @@ export function createSessionPromptBridge(
           if (isRecord(file)) parts.push({ type: 'file', ...file });
         }
       }
+      const ticket =
+        !isInternalAdmission(sessionID, messageID) &&
+        !isInternalSynthetic(sessionID, messageID)
+          ? stampExternalPrompt?.(event, slot?.ticket)
+          : undefined;
+      const seen = seenAdmissions.get(sessionID);
+      if (seen?.messageID === messageID && seen.ticket === ticket) return;
+      const admission = { messageID, ticket };
+      seenAdmissions.set(sessionID, admission);
+      pruneSessionMap(seenAdmissions);
       const input: V1ChatMessageInput = {
         sessionID,
         messageID,
+        ...(noteExternalSelection ? { v2Admission: true } : {}),
         ...(state?.agent ? { agent: state.agent } : {}),
         ...(state?.model ? { model: state.model } : {}),
         ...(parts.length > 0 ? { parts } : {}),
@@ -1977,9 +2042,11 @@ export function createSessionPromptBridge(
       // is deferred, never lost.
       const pending = pendingPrompts.get(sessionID);
       if (pending) {
-        await deliver('prompt-hook', pending);
+        pendingPrompts.delete(sessionID);
+        await deliver('prompt-hook', pending.input);
       }
-      pendingPrompts.set(sessionID, input);
+      if (seenAdmissions.get(sessionID) !== admission) return;
+      pendingPrompts.set(sessionID, { input, ticket });
       pruneSessionMap(pendingPrompts);
     },
 
@@ -2009,7 +2076,9 @@ export function createSessionPromptBridge(
         });
         pruneSessionMap(sessionState);
       }
-      const trailingId = trailingUserId(event);
+      const trailing = trailingUserMessage(event.messages);
+      const trailingId = trailing?.id;
+      if (model) noteExternalSelection?.(sessionID, event.messages, model);
       const pending = pendingPrompts.get(sessionID);
       if (pending) {
         if (agent && previous?.agent !== agent) {
@@ -2021,18 +2090,18 @@ export function createSessionPromptBridge(
           // messageID, strictly more information).
           pendingPrompts.delete(sessionID);
           await deliver('agent-discovery', {
-            ...pending,
+            ...pending.input,
             agent,
             ...(model ? { model } : {}),
           });
           return;
         }
-        if (trailingId && trailingId !== pending.messageID) {
+        if (trailingId && trailingId !== pending.input.messageID) {
           // The conversation moved past the pending admission without the
           // agent ever being learned (e.g. a synthetic/compaction request
           // followed): flush best-known so the delivery is not lost.
           pendingPrompts.delete(sessionID);
-          await deliver('agent-discovery', pending);
+          await deliver('agent-discovery', pending.input);
         }
       }
       if (unchanged) return; // nothing newly learned — once-per-admission fidelity holds
@@ -2041,6 +2110,7 @@ export function createSessionPromptBridge(
         ...(agent ? { agent } : {}),
         ...(model ? { model } : {}),
         ...(trailingId ? { messageID: trailingId } : {}),
+        ...(noteExternalSelection ? { v2Admission: true } : {}),
       });
     },
 
@@ -2433,6 +2503,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       };
     };
 
+    const defaultAgent = async () =>
+      (await listHostAgents(ctx.agent)).find(isVisiblePrimary)?.id;
     try {
       log('[v2] importing v1 factory...');
       // Capability probe: the v2 model registry (`ctx.model`) resolves the
@@ -2446,6 +2518,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const pluginInput = {
         ...buildPluginInput(ctx, {
           ...(modelDomain ? { modelDomain } : {}),
+          ...(typeof ctx.agent?.list === 'function'
+            ? { resolveDefaultAgent: defaultAgent }
+            : {}),
         }),
         pluginConfigSnapshot: startupConfigSnapshot,
       };
@@ -3480,13 +3555,25 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         {
           const noteExternalPromptIntent = v1Hooks[
             'v2.noteExternalPromptIntent'
-          ] as ((sessionID: string, messageID: string) => void) | undefined;
+          ] as
+            | ForegroundFallbackManager['observeExternalPromptIntent']
+            | undefined;
+          const noteExternalSelection = v1Hooks['v2.noteExternalSelection'] as
+            | ForegroundFallbackManager['noteV2ExternalSelection']
+            | undefined;
+          const stampExternalPrompt = v1Hooks['v2.stampExternalPrompt'] as
+            | ForegroundFallbackManager['stampV2ExternalPrompt']
+            | undefined;
           const bridge = chatMessage
-            ? createSessionPromptBridge(chatMessage, noteExternalPromptIntent)
+            ? createSessionPromptBridge(
+                chatMessage,
+                noteExternalPromptIntent,
+                noteExternalSelection,
+                stampExternalPrompt,
+              )
             : undefined;
           promptBridge = bridge;
-          const promptReg = await ctx.session.hook('prompt', async (event) => {
-            bridge?.observePromptIntent(event);
+          const preparePrompt = async (event: V2SessionPromptEvent) => {
             if (!permissionSnapshotReady) {
               await withTimeout(
                 permissionSnapshotReadiness,
@@ -3539,6 +3626,14 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               );
             }
             await bridge?.handlePrompt(event);
+          };
+          const promptReg = await ctx.session.hook('prompt', async (event) => {
+            const finishIntent = bridge?.observePromptIntent(event);
+            try {
+              await preparePrompt(event);
+            } finally {
+              finishIntent?.();
+            }
           });
           stopPermissionPromptAdmission = boundedPermissionStop(
             () => promptReg.dispose(),
@@ -3811,6 +3906,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   id: string;
                   variant?: string;
                 };
+                isAvailable?: ChatModelAvailability;
               }) => string | undefined)
             | undefined;
           const councilSeats = v1Hooks['v2.councilSeats'] as
@@ -3942,18 +4038,30 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                           : {}),
                       };
                   }
-                  const model = explicitModel
-                    ? undefined
-                    : resolveDelegatedModel?.({
-                        agentType,
-                        parentSessionID,
-                        bundle,
-                        ...(parentModel ? { parentModel } : {}),
-                      });
+                  let model: string | undefined;
+                  let isAvailable: ChatModelAvailability | undefined;
+                  if (!explicitModel && resolveDelegatedModel) {
+                    const { readChatModelAvailability } = await import(
+                      '../utils/model-image-capability'
+                    );
+                    isAvailable = await readChatModelAvailability(ctx.model);
+                    model = resolveDelegatedModel({
+                      agentType,
+                      parentSessionID,
+                      bundle,
+                      parentModel,
+                      isAvailable,
+                    });
+                  }
                   rememberCapture(key, {
                     bundle,
                     explicitModel,
                     ...(model ? { model } : {}),
+                    ...(!model &&
+                    isAvailable &&
+                    typeof args.task_id !== 'string'
+                      ? { preserveNativeModel: true }
+                      : {}),
                     ...(binding?.selection
                       ? { selection: binding.selection }
                       : {}),
@@ -4182,8 +4290,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   }
                   return names;
                 },
-                defaultAgent: async () =>
-                  (await listHostAgents(ctx.agent)).find(isVisiblePrimary)?.id,
+                defaultAgent,
               });
               const permissionBridge = permissionRulesBridge;
               disposers.push(() => permissionBridge.dispose());
@@ -4198,6 +4305,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 !pluginConfig.disabled_hooks?.includes('tool-loop-guard'),
               interview: interviewEnabled,
             });
+            const observeInbox = v1Hooks['v2.observeInbox'] as
+              | ForegroundFallbackManager['observeV2Inbox']
+              | undefined;
             const iter = ctx.event.subscribe({ types: eventTypes });
             const eventIterator = iter[Symbol.asyncIterator]();
             let eventStopped = false;
@@ -4213,6 +4323,19 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   eventDirectoryScope.note(next.value);
                   if (eventDirectoryScope.isForeign(next.value)) continue;
                   try {
+                    if (
+                      rawType === 'session.inbox.enqueued' ||
+                      rawType === 'session.inbox.delivered' ||
+                      rawType === 'session.inbox.cancelled'
+                    ) {
+                      const cancelled = observeInbox?.(
+                        rawType,
+                        resolveV2EventPayload(next.value),
+                      );
+                      if (cancelled)
+                        promptBridge?.forgetCancelledAdmission(cancelled);
+                      continue;
+                    }
                     await batchEvent(async () => {
                       await interviewBridge?.handleEvent(next.value);
                       // Only reduced hosts retain legacy created prewarming.

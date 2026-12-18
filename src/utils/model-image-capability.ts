@@ -145,3 +145,39 @@ export async function modelExistsInCatalog(
     return undefined;
   }
 }
+
+export type ChatModelAvailability = (
+  ref: ModelImageCapabilityRef & { variant?: string },
+) => boolean;
+
+/** A fresh chat catalog for new tool selections, not for retiring old pins. */
+export async function readChatModelAvailability(
+  modelDomain: ModelImageCapabilityDeps['modelDomain'],
+): Promise<ChatModelAvailability | undefined> {
+  try {
+    const data = recordOf(await modelDomain?.list?.({ types: ['chat'] }))?.data;
+    if (!Array.isArray(data)) return undefined;
+    const available = new Map<string, Set<unknown>>();
+    for (const entry of data) {
+      const model = recordOf(entry);
+      if (model?.enabled === false || (model?.type && model.type !== 'chat'))
+        continue;
+      if (typeof model?.providerID !== 'string' || typeof model.id !== 'string')
+        return undefined;
+      available.set(
+        `${model.providerID}/${model.id}`,
+        new Set(
+          Array.isArray(model.variants)
+            ? model.variants.map((variant) => recordOf(variant)?.id)
+            : [],
+        ),
+      );
+    }
+    return ({ providerID, id, variant }) => {
+      const variants = available.get(`${providerID}/${id}`);
+      return variants !== undefined && (!variant || variants.has(variant));
+    };
+  } catch {
+    return undefined;
+  }
+}

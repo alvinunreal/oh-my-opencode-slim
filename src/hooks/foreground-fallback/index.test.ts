@@ -1819,13 +1819,91 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
         delay?: number;
       },
     });
-    const first = auth('v2-auth', 401);
-    manager.registerSessionAgent(first.sessionID, first.agent);
+    const sessionID = 'v2-auth';
+    manager.registerSessionAgent(sessionID, 'orchestrator');
+    const chatMessage = mock(async (_input: unknown) => {});
+    const bridge = createSessionPromptBridge(
+      chatMessage,
+      manager.observeExternalPromptIntent.bind(manager),
+      manager.noteV2ExternalSelection.bind(manager),
+      manager.stampV2ExternalPrompt.bind(manager),
+    );
+    const context = async (
+      messageID: string,
+      metadata?: Record<string, unknown>,
+    ) =>
+      bridge.observeContext({
+        sessionID,
+        agent: 'orchestrator',
+        model: { providerID: 'test', id: 'a' },
+        system: [],
+        messages: [{ id: messageID, role: 'user', content: [], metadata }],
+        tools: {},
+      });
+    const inbox = (
+      type: 'enqueued' | 'delivered' | 'cancelled',
+      inboxID: string,
+      metadata?: Record<string, unknown>,
+    ) => {
+      const cancelled = manager.observeV2Inbox(`session.inbox.${type}`, {
+        sessionID,
+        inboxID,
+        item: { type: 'user', payload: { metadata } },
+      });
+      if (cancelled) bridge.forgetCancelledAdmission(cancelled);
+    };
+    const prepare = async (messageID: string, admit = true) => {
+      const event = {
+        sessionID,
+        messageID,
+        prompt: { text: 'queued' },
+        metadata: {},
+      };
+      const finish = bridge.observePromptIntent(event);
+      await bridge.handlePrompt(event);
+      finish?.();
+      if (admit) inbox('enqueued', messageID, event.metadata);
+      return event.metadata;
+    };
+    await context('old');
+    const firstMetadata = await prepare('queued-1');
+    await prepare('queued-2');
+    inbox('delivered', 'queued-1');
+    await context('queued-1', firstMetadata);
+    const first = auth(sessionID, 401);
     await manager.handleV2Retry(first, switchModel);
     expect(first.decision).toEqual({ retry: true, delay: 0 });
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(manager.getActiveFallback('v2-auth')).toBeUndefined();
     expect((manager as any).downProviders.has('v2-auth')).toBe(false);
+    // Native accepts the ID again after cancelling it; the context hook can
+    // overtake the stream carrying that cancellation and new acceptance.
+    const secondMetadata = await prepare('queued-2', false);
+    expect(
+      chatMessage.mock.calls.filter(
+        ([input]) => (input as { messageID?: string }).messageID === 'queued-2',
+      ),
+    ).toHaveLength(2);
+    await context('queued-2', secondMetadata);
+    const second = auth(sessionID, 401);
+    await manager.handleV2Retry(second, switchModel);
+    expect(second.decision).toEqual({ retry: true, delay: 0 });
+    expect(switchModel).toHaveBeenCalledTimes(1);
+    inbox('cancelled', 'queued-2');
+    inbox('enqueued', 'queued-2', secondMetadata);
+    inbox('delivered', 'queued-2');
+    await context('queued-2', secondMetadata);
+    await prepare('rejected-before-inbox', false);
+    const admissions = (manager as any).externalAdmissions.get(sessionID);
+    expect(admissions.lastIntent).toBeUndefined();
+    expect(admissions.pending.size).toBe(0);
+    expect(admissions.awaitingEnqueue.size).toBe(0);
+    await prepare('queued-3');
+    await context('queued-1', firstMetadata);
+    await manager.handleEvent({
+      type: 'session.step.ended',
+      data: { sessionID: 'v2-auth', finish: 'tool-calls' },
+    });
     manager.setRetryDefault(false);
     manager.setRetryDefault(true);
     await manager.handleV2Retry(auth('v2-auth', 401), switchModel);
@@ -1955,10 +2033,17 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
   });
 
   describe('v2 retry turn-epoch and late-landing race guards', () => {
-    function promptBridgeFor(mgr: ForegroundFallbackManager) {
+    function promptBridgeFor(
+      mgr: ForegroundFallbackManager,
+      chatMessage: Parameters<
+        typeof createSessionPromptBridge
+      >[0] = async () => {},
+    ) {
       return createSessionPromptBridge(
-        async () => {},
-        (sid, msgId) => mgr.observeExternalPromptIntent(sid, msgId),
+        chatMessage,
+        mgr.observeExternalPromptIntent.bind(mgr),
+        mgr.noteV2ExternalSelection.bind(mgr),
+        mgr.stampV2ExternalPrompt.bind(mgr),
       );
     }
 
@@ -2088,21 +2173,53 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       expect(mgr.getActiveFallback(sid)?.model).toBe('test/B');
     });
 
+    test('deletion fences the first switch even if the session id gets a new turn', async () => {
+      const mgr = retryMgr(['A', 'B']);
+      const sid = 'retry-after-delete';
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const event = retryEvent(sid, 'A', { retry: false });
+      const pending = mgr.handleV2Retry(event, () => promise);
+      await mgr.handleEvent({
+        type: 'session.deleted',
+        properties: { sessionID: sid },
+      });
+      expect(mgr.isFallbackInProgress(sid)).toBe(true);
+      mgr.observeExternalPromptIntent(sid, 'new-admission');
+      resolve();
+      await pending;
+      expect(event.decision).toEqual({ retry: false });
+      expect(mgr.getActiveFallback(sid)).toBeUndefined();
+      expect(mgr.isFallbackInProgress(sid)).toBe(false);
+    });
+
     test('dedup trap: a duplicate prompt intent does not suppress the switch started after the first intent; the next new ID supersedes', async () => {
       const observed: string[] = [];
       const mgr = retryMgr(
         ['A', 'B', 'C'],
         (_sid, model) => void observed.push(model),
       );
-      const bridge = promptBridgeFor(mgr);
       const sid = 'retry-dedup-trap';
+      const delivered: string[] = [];
+      const bridge = promptBridgeFor(mgr, async ({ messageID, parts }) => {
+        if (messageID && parts?.length) delivered.push(messageID);
+      });
+      await bridge.observeContext({
+        sessionID: sid,
+        agent: 'orchestrator',
+        model: { providerID: 'test', id: 'A' },
+        system: [],
+        messages: [],
+        tools: {},
+      });
 
       // 1. First intent arrives for msg-1 -> advances turnEpoch from 0 to 1
-      bridge.observePromptIntent({
+      const first = {
         sessionID: sid,
         messageID: 'msg-1',
         prompt: { text: 'turn 1' },
-      });
+        metadata: {},
+      };
+      const finishFirst = bridge.observePromptIntent(first);
 
       // 2. A switch starts on turn 1 (captures epoch = 1)
       const { promise: switchReq1, resolve: resolveSwitch1 } =
@@ -2111,11 +2228,8 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       const pending1 = mgr.handleV2Retry(event1, () => switchReq1);
 
       // 3. Duplicate prepared ID arrives with same msg-1 -> MUST NOT bump epoch again
-      bridge.observePromptIntent({
-        sessionID: sid,
-        messageID: 'msg-1',
-        prompt: { text: 'turn 1 duplicate' },
-      });
+      const duplicate = { ...first, metadata: {} };
+      const finishDuplicate = bridge.observePromptIntent(duplicate);
 
       // 4. Switch 1 resolves -> must SUCCEED because turn 1 is still current
       resolveSwitch1();
@@ -2125,6 +2239,13 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       expect(observed).toEqual(['test/B']);
       expect(mgr.getActiveFallback(sid)?.model).toBe('test/B');
 
+      expect(duplicate.metadata).toEqual(first.metadata);
+      await bridge.handlePrompt(first);
+      finishFirst?.();
+      await bridge.handlePrompt(duplicate);
+      finishDuplicate?.();
+      expect(delivered).toEqual(['msg-1']);
+
       // 5. Next switch starts on model B (still turn 1)
       const { promise: switchReq2, resolve: resolveSwitch2 } =
         Promise.withResolvers<void>();
@@ -2132,7 +2253,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       const pending2 = mgr.handleV2Retry(event2, () => switchReq2);
 
       // 6. Next NEW ID intent arrives: msg-2 -> advances turnEpoch to 2
-      bridge.observePromptIntent({
+      const finishNext = bridge.observePromptIntent({
         sessionID: sid,
         messageID: 'msg-2',
         prompt: { text: 'turn 2' },
@@ -2141,6 +2262,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       // 7. Switch 2 resolves -> must be SUPERSEDED by turn 2
       resolveSwitch2();
       await pending2;
+      finishNext?.();
 
       expect(event2.decision).toEqual({ retry: false });
       expect(observed).toEqual(['test/B']); // did not add test/C
@@ -2359,10 +2481,39 @@ describe('isFailoverError', () => {
         data: { statusCode: 400, message: 'invalid request: missing field' },
       }),
     ).toBe(false);
+    const invalidInput = {
+      type: 'provider.invalid-request',
+      status: 400,
+      message: 'Invalid input: item 410, messages[401].content',
+      response: {
+        body: '{"error":{"message":"Invalid input: item 410, messages[401].content","param":"messages[429].content","hint":"HTTP 410","order":"1113"}}',
+      },
+    };
+    expect(isFailoverError(invalidInput)).toBe(false);
+    expect(isPermanentQuotaBillingError(invalidInput)).toBe(false);
+    expect(isInlineFailoverError(invalidInput)).toBe(false);
+    const retired = '{"error":{"message":"Upstream request failed: HTTP 410"}}';
+    const legacy = { data: { responseBody: retired } };
+    const native = {
+      response: {
+        body: '{"error":{"message":"Upstream request failed: status 410"}}',
+      },
+    };
+    expect(isFailoverError(legacy)).toBe(true);
+    expect(isInlineFailoverError(legacy)).toBe(true);
+    expect(isFailoverError(native)).toBe(true);
+    expect(isInlineFailoverError(native)).toBe(true);
   });
 
   test('returns true for 429 status code', () => {
     expect(isFailoverError({ data: { statusCode: 429 } })).toBe(true);
+    const error = {
+      response: {
+        body: '{"error":{"message":"Upstream request failed: status 429"}}',
+      },
+    };
+    expect(isFailoverError(error)).toBe(true);
+    expect(isInlineFailoverError(error)).toBe(false);
   });
 
   test.each([
@@ -2727,6 +2878,9 @@ describe('isFailoverError', () => {
   test('returns true for 401 status code', () => {
     expect(isFailoverError({ statusCode: 401 })).toBe(true);
     expect(isFailoverError({ data: { statusCode: 401 } })).toBe(true);
+    const legacy = { message: '401' };
+    expect(isFailoverError(legacy)).toBe(true);
+    expect(isInlineFailoverError(legacy)).toBe(true);
   });
 
   test('returns true for 410 Gone (model end-of-life)', () => {
@@ -2744,20 +2898,33 @@ describe('isFailoverError', () => {
   });
 
   test('returns true for 401 upstream provider error message', () => {
-    expect(
-      isFailoverError(
-        'AI_APICallError: Upstream request failed: [401] Provider returned error',
-      ),
-    ).toBe(true);
-    expect(
-      isFailoverError({
-        message:
-          'AI_APICallError: Upstream request failed: [401] Provider returned error',
-      }),
-    ).toBe(true);
+    const message =
+      'AI_APICallError: Upstream request failed: [401] Provider returned error';
+    expect(isFailoverError(message)).toBe(true);
+    expect(isFailoverError({ message })).toBe(true);
     expect(
       isFailoverError({ data: { message: 'Upstream request failed [401]' } }),
     ).toBe(true);
+    const legacy = {
+      data: { responseBody: JSON.stringify({ error: { message } }) },
+    };
+    const native = {
+      response: {
+        body: '{"error":{"message":"Upstream request failed: HTTP 401"}}',
+      },
+    };
+    expect(isFailoverError(legacy)).toBe(true);
+    expect(isInlineFailoverError(legacy)).toBe(true);
+    expect(isFailoverError(native)).toBe(true);
+    expect(isInlineFailoverError(native)).toBe(true);
+    const forbidden = {
+      data: {
+        responseBody:
+          '{"error":{"message":"Upstream request failed: HTTP 403"}}',
+      },
+    };
+    expect(isFailoverError(forbidden)).toBe(true);
+    expect(isInlineFailoverError(forbidden)).toBe(false);
   });
 
   test('returns true for streaming/proxy backpressure without an HTTP status', () => {
@@ -3432,7 +3599,8 @@ describe('ForegroundFallbackManager forgetSession cleanup', () => {
     'sessionChains',
     'sessionRetryEnabled',
     'authGrace',
-    'observedUserMessageIds',
+    'externalAdmissions',
+    'turnEpoch',
     'sessionRetries',
     'chainExhaustion',
     'quotaExhaustedProviders',
@@ -3511,7 +3679,8 @@ describe('ForegroundFallbackManager noteExternalTurn cleanup', () => {
 
 describe('ForegroundFallbackManager dispose cleanup', () => {
   test.each([
-    'observedUserMessageIds',
+    'externalAdmissions',
+    'turnEpoch',
     'downProviders',
     'restoredFrom',
     'authGrace',
@@ -3534,7 +3703,6 @@ describe('ForegroundFallbackManager dispose cleanup', () => {
 
 describe('ForegroundFallbackManager resetRecoveryState cleanup', () => {
   test.each([
-    'authGrace',
     'sessionRetries',
     'chainExhaustion',
     'sessionTried',
@@ -3896,6 +4064,7 @@ describe('ForegroundFallbackManager chain generation pins', () => {
     > = {
       designer: [
         'first/a',
+        'legacy-invalid-id',
         { id: 'second/b', variant: 'high' },
         { id: 'third/c', variant: 'low' },
       ],
@@ -4138,17 +4307,19 @@ describe('ForegroundFallbackManager failover classification', () => {
       chain: ['p1/a', 'p2/b'],
     });
     const switchModel = mock(async () => {});
-    const error = {
-      type: 'provider.invalid-request',
-      status: 400,
-      message: 'invalid request: missing field',
-    };
-    expect(isFailoverError(error)).toBe(false);
+    const sessionID = 'v2-plain-invalid-request';
     const event = {
-      sessionID: 'v2-plain-invalid-request',
+      sessionID,
       agent: 'orchestrator',
       model: { providerID: 'p1', id: 'a' },
-      error,
+      error: {
+        type: 'provider.invalid-request',
+        status: 400,
+        message: 'Invalid input: messages[401].content',
+        response: {
+          body: '{"error":{"message":"Invalid input: messages[401].content","code":"invalid_request_error"}}',
+        },
+      },
       decision: { retry: false },
     };
 
@@ -4156,9 +4327,8 @@ describe('ForegroundFallbackManager failover classification', () => {
 
     expect(switchModel).not.toHaveBeenCalled();
     expect(event.decision).toEqual({ retry: false });
-    expect(
-      manager.getActiveFallback('v2-plain-invalid-request'),
-    ).toBeUndefined();
+    expect(manager.getActiveFallback(sessionID)).toBeUndefined();
+    expect((manager as any).downProviders.has(sessionID)).toBe(false);
   });
 });
 
@@ -4685,6 +4855,12 @@ describe('fallback restoration', () => {
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
     await startStep(f.manager, 'probe-success', origin);
+    f.manager.observeExternalPromptIntent(sid, 'queued-during-probe');
+    f.manager.observeV2Inbox('session.inbox.enqueued', {
+      sessionID: sid,
+      inboxID: 'queued-during-probe',
+      item: { type: 'user', payload: { text: 'queued' } },
+    });
     await f.manager.handleEvent({
       type: 'session.step.ended',
       data: {
@@ -5185,7 +5361,19 @@ describe('fallback restoration', () => {
 
   test('permanent billing and prior policy failures block scheduled re-probes', async () => {
     const billing = fixture({ reprobeAfterHours: 5 });
-    await billing.retry(origin, { status: 402, message: 'payment required' });
+    const body = {
+      error: { code: '1113', message: '余额不足或无可用资源包,请充值。' },
+    };
+    const error = {
+      status: 400,
+      message: 'Rate limited, quota resets in 30s',
+      response: { body: JSON.stringify(body) },
+    };
+    expect(isPermanentQuotaBillingError({ ...error, response: { body } })).toBe(
+      true,
+    );
+    expect(isPermanentQuotaBillingError(error)).toBe(true);
+    await billing.retry(origin, error);
     await clock.advance(5 * 60 * 60 * 1000);
     await billing.manager.handleEvent(idle());
     await billing.manager.prepareV2InternalContinuation(sid);

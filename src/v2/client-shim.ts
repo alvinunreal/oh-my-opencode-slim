@@ -28,6 +28,7 @@ export interface V2GenerateModelRef {
 /** Optional v2 capabilities threaded into the v1 PluginInput. Absent
  * capabilities must leave the input object unchanged (v1 parity). */
 export interface ExperimentalV2 {
+  readonly resolveDefaultAgent?: () => Promise<string | undefined>;
   switchModel?: (
     sessionID: string,
     model: V2GenerateModelRef,
@@ -735,10 +736,17 @@ export function buildPluginInput(
     hostAppName: ctx.app?.name,
     directory,
     worktree: directory,
-    ...(extras?.modelDomain || switchModel || nativeReportSession || s.wait
+    ...(extras?.modelDomain ||
+    extras?.resolveDefaultAgent ||
+    switchModel ||
+    nativeReportSession ||
+    s.wait
       ? {
           experimental_v2: {
             ...(extras?.modelDomain ? { modelDomain: extras.modelDomain } : {}),
+            ...(extras?.resolveDefaultAgent
+              ? { resolveDefaultAgent: extras.resolveDefaultAgent }
+              : {}),
             ...(s.wait ? { wait: s.wait.bind(s) } : {}),
             ...(switchModel
               ? {

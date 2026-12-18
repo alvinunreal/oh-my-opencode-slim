@@ -77,6 +77,7 @@ import { resolveEventSessionID } from './utils/event-session-id';
 import { isInternalInitiatorPart } from './utils/internal-initiator';
 import { initLogger, log } from './utils/logger';
 import type {
+  ChatModelAvailability,
   ModelImageCapabilityCache,
   ModelImageCapabilityDeps,
 } from './utils/model-image-capability';
@@ -167,48 +168,6 @@ function buildChainGeneration(
     }
   }
   return table;
-}
-
-type DelegatedModelSelection = {
-  agentName: string;
-  entry: ModelChainEntry;
-  /** Inherited children already start on the parent's live model. */
-  inherited?: true;
-};
-
-/**
- * Independent children leave only providers confirmed down by the parent.
- * Explicit inheritance follows the parent's live model for either error scope.
- */
-function selectDelegatedModel(input: {
-  agentName: string;
-  childChain: ModelChainEntry[] | undefined;
-  followsParent: boolean;
-  parentModel: string | undefined;
-  activeFallback: ReturnType<ForegroundFallbackManager['getActiveFallback']>;
-}): DelegatedModelSelection | undefined {
-  const { agentName, childChain, parentModel, activeFallback } = input;
-  if (!parentModel) return undefined;
-
-  if (input.followsParent) {
-    return {
-      agentName,
-      entry: childChain?.find((entry) => entry.id === parentModel) ?? {
-        id: parentModel,
-      },
-      inherited: true,
-    };
-  }
-
-  if (!childChain?.length || !activeFallback) return undefined;
-  const { downProviders } = activeFallback;
-  const primaryProvider = parseModelReference(childChain[0].id)?.providerID;
-  if (!primaryProvider || !downProviders.has(primaryProvider)) return undefined;
-  const entry = childChain.find((entry) => {
-    const provider = parseModelReference(entry.id)?.providerID;
-    return provider !== undefined && !downProviders.has(provider);
-  });
-  return entry ? { agentName, entry } : undefined;
 }
 
 // Module-level runtime preset tracking. Survives plugin re-inits triggered
@@ -577,43 +536,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   const liveSessionModel = (sessionID: string): string | undefined =>
     foregroundFallback?.getActiveFallback(sessionID)?.model ??
     sessionMetadata.getModel(sessionID);
-
-  const resolveDelegatedModelForParent = (
-    agentType: string,
-    parentSessionID?: string,
-    capturedBundle?: SessionTeamBundle | null,
-  ): DelegatedModelSelection | undefined => {
-    if (!parentSessionID) return undefined;
-    const agentName = resolveRuntimeAgentName(runtime, agentType);
-    const bundle =
-      capturedBundle === undefined
-        ? sessionTeamFor?.(parentSessionID)
-        : capturedBundle;
-    const inheritance = bundle
-      ? (bundle.inheritance[agentType] ?? bundle.inheritance[agentName])
-      : runtime.agent(agentName)?.inheritModelFrom;
-    const followsParent =
-      inheritance === 'orchestrator' || inheritance === 'session';
-    return selectDelegatedModel({
-      agentName,
-      // Cross-generation rule: the child registers with the CURRENT chain
-      // generation at launch (the same generation as its frozen profile),
-      // while the parent's downProviders are provider names and carry over
-      // across generations unchanged.
-      childChain: bundle
-        ? bundle.fallbackEnabled
-          ? (bundle.chains[agentType] ?? bundle.chains[agentName])
-          : undefined
-        : foregroundFallbackChains[agentName],
-      followsParent,
-      // External-selection metadata deliberately ignores internal fallback
-      // replays (#1079). Delegation needs the opposite view: the model
-      // actually executing this parent turn, or children will be launched
-      // back onto the provider the parent just escaped.
-      parentModel: liveSessionModel(parentSessionID),
-      activeFallback: foregroundFallback?.getActiveFallback(parentSessionID),
-    });
-  };
 
   try {
     // Directory scope (multi-instance): the host loads this plugin once per
@@ -1700,45 +1622,77 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     parentSessionID,
     bundle,
     parentModel,
+    isAvailable,
   }: {
     agentType: string;
     parentSessionID: string;
     bundle?: SessionTeamBundle | null;
     parentModel?: { providerID: string; id: string; variant?: string };
+    isAvailable?: ChatModelAvailability;
   }) => {
     const agentName = resolveRuntimeAgentName(runtime, agentType);
     const profile = bundle?.profiles[agentType] ?? bundle?.profiles[agentName];
-    const inheritance =
-      bundle?.inheritance[agentType] ?? bundle?.inheritance[agentName];
-    const selected = bundle
-      ? selectDelegatedModel({
-          agentName,
-          childChain: bundle.fallbackEnabled
-            ? (bundle.chains[agentType] ?? bundle.chains[agentName])
-            : undefined,
-          followsParent:
-            inheritance === 'session' || inheritance === 'orchestrator',
-          parentModel: parentModel
-            ? `${parentModel.providerID}/${parentModel.id}`
-            : liveSessionModel(parentSessionID),
-          activeFallback:
-            foregroundFallback?.getActiveFallback(parentSessionID),
-        })
-      : resolveDelegatedModelForParent(agentType, parentSessionID);
-    let entry =
-      selected?.entry ??
-      (profile?.model
-        ? {
-            id: `${profile.model.providerID}/${profile.model.id}`,
-            ...(profile.model.variant
-              ? { variant: profile.model.variant }
-              : {}),
-          }
-        : undefined);
-    if (selected?.inherited && entry) {
+    const team = bundle ?? sessionTeamFor?.(parentSessionID);
+    const inheritance = team
+      ? (team.inheritance[agentType] ?? team.inheritance[agentName])
+      : runtime.agent(agentName)?.inheritModelFrom;
+    const fallbackEnabled =
+      fallbackRetryHookEnabled &&
+      (team?.fallbackEnabled ?? runtime.fallback.enabled) !== false;
+    const chain = fallbackEnabled
+      ? team
+        ? (team.chains[agentType] ?? team.chains[agentName])
+        : foregroundFallbackChains[agentName]
+      : undefined;
+    const down = fallbackEnabled
+      ? foregroundFallback?.getActiveFallback(parentSessionID)?.downProviders
+      : undefined;
+    const available = (entry: ModelChainEntry, down?: ReadonlySet<string>) => {
+      const ref = parseModelReference(entry.id);
+      return (
+        ref !== null &&
+        !down?.has(ref.providerID) &&
+        (isAvailable?.({
+          providerID: ref.providerID,
+          id: ref.modelID,
+          variant: entry.variant,
+        }) ??
+          true)
+      );
+    };
+    let entry: ModelChainEntry | undefined;
+    if (inheritance === 'session' || inheritance === 'orchestrator') {
+      const id = parentModel
+        ? `${parentModel.providerID}/${parentModel.id}`
+        : liveSessionModel(parentSessionID);
       const variant =
-        profile?.sidebarVariant ?? parentModel?.variant ?? entry.variant;
-      entry = { id: entry.id, ...(variant ? { variant } : {}) };
+        profile?.sidebarVariant ??
+        (parentModel?.variant !== 'default' ? parentModel?.variant : undefined);
+      if (id) {
+        const inherited = { id, variant };
+        entry = available(inherited)
+          ? inherited
+          : chain?.find((candidate) => available(candidate, down));
+      }
+    } else {
+      if (profile?.model) {
+        const initial = {
+          id: `${profile.model.providerID}/${profile.model.id}`,
+          variant: profile.model.variant,
+        };
+        entry = available(initial, down)
+          ? initial
+          : chain?.find(
+              (candidate, index) =>
+                (index !== 0 || candidate.id !== initial.id) &&
+                available(candidate, down),
+            );
+      } else {
+        const head = chain?.find(({ id }) => parseModelReference(id));
+        const provider = head && parseModelReference(head.id)?.providerID;
+        if (provider && down?.has(provider))
+          entry = chain?.find((candidate) => available(candidate, down));
+      }
     }
     return entry?.variant ? `${entry.id}#${entry.variant}` : entry?.id;
   };
@@ -1800,8 +1754,22 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     ) => {
       interviewSubmitService = service;
     },
-    'v2.noteExternalPromptIntent': (sessionID: string, messageID: string) =>
-      foregroundFallback?.observeExternalPromptIntent(sessionID, messageID),
+    'v2.noteExternalPromptIntent': (
+      sessionID: string,
+      messageID: string,
+      ticket?: number,
+    ) =>
+      foregroundFallback?.observeExternalPromptIntent(
+        sessionID,
+        messageID,
+        ticket,
+      ),
+    'v2.stampExternalPrompt':
+      foregroundFallback?.stampV2ExternalPrompt.bind(foregroundFallback),
+    'v2.noteExternalSelection':
+      foregroundFallback?.noteV2ExternalSelection.bind(foregroundFallback),
+    'v2.observeInbox':
+      foregroundFallback?.observeV2Inbox.bind(foregroundFallback),
     // v2-only extension hook: join Council seats through the native executor's
     // cancellable signal before the synthesizer is dispatched.
     'v2.councilSeats': councilSeatHook,
@@ -2281,6 +2249,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               };
               variant?: string;
               parts?: unknown[];
+              v2Admission?: true;
               /** OpenCode chat.message message identity when present. */
               messageID?: string;
             },
@@ -2330,19 +2299,20 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               );
             } else {
               const hasParts = inputParts.length > 0 || outputParts.length > 0;
-              if (hasParts) foregroundFallback?.noteV2Prompt(input.sessionID);
-              // With timed probes, a context-only replay is a snapshot.
-              // Preserve legacy model-only cleanup when probes are disabled.
-              if (
-                hasParts ||
-                runtime.fallback.reprobe?.afterHours === undefined
-              ) {
-                const model = input.model ?? output?.message?.model;
-                foregroundFallback?.noteExternalTurn(
-                  input.sessionID,
-                  model ? `${model.providerID}/${model.modelID}` : undefined,
-                  input.variant ?? input.model?.variant ?? model?.variant,
-                );
+              if (!input.v2Admission) {
+                if (hasParts) foregroundFallback?.noteV2Prompt(input.sessionID);
+                // Context-only snapshots retain legacy cleanup without timed probes.
+                if (
+                  hasParts ||
+                  runtime.fallback.reprobe?.afterHours === undefined
+                ) {
+                  const model = input.model ?? output?.message?.model;
+                  foregroundFallback?.noteExternalTurn(
+                    input.sessionID,
+                    model ? `${model.providerID}/${model.modelID}` : undefined,
+                    input.variant ?? input.model?.variant ?? model?.variant,
+                  );
+                }
               }
             }
 
@@ -2595,10 +2565,10 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     'v2.setSessionTeamResolver': (resolver: typeof sessionTeamFor) => void;
     'v2.pinSessionChains': ForegroundFallbackManager['pinSessionChains'];
     'v2.releaseSessionChains': (sessionID: string) => void;
-    'v2.noteExternalPromptIntent'?: (
-      sessionID: string,
-      messageID: string,
-    ) => void;
+    'v2.noteExternalPromptIntent'?: ForegroundFallbackManager['observeExternalPromptIntent'];
+    'v2.stampExternalPrompt'?: ForegroundFallbackManager['stampV2ExternalPrompt'];
+    'v2.noteExternalSelection'?: ForegroundFallbackManager['noteV2ExternalSelection'];
+    'v2.observeInbox'?: ForegroundFallbackManager['observeV2Inbox'];
     'v2.councilSeats'?: ReturnType<typeof createCouncilSeatHook>;
   };
 

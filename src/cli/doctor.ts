@@ -11,6 +11,7 @@ import {
   findPluginConfigPaths,
   interpolateJsonEnvironmentVariables,
   mergePluginConfigs,
+  normalizeAgentModelChains,
   normalizeDisabledArrayKeys,
   reportUnknownCouncilKeys,
 } from '../config/loader';
@@ -152,6 +153,7 @@ function checkConfigFile(
     stripRemovedDisabledValues(rawConfig, warn);
     repairLegacyExplorerMcps(rawConfig, warn);
     normalizeDisabledArrayKeys(rawConfig, warn);
+    normalizeAgentModelChains(rawConfig, warn);
     reportUnknownCouncilKeys(rawConfig, warn);
     const parseResult = PluginConfigSchema.safeParse(rawConfig);
     // The runtime schema sanitizes invalid multiplexer values into
