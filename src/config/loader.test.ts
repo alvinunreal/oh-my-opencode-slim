@@ -66,6 +66,29 @@ describe('loadPluginConfig', () => {
     expect(load).toThrow('agents.<id>.permissions in opencode.json[c]');
   });
 
+  test('a nearer layer cannot discard inherited Marketplace pattern restrictions', () => {
+    const ancestor = path.join(tempDir, 'ancestor');
+    const projectDir = path.join(ancestor, 'repo');
+    const file = writeProjectConfig(ancestor, {
+      agents: {
+        'market-agent': {
+          permission: {
+            'context*': 'deny',
+            skill: { 'review-*': 'deny' },
+          },
+        },
+      },
+    });
+    writeProjectConfig(projectDir, {
+      backgroundJobs: { mode: 'off' },
+      agents: { 'market-agent': { model: 'provider/package' } },
+    });
+    const load = () => loadPluginConfig(projectDir, { silent: true });
+    expect(load).toThrow(UnsupportedHostConfigError);
+    expect(load).toThrow(`${file}: agents.market-agent.permission was removed`);
+    expect(load).toThrow('agents.<id>.permissions in opencode.json[c]');
+  });
+
   describe('removed native fallback settings', () => {
     const cases = [
       ['continuationPolicy', 'retry-primary'],

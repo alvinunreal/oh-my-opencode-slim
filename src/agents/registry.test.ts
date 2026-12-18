@@ -1880,6 +1880,50 @@ describe('finalized existing-agent registry', () => {
     }
   });
 
+  test('keeps ordered native Skill and MCP pattern restrictions inside package ceilings', () => {
+    const registry = build(
+      runtimeFor({
+        agents: { 'market-agent': { displayName: 'MarketVisible' } },
+      }),
+      {
+        mcp: { context7: { type: 'local' } },
+      },
+      {
+        ...marketplaceOptions(
+          ['team/patterns'],
+          marketplaceStore({
+            'team/patterns': marketplacePackage('team/patterns', {
+              skills: ['skill-a', 'review-a'],
+              mcps: ['context7'],
+            }),
+          }),
+        ),
+      },
+    );
+    const hostRules: V2PermissionRule[] = [
+      { action: '*', resource: '*', effect: 'allow' },
+      { action: 'context*', resource: '*', effect: 'deny' },
+      { action: 'context7_docs', resource: '*', effect: 'ask' },
+      { action: 'context7_docs', resource: 'public/*', effect: 'allow' },
+      { action: 'skill', resource: 'review-*', effect: 'deny' },
+      { action: 'skill', resource: 'review-a', effect: 'ask' },
+    ];
+    for (const name of ['market-agent', 'MarketVisible']) {
+      const policy = compilePermissionPolicy({
+        baselineRules: [],
+        hostRules: registry.compileChildPermissions(name, hostRules),
+      });
+      expect(policy.decide('context7_search', '*')).toBe('deny');
+      expect(policy.decide('context7_docs', 'private/guide')).toBe('ask');
+      expect(policy.decide('context7_docs', 'public/guide')).toBe('allow');
+      expect(policy.decide('skill', 'review-a')).toBe('ask');
+      expect(policy.decide('skill', 'review-secret')).toBe('deny');
+      expect(policy.decide('skill', 'skill-a')).toBe('allow');
+      expect(policy.decide('unlisted_search', '*')).toBe('deny');
+      expect(policy.decide('edit', '*')).toBe('deny');
+    }
+  });
+
   test('keeps host allow exceptions inside marketplace capability ceilings', () => {
     const runtime = runtimeFor({
       agents: { 'market-agent': { displayName: 'MarketVisible' } },

@@ -43,7 +43,10 @@ test('agent names and provider options are not retired keys', () => {
 });
 
 test('removed per-agent permission keys report the source path', () => {
-  const permission = { task: 'allow' };
+  const permission = {
+    'context*': 'deny',
+    skill: { 'review-*': 'deny' },
+  };
   const cases = [
     [{ agents: { orchestrator: { permission } } }, 'agents.orchestrator'],
     [

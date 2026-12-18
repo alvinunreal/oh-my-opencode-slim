@@ -623,11 +623,13 @@ startup because the native host does not enforce them for Slim.
 
 Some older keys are discarded with warnings, and `managed` task mode is read as
 `native` by the existing loader. This is not an equivalent implementation of
-the retired feature. The removed `disabled_mcps` switch and the per-agent
-`skills`, `skills_add`, `skills_remove`, `skills_include_local` and `mcps`
-selectors are stripped with warnings. Per-agent `permission` keys (root
-`agents`, preset agents, and wrapped preset agents) refuse startup with their
-source path. Replace them with `agents.<id>.permissions` rules in
+the retired feature. The removed `disabled_skills` / `disabled_mcps` switches
+and the per-agent `skills`, `skills_add`, `skills_remove`,
+`skills_include_local` and `mcps` selectors are stripped with warnings. Their
+old exclusions no longer apply: configure native policies and per-agent rules
+before upgrading to avoid restoring access that those keys withheld.
+Per-agent `permission` keys (root `agents`, preset agents, and wrapped preset
+agents) refuse startup with their source path. Replace them with `agents.<id>.permissions` rules in
 `opencode.json[c]`. Review all inherited layers and remove obsolete settings;
 see [Upgrading](installation.md#upgrading). Other unknown or invalid fields
 make their configuration layer invalid.
