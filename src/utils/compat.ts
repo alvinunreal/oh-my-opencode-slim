@@ -207,6 +207,9 @@ function isCmdUnsafeArgument(arg: string): boolean {
  * executing an altered command line.
  */
 function escapeWindowsArgument(arg: string): string {
+  // An empty argument must stay a token: unquoted it vanishes into the
+  // join and shifts every following argument one position earlier.
+  if (arg === '') return '""';
   if (isCmdUnsafeArgument(arg)) {
     throw new Error(
       `cannot pass ${JSON.stringify(arg)} through a .cmd shim: cmd.exe reinterprets '%', '"', and control characters even inside quotes`,
