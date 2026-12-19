@@ -539,6 +539,31 @@ describe('foreground fallback redo: host retry budget', () => {
     expect(event.decision).toEqual({ retry: true, delay: 0 });
     expect(mocks.promptAsync).not.toHaveBeenCalled();
   });
+  test('v2 switches when the provider reset outlasts the capped host delay', async () => {
+    const { manager, mocks } = makeManager({ maxRetries: 2 });
+    const switchModel = mock(async () => {});
+    const event = {
+      ...retryEvent('long-retry-after-v2', 'a', {
+        retry: true,
+        delay: 900_000,
+      }),
+      error: {
+        type: 'provider.rate-limit',
+        status: 429,
+        message:
+          "This request would exceed your account's rate limit. Please try again later.",
+        retryAfterMs: 3_627_000,
+      },
+    };
+    await manager.handleV2Retry(event, switchModel);
+
+    expect(switchModel).toHaveBeenCalledWith(event.sessionID, {
+      providerID: 'test',
+      id: 'b',
+    });
+    expect(event.decision).toEqual({ retry: true, delay: 0 });
+    expect(mocks.promptAsync).not.toHaveBeenCalled();
+  });
   test.each([
     { retry: true, maxRetries: 0 },
     { retry: true, maxRetries: 2 },
