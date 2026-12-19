@@ -469,7 +469,7 @@ ping all agents
 > **为什么要独立出一个智能体？** 如果您的 Orchestrator 模型不是多模态模型，可以启用 Observer 来处理图像、屏幕截图和其他视觉文件。Observer 默认是禁用的，它在无需您更改核心推理模型的情况下，为 Orchestrator 赋予了专用的多模态读取能力。只需在您的配置中设置 `disabled_agents: []` 并指定一个 `observer` 模型即可。自带的 `opencode-go` 安装预设会自动执行此操作，因为其 GLM Orchestrator 不是多模态模型。省略 `image_routing` 会保留现有的条件式 Observer 行为。`image_routing: "auto"` 具备能力感知：接受图片输入的模型将附件内联保留（原生视觉直读）；非视觉链路则将附件存入 `.opencode/images/<session>/` 并按路径委派 Observer。`"direct"` 则始终将图片附件内联直达。
 
 > [!TIP]
-> **子代理读取图片。** 顾问型子代理（explorer、oracle、designer、councillor）可自行调度 `@observer` 读取磁盘上的图片文件。OpenCode v2.6.0+ 默认允许两层子代理，无需覆盖配置。OpenCode v2.4.3–2.5.x 宿主需在 opencode 配置中设置 `"experimental": { "subagent_depth": 2 }` 以允许这一层嵌套。OMOS 仍会把这些代理的委派范围限定为 Observer。fixer 与 observer 自身按设计不可派生；council 合成代理可以使用只读工具核对仓库证据，但不能写文件、运行 shell 或继续派发子代理。
+> **子代理读取图片。** 顾问型子代理（explorer、oracle、designer、councillor）可直接读图，也可在 Observer 启用时仅委派给 `@observer`。OpenCode 2.6.0+ 默认允许两层子代理，无需配置深度。fixer、Observer 与 Council 合成代理不可派生子代理。
 
 <table>
   <tr>

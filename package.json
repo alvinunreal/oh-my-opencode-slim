@@ -3,7 +3,7 @@
   "version": "3.0.9",
   "packageManager": "bun@1.3.14",
   "engines": {
-    "opencode": ">=2.4.3"
+    "opencode": ">=2.6.0"
   },
   "description": "Lightweight agent orchestration plugin for OpenCode - a slimmed-down fork of oh-my-opencode",
   "main": "dist/index.js",
@@ -129,9 +129,9 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.14",
-    "@opencode/client": "2.4.3",
-    "@opencode/plugin": "2.4.3",
-    "@opencode/util": "2.4.3",
+    "@opencode/client": "2.6.0",
+    "@opencode/plugin": "2.6.0",
+    "@opencode/util": "2.6.0",
     "@types/jsdom": "30",
     "@types/node": "^26.6.2",
     "@types/semver": "^7.7.1",

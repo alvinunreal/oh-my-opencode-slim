@@ -56,7 +56,7 @@ const agentDraft = {
   default() {},
 };
 const cleanup = await mod.default.setup({
-  app: { version: '2.4.3' },
+  app: { version: '2.6.0' },
   location: { directory },
   agent: {
     async transform(fn) {

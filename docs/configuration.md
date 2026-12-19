@@ -1,7 +1,7 @@
 # Configuration Reference
 
 Core settings, feature switches, and configuration precedence for the current
-OpenCode 2.4.3+ plugin. The generated
+OpenCode 2.6.0+ plugin. The generated
 [`oh-my-opencode-slim.schema.json`](../oh-my-opencode-slim.schema.json) lists
 accepted fields and types. Feature-specific settings live in the guides linked
 below; they are not separate configuration systems.
@@ -515,11 +515,10 @@ through a fallback restore or landing on an exhausted primary is not itself
 fresh recovery. Request-rejected models stay excluded until the next external
 prompt even if other recovery resets occur.
 
-OpenCode 2.3 ends content-filter steps without a retry-hook call. Slim uses the
-failed-step evidence to switch and continue that same session. The host reports
-child periods; Slim adds no second completion notifier. A late model switch is
-reconciled only if the observed selection is still its source or target; a
-newer user-selected model is untouched.
+Slim switches and continues content-filter refusals on the same session;
+OpenCode delivers child completions. A late model switch is reconciled only if
+the observed selection is still its source or target; a newer user-selected
+model is untouched.
 
 `fallback.enabled: false` stops intervention but retains retry bookkeeping for
 live/session-applied configuration. `disabled_hooks: ["foreground-fallback"]`

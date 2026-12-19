@@ -54,7 +54,7 @@ The CLI follows a command pattern with two primary commands:
 
 ```
 1. Parse install arguments (preset, background subagents, etc.)
-2. Check OpenCode installation
+2. Check OpenCode 2.6.0+ installation
 3. Add plugin and default LSP setting to OpenCode configuration
 7. Write oh-my-opencode-slim configuration
 ```

@@ -138,6 +138,7 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ### Configuration Loading
 
+- `opencode-version.ts`: Shared OpenCode 2.6.0 floor, parser, and classifier for installer and runtime admission
 - `loadPluginConfig(directory, options?)`: Main entry point for configuration loading and merging
 - `loadConfigFromPath(configPath, options?)`: Load and validate single config file (JSONC or JSON)
 - `findPluginConfigPaths(directory)`: Discover user config and ancestor project layers in merge order; retain a current-directory-only path for project writes

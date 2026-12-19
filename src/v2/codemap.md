@@ -1,10 +1,10 @@
 # OpenCode 2 adapter
 
-Slim requires **OpenCode 2.4.3+**. `src/plugin.ts` exports `{ id, setup }`
+Slim requires **OpenCode 2.6.0+**. `src/plugin.ts` exports `{ id, setup }`
 and loads `setup.ts`, which adapts the shared factory's V1-shaped hooks into
 OpenCode 2 registrations. This is an internal calling convention, not a V1
 runtime entry point. `types.ts` mirrors the consumed Promise hook surface;
-`mirror-conformance.ts` checks it against `@opencode/plugin` 2.4.3 at typecheck.
+`mirror-conformance.ts` checks it against `@opencode/plugin` 2.6.0 at typecheck.
 That pin is not integration coverage for every provider or unreleased host.
 
 [Installation](../../docs/installation.md) covers package loading and upgrades;

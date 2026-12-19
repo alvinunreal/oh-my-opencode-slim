@@ -68,7 +68,7 @@ type PackEntry = { filename?: string };
 const ROOT = '/tmp/opencode/v2-native-lifecycle';
 // The suite asserts host details that change between releases. Pin the
 // expected version explicitly so a different binary cannot pass silently.
-const HOST_VERSION = process.env.V2_LIFECYCLE_HOST_VERSION ?? '2.4.3';
+const HOST_VERSION = process.env.V2_LIFECYCLE_HOST_VERSION ?? '2.6.0';
 const HOST = process.env.V2_LIFECYCLE_HOST ?? 'opencode';
 const PLUGIN_KV_NAMESPACE = `plugin:${[...'oh-my-opencode-slim']
   .map((character) => character.charCodeAt(0).toString(16).padStart(4, '0'))
