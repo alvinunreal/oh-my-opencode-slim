@@ -40,6 +40,8 @@ export interface ExperimentalV2 {
   };
   /** Raw `ctx.session` reference for task_report; both get+synthetic required. */
   readonly session?: Pick<V2Context['session'], 'get' | 'synthetic'>;
+  /** One native page for task_status; the legacy list shim drains cursors. */
+  readonly listSessions?: V2Context['session']['list'];
   /** Native single-session idle wait for Council's seat join. */
   readonly wait?: V2Context['session']['wait'];
 }
@@ -735,10 +737,15 @@ export function buildPluginInput(
     hostAppName: ctx.app?.name,
     directory,
     worktree: directory,
-    ...(extras?.modelDomain || switchModel || nativeReportSession || s.wait
+    ...(extras?.modelDomain ||
+    switchModel ||
+    nativeReportSession ||
+    s.wait ||
+    s.list
       ? {
           experimental_v2: {
             ...(extras?.modelDomain ? { modelDomain: extras.modelDomain } : {}),
+            ...(s.list ? { listSessions: s.list.bind(s) } : {}),
             ...(s.wait ? { wait: s.wait.bind(s) } : {}),
             ...(switchModel
               ? {
