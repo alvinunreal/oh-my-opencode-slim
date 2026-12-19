@@ -11,7 +11,9 @@ schemas once at registration, not on each request.
 
 ## apply_patch rescue
 
-Slim intercepts the native `patch` tool before it runs. It rewrites recoverable stale patches, canonizes safe tolerant matches against the real file when unicode/trim drift is the only mismatch, keeps the authored `new_lines` bytes intact, preserves the existing file EOL/final-newline state for updates, validates malformed patches strictly before helper execution, uses a conservative bounded LCS fallback, accumulates helper state when the same path appears in multiple `Update File` hunks, blocks the call before native execution if any patch path falls outside the allowed root/worktree, and fails on ambiguity instead of guessing. It does not rewrite `edit` or `write` inputs. Disable with `disabled_hooks: ["apply-patch"]` (see [Hooks](configuration.md#hooks)).
+Slim preflights local `patch` calls within the workspace or worktree. It validates the full patch and prepares hunks in order against in-memory file state, so later hunks see earlier changes. It tries the host's matching rules first, including the final-blank retry. Rescue requires an unambiguous match and cannot delete or restore unrelated context. Rewrites are checked against the bytes expected from the host's patch engine. Existing lines may retain CRLF while new lines use LF; OpenCode's version determines how updates end the file.
+
+If a target is outside the workspace and worktree, needs machine-specific path resolution, or Slim cannot establish a local base or the host's patch semantics, it passes the whole patch through unchanged. In particular, a registered `cd` tool can change the session's directory or machine, which the before-hook cannot see. OpenCode still owns path authorization and writes; the preflight does not guarantee atomic application. Slim does not rewrite `edit` or `write` inputs. Disable with `disabled_hooks: ["apply-patch"]` (see [Hooks](configuration.md#hooks)).
 
 ---
 

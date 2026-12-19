@@ -132,6 +132,7 @@
     "@opencode/client": "2.4.3",
     "@opencode/plugin": "2.4.3",
     "@opencode/util": "2.4.3",
+    "@opencode/util-263": "npm:@opencode/util@2.6.3",
     "@types/jsdom": "30",
     "@types/node": "^26.6.2",
     "@types/semver": "^7.7.1",

@@ -271,6 +271,7 @@ export interface V2Context {
     list(): Promise<unknown>;
   };
   tool: {
+    list?(): Promise<readonly { id: string }[]>;
     transform(cb: (draft: V2ToolDraft) => void): Promise<V2Registration>;
     hook(
       name: 'execute.before' | 'execute.after',
