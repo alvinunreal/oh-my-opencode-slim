@@ -24,6 +24,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   mutateJsonFile,
   prepareJsonConfigWrite,
@@ -680,15 +681,18 @@ describe('config-io', () => {
   test('addPluginToOpenCodeConfig keeps file entries that only contain the package name as a substring', async () => {
     const configPath = join(tmpDir, 'opencode', 'opencode.json');
     paths.ensureConfigDir();
-    const unrelated =
-      'file:///home/me/projects/oh-my-opencode-slim-extras/index.ts';
+    const unrelated = pathToFileURL(
+      join(tmpDir, 'projects/oh-my-opencode-slim-extras/index.ts'),
+    ).href;
     writeFileSync(
       configPath,
       JSON.stringify({
         plugins: [
           unrelated,
-          'file:///home/me/oh-my-opencode-slim/dist/index.js',
-          'file:///home/me/node_modules/oh-my-opencode-slim/dist/index.js',
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim/dist/index.js')).href,
+          pathToFileURL(
+            join(tmpDir, 'node_modules/oh-my-opencode-slim/dist/index.js'),
+          ).href,
         ],
       }),
     );
@@ -704,17 +708,23 @@ describe('config-io', () => {
   test('addPluginToOpenCodeConfig keeps file entries under a package-named ancestor that are not this package', async () => {
     const configPath = join(tmpDir, 'opencode', 'opencode.json');
     paths.ensureConfigDir();
-    const unrelated =
-      'file:///home/me/oh-my-opencode-slim/other-plugin/index.js';
+    const unrelated = pathToFileURL(
+      join(tmpDir, 'oh-my-opencode-slim/other-plugin/index.js'),
+    ).href;
     writeFileSync(
       configPath,
       JSON.stringify({
         plugins: [
           unrelated,
-          'file:///home/me/oh-my-opencode-slim',
-          'file:///home/me/oh-my-opencode-slim/dist/index.js',
-          'file:///home/me/node_modules/oh-my-opencode-slim@1.2.3/dist/index.js',
-          'file:///home/me/oh-my-opencode-slim/src/index.ts',
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim')).href,
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim/dist/index.js')).href,
+          pathToFileURL(
+            join(
+              tmpDir,
+              'node_modules/oh-my-opencode-slim@1.2.3/dist/index.js',
+            ),
+          ).href,
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim/src/index.ts')).href,
         ],
       }),
     );
@@ -730,10 +740,12 @@ describe('config-io', () => {
   test('addPluginToOpenCodeConfig identifies file entries in a renamed local checkout by package.json', async () => {
     const configPath = join(tmpDir, 'opencode', 'opencode.json');
     paths.ensureConfigDir();
-    const checkout = join(tmpDir, 'renamed-checkout');
+    const checkout = join(tmpDir, 'renamed #checkout');
     writePackageJson(checkout);
-    const ownEntry = `file://${join(checkout, 'dist', 'index.js')}`;
-    const unrelated = `file://${join(checkout, 'other-plugin', 'index.js')}`;
+    const ownEntry = pathToFileURL(join(checkout, 'dist', 'index.js')).href;
+    const unrelated = pathToFileURL(
+      join(checkout, 'other-plugin', 'index.js'),
+    ).href;
     writeFileSync(
       configPath,
       JSON.stringify({ plugins: [unrelated, ownEntry] }),
@@ -756,12 +768,14 @@ describe('config-io', () => {
     mkdirSync(join(impostor, 'dist'), { recursive: true });
     writeFileSync(
       join(impostor, 'package.json'),
-      JSON.stringify({ name: 'some-other-plugin' }),
+      `\uFEFF${JSON.stringify({ name: 'some-other-plugin' })}`,
     );
     writeFileSync(join(impostor, 'index.js'), '');
     writeFileSync(join(impostor, 'dist', 'index.js'), '');
-    const unrelatedRoot = `file://${join(impostor, 'index.js')}`;
-    const unrelatedDist = `file://${join(impostor, 'dist', 'index.js')}`;
+    const unrelatedRoot = pathToFileURL(join(impostor, 'index.js')).href;
+    const unrelatedDist = pathToFileURL(
+      join(impostor, 'dist', 'index.js'),
+    ).href;
     writeFileSync(
       configPath,
       JSON.stringify({ plugins: [unrelatedRoot, unrelatedDist] }),
@@ -785,7 +799,9 @@ describe('config-io', () => {
     // No such directory on disk (moved/deleted install, or a config
     // synced from another machine): the structural match alone claims
     // the stale entry so the refresh can replace it.
-    const stale = `file://${join(tmpDir, 'gone', 'oh-my-opencode-slim', 'dist', 'index.js')}`;
+    const stale = pathToFileURL(
+      join(tmpDir, 'gone', 'oh-my-opencode-slim', 'dist', 'index.js'),
+    ).href;
     writeFileSync(configPath, JSON.stringify({ plugins: [stale] }));
     process.argv[1] = '';
 

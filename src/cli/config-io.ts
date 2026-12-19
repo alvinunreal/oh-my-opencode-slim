@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { mutateJsonFile, writeJsonAtomic } from '../config/json-file';
 import { parseJsonConfigText } from '../config/jsonc';
 import {
@@ -73,18 +74,8 @@ function isLocalPackageRootEntry(entry: string): boolean {
   }
 }
 
-function decodePathSegment(segment: string): string {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    // Keep the raw segment; a malformed escape cannot name the package.
-    return segment;
-  }
-}
-
 function isPackagePathSegment(segment: string): boolean {
-  const decoded = decodePathSegment(segment);
-  return decoded === PACKAGE_NAME || decoded.startsWith(`${PACKAGE_NAME}@`);
+  return segment === PACKAGE_NAME || segment.startsWith(`${PACKAGE_NAME}@`);
 }
 
 // Entry points a file:// plugin entry for this package can legitimately
@@ -102,65 +93,37 @@ const PACKAGE_ENTRY_SUFFIXES = new Set([
 ]);
 
 function isFilePluginEntry(entry: string): boolean {
-  const rawPath = entry.slice('file://'.length).split(/[?#]/, 1)[0];
-  const segments = normalizePathForMatch(rawPath)
-    .split('/')
-    .filter((segment) => segment.length > 0);
-
-  // Structural identification: a whole segment names the package and
-  // what follows it is one of this package's entry points. An ancestor
-  // segment alone is not enough — an unrelated entry such as
-  // file:///home/me/oh-my-opencode-slim/other-plugin/index.js must
-  // survive the installer's refresh.
-  const structuralIndex = segments.findIndex(
-    (segment, index) =>
-      isPackagePathSegment(segment) &&
-      PACKAGE_ENTRY_SUFFIXES.has(
-        segments
-          .slice(index + 1)
-          .map(decodePathSegment)
-          .join('/'),
-      ),
-  );
-  if (structuralIndex >= 0) {
-    // A directory can carry this package's name while containing a
-    // different package. When the candidate root is on disk and its
-    // package.json names another package, filesystem identification
-    // vetoes the structural claim. When the path is unavailable
-    // (moved/deleted install, config synced from another machine) or
-    // carries no readable package name, the structural claim stands so
-    // stale entries are still refreshed.
-    const candidateRoot = `/${segments
-      .slice(0, structuralIndex + 1)
-      .map(decodePathSegment)
-      .join('/')}`;
-    try {
-      const packageJson = JSON.parse(
-        readFileSync(join(candidateRoot, 'package.json'), 'utf-8'),
-      ) as { name?: unknown };
-      if (
-        typeof packageJson.name === 'string' &&
-        packageJson.name !== PACKAGE_NAME
-      ) {
-        return false;
-      }
-    } catch {
-      // Unavailable or unreadable: keep the structural claim.
-    }
-    return true;
+  let decodedPath: string;
+  try {
+    const url = new URL(entry);
+    if (url.hostname || url.pathname.startsWith('//')) return false;
+    decodedPath = fileURLToPath(url);
+  } catch {
+    return false;
   }
 
-  // Filesystem identification for a checkout whose directory is not
-  // named after the package: the entry must resolve to this package's
-  // root (package.json name) plus one of its entry points.
-  const decodedPath = `/${segments.map(decodePathSegment).join('/')}`;
-  if (isLocalPackageRootEntry(decodedPath)) return true;
-  const packageRoot = findPackageRoot(decodedPath);
-  if (!packageRoot) return false;
-  const relative = normalizePathForMatch(decodedPath)
-    .slice(normalizePathForMatch(packageRoot).length)
-    .replace(/^\/+/, '');
-  return PACKAGE_ENTRY_SUFFIXES.has(relative);
+  // Inspect only the package root and known entry points. Keep the native
+  // drive/root intact when checking a Windows checkout's manifest.
+  for (const suffix of PACKAGE_ENTRY_SUFFIXES) {
+    const tail = suffix ? sep + suffix.split('/').join(sep) : '';
+    if (!decodedPath.endsWith(tail)) continue;
+    const root = decodedPath.slice(0, decodedPath.length - tail.length);
+    if (!root) continue;
+    try {
+      const manifest = JSON.parse(
+        readFileSync(join(root, 'package.json'), 'utf-8').replace(
+          /^\uFEFF/,
+          '',
+        ),
+      );
+      if (typeof manifest?.name === 'string')
+        return manifest.name === PACKAGE_NAME;
+    } catch {
+      // Stale installs may no longer have a readable manifest.
+    }
+    if (isPackagePathSegment(basename(root))) return true;
+  }
+  return false;
 }
 
 function isPackageManagerInstall(path: string): boolean {
