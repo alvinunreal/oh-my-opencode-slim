@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { log } from '../utils/logger';
 import { SessionPresetLocationMismatch } from './preset-rpc';
 import type { V2AgentRuntimeProfiles } from './runtime-profiles';
 import type { V2Context } from './types';
@@ -775,6 +776,21 @@ export function wrapSessionPresetSubagent(options: {
         },
       );
       submitted = true;
+      if (
+        admission.explicitModel &&
+        admission.model &&
+        typeof args.model === 'string' &&
+        args.model.split('#', 1)[0] !== admission.model.split('#', 1)[0]
+      ) {
+        log('[v2] subagent model override', {
+          sessionID: context.sessionID,
+          callID: context.id,
+          agent: args.agent ?? agent,
+          preset: bundle.presetName,
+          presetModel: admission.model,
+          requestedModel: args.model,
+        });
+      }
       if (existingID && adopted) {
         await options.presets.adoptExecution(
           existingID,
