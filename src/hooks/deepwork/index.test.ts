@@ -116,7 +116,9 @@ describe('deepwork command hook', () => {
       'utf-8',
     );
     expect(skill).toContain('.slim/deepwork/<session-id>.md');
-    expect(skill).toContain('ensure `.gitignore` contains');
+    expect(skill).toContain('git rev-parse --git-common-dir');
+    expect(skill).toContain('<common-dir>/info/exclude');
+    expect(skill).not.toContain('ensure `.gitignore` contains');
     expect(skill).not.toContain('!.slim/deepwork/**');
     expect(skill).toContain('status: active');
   });
