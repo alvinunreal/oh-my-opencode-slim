@@ -217,11 +217,10 @@ Presets can inherit from one base preset with `extends`: a `design` preset can
 extend `base` and override only its designer model. On v2, `/preset` lets you
 apply subagent inference settings to **Current session** or change the
 **Global default**.
-`/preset <name>` applies the preset to the session you are
-in — no restart — while manual configuration edits change the default for
-future sessions and refresh default-bound roots on their next admission.
-Explicitly applied sessions keep their saved configuration until you reapply
-the preset to that session.
+Unless you choose a preset first, Slim saves the effective default before
+the session's first prompt. Changing the default or editing a preset leaves
+that snapshot intact. Run `/preset <name>` in the current session to switch
+presets or pick up edits to the same preset without restarting.
 After reapplying, explicitly continuing a bound child with the same agent
 adopts the parent's updated inference settings while retaining its ID and
 history. This is best-effort: a failed continuation can leave the native
