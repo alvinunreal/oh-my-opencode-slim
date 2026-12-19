@@ -43,8 +43,10 @@ import { acquireMarketplaceLease } from '../marketplace/lease';
 import { MarketplaceStore } from '../marketplace/store';
 import { flushLoggerForTesting } from '../utils/logger';
 import { tick } from '../utils/test-timers';
+import * as configWatch from './config-watch';
 import { FRESH_DELEGATION_POLICY } from './fresh-delegation';
 import { compilePermissionPolicy } from './permissions';
+import type { SessionPresetRecord } from './session-presets';
 import { createV2Setup } from './setup';
 import type {
   V2Context,
@@ -97,6 +99,7 @@ interface MockCalls {
   modelRequestHookCb:
     | ((event: Record<string, unknown>) => Promise<void>)
     | undefined;
+  retryHookCb: ((event: any) => Promise<void>) | undefined;
   disposed: string[];
   /** Replay registered skill transforms for one simulated state rebuild. */
   rebuildSkills: () => void;
@@ -112,6 +115,7 @@ function createEventQueue() {
     | undefined;
   let returnCalled = false;
   let pulled = 0;
+  let resolveDrained: (() => void) | undefined;
 
   const iterator: AsyncIterator<Record<string, unknown>> = {
     next: () => {
@@ -125,6 +129,8 @@ function createEventQueue() {
       if (returnCalled) {
         return Promise.resolve({ value: undefined, done: true });
       }
+      resolveDrained?.();
+      resolveDrained = undefined;
       return new Promise((resolve) => {
         resolveNext = resolve;
       });
@@ -157,6 +163,12 @@ function createEventQueue() {
       }
     },
     pulled: () => pulled,
+    drained: () =>
+      resolveNext
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            resolveDrained = resolve;
+          }),
     isReturnCalled: () => returnCalled,
     pendingCount: () => pending.length,
   };
@@ -202,6 +214,7 @@ function makeMockV2Context(
     contextHookCb: undefined,
     promptHookCb: undefined,
     modelRequestHookCb: undefined,
+    retryHookCb: undefined,
     disposed: [],
     pluginUpdates: [],
     rebuildSkills: () => {
@@ -348,7 +361,7 @@ function makeMockV2Context(
         agent: 'orchestrator',
       }),
       hook: async (
-        name: 'context' | 'prompt',
+        name: 'context' | 'prompt' | 'retry' | 'model.request',
         cb: (event: never) => Promise<void>,
       ) => {
         calls.hooks.push(`session:${name}`);
@@ -359,6 +372,8 @@ function makeMockV2Context(
         } else if (name === 'model.request') {
           calls.modelRequestHookCb =
             cb as unknown as MockCalls['modelRequestHookCb'];
+        } else if (name === 'retry') {
+          calls.retryHookCb = cb as MockCalls['retryHookCb'];
         }
         return reg(`session.hook:${name}`);
       },
@@ -1020,12 +1035,6 @@ describe('createV2Setup e2e', () => {
             },
           ]
         : [];
-    let retryHook: ((event: any) => Promise<void>) | undefined;
-    const originalSessionHook = (ctx.session as any).hook;
-    (ctx.session as any).hook = (name: string, callback: any) => {
-      if (name === 'retry') retryHook = callback;
-      return originalSessionHook.call(ctx.session, name, callback);
-    };
     const switches: unknown[] = [];
     ctx.session.switchModel = async (input) => {
       switches.push(input);
@@ -1033,6 +1042,7 @@ describe('createV2Setup e2e', () => {
     let nativeCalls = 0;
     let nativeFailure: 'authorization' | 'switch' | 'after-prompt' | undefined;
     let afterNativePrompt: ((sessionID: string) => Promise<void>) | undefined;
+    let deliveredMetadata: Record<string, unknown>;
     const nativeInputs: Array<Record<string, unknown>> = [];
     const native = {
       description: 'native',
@@ -1065,11 +1075,14 @@ describe('createV2Setup e2e', () => {
           identities.get(id).model = model;
         }
         await context.progress({ sessionID: id, status: 'running' });
-        await calls.promptHookCb?.({
+        const admitted = {
           sessionID: id,
           messageID: `message-${nativeCalls}`,
           prompt: { text: 'work' },
-        });
+          metadata: {},
+        };
+        await calls.promptHookCb?.(admitted);
+        deliveredMetadata = admitted.metadata;
         order.push(`prompt:${id}`);
         await afterNativePrompt?.(id);
         if (nativeFailure === 'after-prompt') throw new Error('native failed');
@@ -1272,9 +1285,9 @@ describe('createV2Setup e2e', () => {
           { signal: new AbortController().signal },
         ),
       ).rejects.toThrow('location mismatch');
-      expect(retryHook).toBeFunction();
+      expect(calls.retryHookCb).toBeFunction();
       const retry = async (sessionID: string, providerID: string, id: string) =>
-        retryHook?.({
+        calls.retryHookCb?.({
           sessionID,
           agent: 'explorer',
           model: { providerID, id },
@@ -1340,6 +1353,19 @@ describe('createV2Setup e2e', () => {
       expect(
         stored.get(`session-preset/v1/${agentlessChild}`).explicitModel,
       ).toBe(false);
+      const ordinaryBinding = stored.get(`session-preset/v1/${agentlessChild}`);
+      nativeFailure = 'switch';
+      await expect(
+        launch('agentless-rejected', 'root', {
+          agent: undefined,
+          sessionID: agentlessChild,
+          model: 'manual/agentless#low',
+        }),
+      ).rejects.toThrow('native switch failed');
+      nativeFailure = undefined;
+      expect(stored.get(`session-preset/v1/${agentlessChild}`)).toEqual(
+        ordinaryBinding,
+      );
       await launch('agentless-resume', 'root', {
         agent: undefined,
         sessionID: agentlessChild,
@@ -1393,11 +1419,43 @@ describe('createV2Setup e2e', () => {
       // Same-ID continuation installs B before the real prompt/context hooks,
       // while KV still contains A. The parent's before-hook intention wins
       // even if another Apply lands before execute starts.
-      (ctx as any).model = {
+      const modelDomain = {
         list: async () => ({
-          data: [{ providerID: 'test', id: 'b', variants: [{ id: 'low' }] }],
+          data: [
+            { providerID: 'test', id: 'a', variants: [{ id: 'high' }] },
+            { providerID: 'test', id: 'b', variants: [{ id: 'low' }] },
+            { providerID: 'override', id: 'static' },
+            {
+              providerID: 'override',
+              id: 'model',
+              variants: [{ id: 'override-v' }],
+            },
+            {
+              providerID: 'manifest',
+              id: 'model',
+              variants: [{ id: 'manifest-v' }],
+            },
+            {
+              providerID: 'native',
+              id: 'root-model',
+              variants: [{ id: 'high' }],
+            },
+            { providerID: 'next-native', id: 'inherited' },
+            {
+              providerID: 'host',
+              id: 'oracle-model',
+              variants: [{ id: 'host-variant' }],
+            },
+            {
+              providerID: 'host',
+              id: 'lead-model',
+              variants: [{ id: 'medium' }],
+            },
+          ],
         }),
       };
+      (ctx as any).model = modelDomain;
+      const modelList = spyOn(modelDomain, 'list');
       // Native running is already a successful submission. A later KV error
       // must report failure without discarding the running child's B inference.
       const beforeFailedCommit = structuredClone(
@@ -1523,8 +1581,10 @@ describe('createV2Setup e2e', () => {
           background: true,
         },
       };
+      modelList.mockClear();
       await calls.toolBeforeCb?.(continuation);
       expect((continuation.input as any).model).toBeUndefined();
+      expect(modelList).not.toHaveBeenCalled();
       await rpc.apply(
         { sessionID: 'root', presetName: 'A' },
         { signal: new AbortController().signal },
@@ -1558,6 +1618,7 @@ describe('createV2Setup e2e', () => {
         id: continuation.id,
         signal: new AbortController().signal,
         progress: async () => {
+          expect(modelList).toHaveBeenCalledTimes(1);
           expect(identities.get('ses_child-1').model).toEqual({
             providerID: 'test',
             id: 'b',
@@ -1651,9 +1712,11 @@ describe('createV2Setup e2e', () => {
       const beforeResumeRetry = switches.length;
       await retry('ses_child-1', 'manual', 'resumed');
       expect(switches).toHaveLength(beforeResumeRetry);
+      modelList.mockClear();
       await launch('fallback-resume-call', 'root', {
         sessionID: 'ses_child-1',
       });
+      expect(modelList).not.toHaveBeenCalled();
       expect(stored.get('session-preset/v1/ses_child-1').explicitModel).toBe(
         true,
       );
@@ -1688,6 +1751,20 @@ describe('createV2Setup e2e', () => {
         expect(
           stored.get(`session-preset/v1/${sessionID}`).bundle.presetName,
         ).toBe('A');
+        await calls.contextHookCb?.({
+          ...crossProviderContext,
+          sessionID,
+          model: identities.get(sessionID).model,
+          options: {},
+          messages: [
+            {
+              id: `message-${nativeCalls}`,
+              role: 'user',
+              content: [],
+              metadata: deliveredMetadata,
+            },
+          ],
+        });
         const nestedB = await launch(
           'nested-before-outer-commit',
           sessionID,
@@ -2074,6 +2151,366 @@ describe('createV2Setup e2e', () => {
       );
     } finally {
       await cleanup();
+    }
+  }, 20_000);
+
+  const prepareExplicitFallbackHarness = async (
+    explicit = true,
+    explorerModels: Array<string | { id: string; variant: string }> = [
+      { id: 'p/model', variant: 'high' },
+      { id: 'p/model', variant: 'low' },
+      'q/backup',
+    ],
+  ) => {
+    const configPath = path.join(
+      projectDir,
+      '.opencode',
+      'oh-my-opencode-slim.json',
+    );
+    const writeConfig = (enabled: boolean) =>
+      Bun.write(
+        configPath,
+        JSON.stringify({
+          companion: { enabled: false },
+          fallback: { enabled, maxRetries: 1 },
+          agents: {
+            orchestrator: { model: ['p/root-model', 'q/root-backup'] },
+            explorer: { model: explorerModels },
+          },
+        }),
+      );
+    await writeConfig(true);
+    const { ctx, calls, nativeSubagent } = makeMockV2Context(projectDir);
+    const identities = new Map<string, any>([
+      [
+        'root',
+        {
+          id: 'root',
+          directory: projectDir,
+          agent: 'orchestrator',
+          model: { providerID: 'p', id: 'root-model' },
+        },
+      ],
+    ]);
+    ctx.session.get = async ({ sessionID }) => {
+      const info = identities.get(sessionID);
+      if (!info) return info;
+      return {
+        ...info,
+        location: { directory: info.directory },
+        ...(info.model
+          ? {
+              model: {
+                ...info.model,
+                variant: info.model.variant ?? 'default',
+              },
+            }
+          : {}),
+      };
+    };
+    const switches: Array<{ sessionID: string; model: any }> = [];
+    ctx.session.switchModel = async (input) => {
+      switches.push(input);
+      const identity = identities.get(input.sessionID);
+      if (identity) identity.model = input.model;
+    };
+    let nativeCalls = 0;
+    nativeSubagent.execute = async (input: any, context: any) => {
+      nativeCalls++;
+      const id = input.sessionID ?? `ses_child-${nativeCalls}`;
+      const [selection, variant] = String(input.model ?? '').split('#');
+      const [providerID, ...modelID] = selection.split('/');
+      identities.set(id, {
+        id,
+        directory: projectDir,
+        parentID: context.sessionID,
+        agent: 'explorer',
+        model: {
+          providerID,
+          id: modelID.join('/'),
+          ...(variant ? { variant } : {}),
+        },
+      });
+      await context.progress({ sessionID: id, status: 'running' });
+      await calls.promptHookCb?.({
+        sessionID: id,
+        messageID: `message-${nativeCalls}`,
+        prompt: { text: 'work' },
+      });
+      return { content: 'native-result', metadata: { sessionID: id } };
+    };
+    const nativeExecute = nativeSubagent.execute;
+    let cleanup = await createV2Setup()(ctx);
+    const dispose = async () => {
+      await cleanup();
+    };
+    const admit = async (sessionID: string) => {
+      const promptHook = calls.promptHookCb;
+      if (!promptHook) throw new Error('prompt hook not registered');
+      await promptHook({
+        sessionID,
+        messageID: `resume-${sessionID}`,
+        prompt: { text: 'resume' },
+      });
+    };
+    try {
+      await calls.activatePlugins();
+      await admit('root');
+      const call = {
+        tool: 'subagent',
+        sessionID: 'root',
+        id: 'explicit-launch',
+        input: {
+          agent: 'explorer',
+          prompt: 'work',
+          background: false,
+          ...(explicit ? { model: 'p/model#high' } : {}),
+        },
+      };
+      if (!calls.toolBeforeCb)
+        throw new Error('tool before hook not registered');
+      await calls.toolBeforeCb(call);
+      const result = (await nativeSubagent.execute(call.input, {
+        sessionID: 'root',
+        id: 'explicit-launch',
+        signal: new AbortController().signal,
+        progress: async () => {},
+      })) as any;
+      const childID = result.metadata.sessionID as string;
+      const readRecord = async () => {
+        const record = (await ctx.storage?.get(
+          `session-preset/v1/${childID}`,
+        )) as SessionPresetRecord | undefined;
+        if (!record) throw new Error('session preset record missing');
+        return record;
+      };
+      return {
+        identities,
+        switches,
+        childID,
+        admit,
+        writeConfig,
+        readRecord,
+        retry: async ({
+          sessionID = childID,
+          error,
+          decision,
+        }: {
+          sessionID?: string;
+          error: unknown;
+          decision: { retry: boolean };
+        }) => {
+          if (!calls.retryHookCb) throw new Error('retry hook not registered');
+          const { agent, model } = identities.get(sessionID);
+          const event = { sessionID, agent, model, error, decision };
+          await calls.retryHookCb(event);
+          return event.decision;
+        },
+        expectAdvance: async (model: unknown, start: number) => {
+          expect(switches.at(-1)).toEqual({ sessionID: childID, model });
+          expect(identities.get(childID).model).toEqual(model);
+          expect((await readRecord()).explicitLaunch).toEqual({
+            agent: 'explorer',
+            start,
+          });
+        },
+        recreate: async () => {
+          calls.retryHookCb = undefined;
+          await cleanup();
+          nativeSubagent.execute = nativeExecute;
+          cleanup = await createV2Setup()(ctx);
+          await calls.activatePlugins();
+        },
+        dispose,
+      };
+    } catch (error) {
+      await dispose();
+      throw error;
+    }
+  };
+
+  test('a cold ordinary child retry uses its enabled execution bundle instead of the disabled live default', async () => {
+    const harness = await prepareExplicitFallbackHarness(false);
+    try {
+      expect((await harness.readRecord()).explicitModel).toBe(false);
+      await Bun.write(
+        path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          companion: { enabled: false },
+          fallback: { enabled: false },
+          agents: { explorer: { model: ['other/a', 'other/b'] } },
+        }),
+      );
+      await harness.recreate();
+      await harness.retry({
+        error: { type: 'provider.content-filter', message: 'content filter' },
+        decision: { retry: false },
+      });
+      expect(harness.switches.at(-1)).toEqual({
+        sessionID: harness.childID,
+        model: { providerID: 'p', id: 'model', variant: 'low' },
+      });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('explicit fallback advances on a free-tier limit and honors the budget for an incomplete stream', async () => {
+    const harness = await prepareExplicitFallbackHarness(true, [
+      { id: 'p/model', variant: 'high' },
+      { id: 'p/model', variant: 'low' },
+      'p/paid',
+      'q/backup',
+    ]);
+    try {
+      await harness.retry({
+        error: {
+          type: 'provider.free-limit',
+          message: 'The usage limit has been reached',
+        },
+        decision: { retry: true },
+      });
+      await harness.expectAdvance({ providerID: 'p', id: 'paid' }, 2);
+      const incomplete = {
+        type: 'provider.invalid-output',
+        message: 'OpenAI Chat stream ended without finish_reason',
+      };
+      await harness.retry({ error: incomplete, decision: { retry: true } });
+      expect(harness.switches).toHaveLength(1);
+      await harness.retry({
+        error: {
+          ...incomplete,
+          message: 'Mistral Chat stream ended without finish_reason',
+        },
+        decision: { retry: true },
+      });
+      await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 3);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('live reload preserves the root’s retry budget and a resumed child skips its parent’s down provider', async () => {
+    let refresh: (() => Promise<void>) | undefined;
+    const watcher = spyOn(
+      configWatch,
+      'watchPluginConfigFiles',
+    ).mockImplementation(({ onChanged }) => {
+      refresh = async () => {
+        await onChanged(new AbortController().signal);
+      };
+      return { dispose: async () => {} };
+    });
+    try {
+      const harness = await prepareExplicitFallbackHarness();
+      try {
+        if (!refresh) throw new Error('profile refresh not registered');
+        const rootError = {
+          sessionID: 'root',
+          error: { type: 'provider.transport', message: 'socket hang up' },
+        };
+        await harness.retry({ ...rootError, decision: { retry: true } });
+        expect(harness.switches).toEqual([]);
+        await harness.writeConfig(false);
+        await refresh();
+        await harness.retry({ ...rootError, decision: { retry: false } });
+        expect(harness.switches).toEqual([]);
+        await Bun.write(
+          path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+          '{',
+        );
+        await expect(refresh()).rejects.toThrow();
+        await harness.retry({ ...rootError, decision: { retry: false } });
+        expect(harness.switches).toEqual([]);
+        await harness.writeConfig(true);
+        await refresh();
+        await harness.retry({ ...rootError, decision: { retry: true } });
+        expect(harness.switches).toEqual([
+          { sessionID: 'root', model: { providerID: 'q', id: 'root-backup' } },
+        ]);
+
+        const sessionID = 'historical-child';
+        const model = { providerID: 'p', id: 'model', variant: 'high' };
+        harness.identities.set(sessionID, {
+          id: sessionID,
+          directory: projectDir,
+          parentID: 'root',
+          agent: 'explorer',
+          model,
+        });
+        await harness.admit(sessionID);
+        await harness.retry({
+          sessionID,
+          error: { type: 'provider.content-filter', message: 'blocked' },
+          decision: { retry: false },
+        });
+        expect(harness.switches.at(-1)).toEqual({
+          sessionID,
+          model: { providerID: 'q', id: 'backup' },
+        });
+      } finally {
+        await harness.dispose();
+      }
+    } finally {
+      watcher.mockRestore();
+    }
+  });
+
+  test('an explicit subagent launch advances same-model variants and cold-recovers its launch position', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      expect((await harness.readRecord()).explicitLaunch).toEqual({
+        agent: 'explorer',
+        start: 0,
+      });
+      expect(
+        await harness.retry({
+          error: { type: 'provider.content-filter', message: 'content filter' },
+          decision: { retry: false },
+        }),
+      ).toMatchObject({ retry: true });
+      expect(harness.switches).toHaveLength(1);
+      await harness.expectAdvance(
+        { providerID: 'p', id: 'model', variant: 'low' },
+        1,
+      );
+      // Recreate the plugin with the same storage and native identities, and
+      // fail again before any prompt admission reloads per-session state.
+      await harness.recreate();
+      expect(
+        await harness.retry({
+          error: { type: 'provider.content-filter', message: 'content filter' },
+          decision: { retry: false },
+        }),
+      ).toMatchObject({ retry: true });
+      expect(harness.switches).toHaveLength(2);
+      await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 2);
+    } finally {
+      await harness.dispose();
+    }
+  }, 20_000);
+
+  test('a manual later selection with a successor does not switch or move the persisted launch position', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      // The user's native selection moved to a later entry that still has a
+      // successor, while the persisted launch position stays at the start.
+      harness.identities.get(harness.childID).model = {
+        providerID: 'p',
+        id: 'model',
+        variant: 'low',
+      };
+      await harness.retry({
+        error: { type: 'provider.content-filter', message: 'content filter' },
+        decision: { retry: true },
+      });
+      expect(harness.switches).toEqual([]);
+      expect((await harness.readRecord()).explicitLaunch).toEqual({
+        agent: 'explorer',
+        start: 0,
+      });
+    } finally {
+      await harness.dispose();
     }
   }, 20_000);
 
@@ -6063,14 +6500,15 @@ describe('createV2Setup e2e', () => {
     expect(logAfterDispose).not.toContain('ses_after');
   }, 20_000);
 
-  test('event pump synthesizes session.deleted from the live `data` shape into the v1 cleanup path', async () => {
+  test('event pump dispatches deletion once per native or legacy event, even when preset removal fails', async () => {
     const { ctx, events } = makeMockV2Context(projectDir);
+    if (!ctx.storage) throw new Error('test preset storage unavailable');
+    const remove = spyOn(ctx.storage, 'remove');
+    remove.mockRejectedValueOnce(new Error('preset removal unavailable'));
     const cleanup = await createV2Setup()(ctx);
 
     try {
       // Live wire shape: payload keyed under `data` (verified live).
-      // The shared fallback observer consumes the synthesized v1 identity;
-      // no task-manager cleanup path exists on V2.
       events.push({
         id: 'evt_session_deleted',
         created: 1_788_961_637_000,
@@ -6078,13 +6516,26 @@ describe('createV2Setup e2e', () => {
         durable: { aggregateID: 'ses_gone', seq: 1, version: 1 },
         data: { sessionID: 'ses_gone' },
       });
+      events.push({
+        type: 'session.deleted',
+        properties: { sessionID: 'ses_legacy' },
+      });
 
-      await settlePump();
-      const logText = readPluginLog();
-      expect(logText).toContain(
-        '[foreground-fallback] session.deleted observed',
-      );
-      expect(logText).toContain('ses_gone');
+      await events.drained();
+      await flushLoggerForTesting();
+      expect(remove.mock.calls.map(([key]) => key)).toEqual([
+        'session-preset/v1/ses_gone',
+        'session-preset/v1/ses_legacy',
+      ]);
+      const deletions = readPluginLog()
+        .split('\n')
+        .filter((line) =>
+          line.includes('[foreground-fallback] session.deleted observed'),
+        );
+      expect(deletions).toEqual([
+        expect.stringContaining('ses_gone'),
+        expect.stringContaining('ses_legacy'),
+      ]);
     } finally {
       await cleanup();
     }
@@ -6273,6 +6724,175 @@ describe('createV2Setup e2e', () => {
     }
   }, 20_000);
 
+  test('native subagent overrides use the current chat catalog and the parent variant', async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        companion: { enabled: false },
+        agents: {
+          explorer: {
+            model: [
+              'test/variant-retired',
+              'removed/next',
+              { id: 'test/alias', variant: 'low' },
+            ],
+            variant: 'high',
+          },
+          fixer: {
+            inheritModelFrom: 'session',
+            model: ['test/other', { id: 'test/alias', variant: 'low' }],
+          },
+          oracle: {
+            inheritModelFrom: 'session',
+            variant: 'high',
+            model: [
+              'removed/inherited-backup',
+              { id: 'test/specialist', variant: 'low' },
+            ],
+          },
+        },
+      }),
+    );
+    const { ctx, calls, nativeSubagent } = makeMockV2Context(projectDir);
+    const childID = 'ses_native_default';
+    ctx.session.get = async ({ sessionID }) => ({
+      id: sessionID,
+      directory: projectDir,
+      ...(sessionID === childID
+        ? { parentID: 'root', agent: 'explorer' }
+        : {
+            agent: 'orchestrator',
+            model: { providerID: 'test', id: 'alias', variant: 'default' },
+          }),
+    });
+    const switches: unknown[] = [];
+    ctx.session.switchModel = async (input) => void switches.push(input);
+    nativeSubagent.execute = async (_input, context: any) => {
+      await context.progress({ sessionID: childID });
+      await calls.promptHookCb?.({
+        sessionID: childID,
+        messageID: 'native-default-admission',
+        prompt: { text: 'work' },
+      });
+      return {};
+    };
+    let catalogReads = 0;
+    let chatModels = [
+      { providerID: 'test', id: 'variant-retired', variants: [] },
+      { providerID: 'test', id: 'specialist', variants: [{ id: 'low' }] },
+      {
+        providerID: 'test',
+        id: 'alias',
+        modelID: 'upstream-name',
+        variants: [{ id: 'low' }],
+      },
+    ];
+    Object.assign(ctx, {
+      model: {
+        list: async (input: unknown) => {
+          expect(input).toEqual({ types: ['chat'] });
+          catalogReads++;
+          return { data: chatModels };
+        },
+      },
+    });
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const prepare = async (agent: string, model?: string) => {
+        const event = {
+          tool: 'subagent',
+          sessionID: 'root',
+          id: `launch-${agent}`,
+          input: { agent, prompt: 'work', background: false, model },
+        };
+        await calls.toolBeforeCb?.(event);
+        return event;
+      };
+      expect((await prepare('explorer')).input.model).toBe('test/alias#low');
+      expect(catalogReads).toBe(1);
+      expect((await prepare('fixer')).input.model).toBe('test/alias');
+      expect(catalogReads).toBe(2);
+      expect((await prepare('oracle')).input.model).toBe('test/specialist#low');
+      expect(catalogReads).toBe(3);
+      expect((await prepare('explorer', 'manual/model#high')).input.model).toBe(
+        'manual/model#high',
+      );
+      expect(catalogReads).toBe(3);
+      chatModels = [{ providerID: 'native', id: 'default', variants: [] }];
+      const noOverride = await prepare('explorer');
+      expect(noOverride.input.model).toBeUndefined();
+      expect(catalogReads).toBe(4);
+      await nativeSubagent.execute(noOverride.input, {
+        sessionID: noOverride.sessionID,
+        id: noOverride.id,
+        signal: new AbortController().signal,
+        progress: async () => {},
+      });
+      expect(switches).toEqual([]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('native no-route uses the effective visible primary for an agentless root', async () => {
+    await Bun.write(
+      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        companion: { enabled: false },
+        agents: {
+          explorer: { model: ['test/current', 'test/explorer-backup'] },
+          orchestrator: { model: ['test/current', 'test/wrong-backup'] },
+        },
+      }),
+    );
+    const { ctx, events } = makeMockV2Context(projectDir);
+    const sessionID = 'root-no-route-no-agent';
+    const created = Date.now();
+    ctx.agent.list = async () => [
+      { id: 'hidden', mode: 'primary', hidden: true },
+      { id: 'explorer', mode: 'all' },
+      { id: 'orchestrator', mode: 'primary' },
+    ];
+    ctx.session.get = async () => ({
+      id: sessionID,
+      directory: projectDir,
+      model: { providerID: 'test', id: 'current' },
+    });
+    ctx.session.context = async () => [
+      { id: 'msg_user', type: 'user', time: { created } },
+    ];
+    const switched: unknown[] = [];
+    ctx.session.switchModel = async (input) => {
+      switched.push(input);
+    };
+    ctx.session.hook = async () => ({ dispose() {} });
+    const continued = Promise.withResolvers<unknown>();
+    ctx.session.prompt = async (input) => {
+      continued.resolve(input);
+      return {};
+    };
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      events.push({
+        type: 'session.execution.failed',
+        created: Date.now(),
+        data: {
+          sessionID,
+          error: {
+            type: 'provider.no-route',
+            message: 'Model unavailable: test/current',
+          },
+        },
+      });
+      expect(await continued.promise).toMatchObject({ sessionID });
+      expect(switched).toEqual([
+        { sessionID, model: { providerID: 'test', id: 'explorer-backup' } },
+      ]);
+    } finally {
+      await cleanup();
+    }
+  });
+
   test('mock context: native prompt hook observes external intent synchronously before permission/profile awaits and suppresses stale retry switch', async () => {
     await Bun.write(
       path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
@@ -6291,13 +6911,6 @@ describe('createV2Setup e2e', () => {
       }),
     );
     const { ctx, calls } = makeMockV2Context(projectDir);
-
-    let retryHook: ((event: any) => Promise<void>) | undefined;
-    const originalSessionHook = (ctx.session as any).hook;
-    (ctx.session as any).hook = (name: string, callback: any) => {
-      if (name === 'retry') retryHook = callback;
-      return originalSessionHook.call(ctx.session, name, callback);
-    };
 
     const switchCalls: unknown[] = [];
     let switchHoldPromise: Promise<void> | undefined;
@@ -6328,6 +6941,7 @@ describe('createV2Setup e2e', () => {
     const cleanup = await createV2Setup()(ctx);
     let releaseSwitch: () => void = () => {};
     try {
+      const retryHook = calls.retryHookCb;
       if (!retryHook) throw new Error('retry hook not registered');
       const promptHook = calls.promptHookCb;
       if (!promptHook) throw new Error('prompt hook not registered');

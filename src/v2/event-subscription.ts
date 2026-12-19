@@ -22,6 +22,15 @@ const STEP_TYPES = [
   'session.step.ended',
 ] as const;
 
+const INBOX_TYPES = [
+  'session.inbox.enqueued',
+  'session.inbox.delivered',
+  'session.inbox.cancelled',
+] as const;
+type InboxEventType = (typeof INBOX_TYPES)[number];
+export const isV2InboxEvent = (type: string): type is InboxEventType =>
+  INBOX_TYPES.some((name) => name === type);
+
 const INPUT_TYPES = [
   'form.created',
   'form.replied',
@@ -36,6 +45,7 @@ export type V2EventSubscriptionType =
   | (typeof IDENTITY_TYPES)[number]
   | (typeof LIFECYCLE_TYPES)[number]
   | (typeof STEP_TYPES)[number]
+  | InboxEventType
   | (typeof INPUT_TYPES)[number]
   | (typeof INTERVIEW_TEXT_TYPES)[number];
 
@@ -63,6 +73,7 @@ export function buildV2EventSubscriptionTypes(
   }
   if (options.fallback) {
     for (const type of STEP_TYPES) types.add(type);
+    for (const type of INBOX_TYPES) types.add(type);
   }
   if (options.cacheMonitor) {
     types.add('session.step.started');

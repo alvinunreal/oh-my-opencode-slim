@@ -48,6 +48,8 @@ while the confirmed model selection remains durable.
 
 For `provider.no-route`, the manager reads the latest context anchor. A root
 session can fall back to a bounded transcript tail when the context read fails.
+If the native session has no agent and the transcript gives no owner, the
+first visible host primary can recover the root when it has a fallback chain.
 Roots and children continue in place; OpenCode delivers a child's settled result
 to its parent. Host calls are bounded by timeouts.
 
@@ -62,12 +64,16 @@ to its parent. Host calls are bounded by timeouts.
   The registered name selects the chain. Restoration compares canonical
   owners and drops the old restore state when the owner changes, including
   when the existing host session lookup first sees the change.
-- `sessionTried`, `sessionRetries`, `requestRejected`, `authGrace`, and
+- `sessionTried`, `sessionRetries`, `requestRejected`, and
   `chainExhaustion` track the current descent. Confirmed recovery, deletion,
   or an observed return to an eligible primary can re-arm the descent.
-- `turnEpoch` fences retry work across a new external prompt.
-  `observedUserMessageIds` and internal admission markers prevent stale or
-  synthetic user messages from being treated as new turns.
+- `authGrace` allows one authentication retry per executing external turn,
+  even across successful tool steps. New prompt intents fence suspended work
+  without starting an executing turn. Only `session.inbox.enqueued` adds a
+  pending ID; delivery or cancellation retires it. The first matching context
+  reconciles the model and variant, including when a synthetic user message
+  follows the prompt. A signed ticket in native prompt metadata proves the
+  admission if the context arrives ahead of the inbox event stream.
 - `inProgress` is process-global, so a replacement manager sees a switch still
   owned by its predecessor. `session.deleted` cleans up per-session state
   without releasing an in-flight switch's ownership.
@@ -79,6 +85,7 @@ messages and other finishes do not establish recovery.
 ## Integration
 
 `src/index.ts` constructs the manager and supplies chains and runtime options.
-The v2 bridge forwards retry hooks and lifecycle events. `SessionLifecycle`
-coordinates deletion cleanup, while `getActiveFallback` exposes the confirmed
-model and provider marks to delegation routing.
+The v2 bridge uses the private `fallbackService` for policy and admission
+correlation and registers `session.retry` separately. The manager normalizes
+event payloads, handles deletion itself, and exposes the confirmed model and
+provider marks to delegation routing via `getActiveFallback`.

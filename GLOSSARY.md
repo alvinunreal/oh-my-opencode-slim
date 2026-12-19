@@ -52,7 +52,7 @@ A glossary of the terms used in this project's domain. Definitions describe what
 
 ## Hooks
 
-- **Hook** — A plugin extension point that reacts to OpenCode lifecycle events (e.g., apply-patch, deepwork, session-lifecycle).
+- **Hook** — A plugin extension point that reacts to OpenCode lifecycle events (e.g., apply-patch, deepwork, foreground-fallback).
 
 ## Interview
 

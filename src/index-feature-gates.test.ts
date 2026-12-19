@@ -479,7 +479,7 @@ describe('plugin feature gates through exported hooks', () => {
       hooks = await createHooks();
       const sessionID = 'ses_live_enabled_retry';
       // A live config refresh pins the refreshed bundle with fallback on.
-      hooks['v2.pinSessionChains']?.(
+      hooks.fallbackService?.pinSessionChains(
         sessionID,
         { orchestrator: ['openai/gpt-b', 'openai/gpt-c'] },
         true,
@@ -516,7 +516,7 @@ describe('plugin feature gates through exported hooks', () => {
       hooks = await createHooks();
       // An explicit /preset (or a persisted child binding) can turn fallback on
       // without the file watcher; the retry hook must stay registered.
-      hooks['v2.pinSessionChains']?.(
+      hooks.fallbackService?.pinSessionChains(
         'ses_explicit_fallback',
         { orchestrator: ['openai/gpt-b', 'openai/gpt-c'] },
         true,

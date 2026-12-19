@@ -86,24 +86,18 @@ const SidebarConfigSchema = z
 
 // Agent override configuration (distinct from SDK's AgentConfig)
 const ModelInheritanceSourceSchema = z.enum(['session', 'orchestrator']);
+export const AgentModelCandidateSchema = z.union([
+  ProviderModelIdSchema,
+  z.object({
+    id: ProviderModelIdSchema,
+    variant: z.string().optional(),
+  }),
+]);
 
 export const AgentOverrideConfigSchema = z
   .object({
     model: z
-      .union([
-        z.string(),
-        z
-          .array(
-            z.union([
-              z.string(),
-              z.object({
-                id: z.string(),
-                variant: z.string().optional(),
-              }),
-            ]),
-          )
-          .min(1),
-      ])
+      .union([z.string(), z.array(AgentModelCandidateSchema).min(1)])
       .optional(),
     inheritModelFrom: ModelInheritanceSourceSchema.optional(),
     temperature: z.number().min(0).max(2).optional(),

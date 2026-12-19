@@ -267,10 +267,14 @@ For Orchestrator model precedence and session overrides, see
   policy leaves the array for fallback rather than using its head as the agent
   default.
 
-Independent specialists move from their primary only after a confirmed parent
-fallback abandons that provider. Request/content-policy failures and manual
-selections do not cause that move. Each child otherwise uses its own chain;
-see [Model fallback](#model-fallback).
+Independent specialists use their own chains. When choosing a model for a
+new delegation, Slim skips models and variants missing from a known chat
+catalog. It also skips providers abandoned by a confirmed parent fallback.
+An unavailable inherited choice can use the specialist's chain if fallback is
+enabled. With `foreground-fallback` in `disabled_hooks`, Slim still checks
+the initial choice but never walks the chain.
+Request/content-policy failures and manual selections do not mark a provider
+as down. Explicit tool model overrides still go to OpenCode unchanged.
 
 ### Orchestrator model selection
 
@@ -476,6 +480,10 @@ hidden seats. Existing Slim `permission.task` maps still project to native rules
 
 ## Model fallback
 
+Each entry in an agent's `model` array needs a `provider/model` ID. Slim warns
+and drops invalid entries from agent and preset chains. If none remain, Slim
+ignores that model override and keeps the rest of the configuration layer.
+
 | Setting | Default | Effect |
 |---|---|---|
 | `fallback.enabled` | `true` | Enable automatic model-chain intervention |
@@ -487,7 +495,8 @@ hidden seats. Existing Slim `permission.task` maps still project to native rules
 Its clock is per session (so agents and sessions do not share probe attempts).
 The original model is retried at the next internal continuation, including a
 tool-call boundary, after the hold expires. An external user turn on the held
-fallback restarts the hold; an explicit model or variant selection clears it.
+fallback restarts the hold when OpenCode runs it, not when it enters the queue.
+An explicit model or variant selection clears the hold.
 Transient provider failures return to the fallback and start another hold.
 Permanent billing and policy/content-filter failures block further probes. No
 background probe runs while the session is idle. This option is supported only
@@ -515,11 +524,11 @@ through a fallback restore or landing on an exhausted primary is not itself
 fresh recovery. Request-rejected models stay excluded until the next external
 prompt even if other recovery resets occur.
 
-OpenCode 2.3 ends content-filter steps without a retry-hook call. Slim uses the
-failed-step evidence to switch and continue that same session. The host reports
-child periods; Slim adds no second completion notifier. A late model switch is
-reconciled only if the observed selection is still its source or target; a
-newer user-selected model is untouched.
+When OpenCode sends a content-filter refusal to `session.retry`, Slim can
+switch models and continue the same turn directly. Failed-step recovery remains
+available when the host ends the step without retrying. The host reports child
+periods; Slim adds no second completion notifier. A late switch is reconciled
+only when the observed selection still matches its source or target.
 
 `fallback.enabled: false` stops intervention but retains retry bookkeeping for
 live/session-applied configuration. `disabled_hooks: ["foreground-fallback"]`

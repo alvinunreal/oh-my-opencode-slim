@@ -11,13 +11,17 @@ export function isNoRouteAnchor(type: unknown, status: unknown): boolean {
   );
 }
 
-export function noRouteModel(message: string): string | undefined {
-  return (
+export function noRouteSelection(message: string) {
+  const model =
     /^Model unavailable: (.+?)(?:\. This provider has been deprecated;.*)?$/.exec(
       message,
-    )?.[1] ??
+    )?.[1];
+  if (model) return { id: model, explicit: true };
+  const variant = /^Variant unavailable for (.+?): (.+)$/.exec(message);
+  if (variant) return { id: variant[1], variant: variant[2], explicit: true };
+  const failed =
     /^(?:Variant unavailable for |Unsupported package for |Cannot initialize )(.+?): /.exec(
       message,
-    )?.[1]
-  );
+    );
+  if (failed) return { id: failed[1], explicit: false };
 }

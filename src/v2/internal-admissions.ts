@@ -8,6 +8,16 @@ const MAX_TRACKED_ADMISSIONS = 4096;
 const admissions = new Map<string, 'prompt' | 'synthetic'>();
 const pending = new Map<string, number>();
 
+export type V2Admission = { messageID: string; ticket?: number };
+export const sameAdmission = (
+  previous: V2Admission | undefined,
+  { messageID, ticket }: V2Admission,
+) => previous?.messageID === messageID && previous.ticket === ticket;
+export const admissionKey = (sessionID: string, messageID: string) =>
+  JSON.stringify([sessionID, messageID]);
+export const hasInternalAdmissionMetadata = (metadata: unknown) =>
+  isRecord(metadata) && metadata[INTERNAL_INITIATOR_METADATA_KEY] === true;
+
 function key(sessionID: string, messageID: string): string {
   return `${sessionID}:${messageID}`;
 }
