@@ -39,7 +39,17 @@ separate once-per-second duty.
 
 Agent registration reuses merged overrides, model arrays and MCP inputs within
 each pass; a larger custom-agent roster no longer repeats those whole-table
-derivations. Health accounting comes from completed registrations.
+derivations. Health accounting comes from completed registrations. Inference-only
+refreshes skip replacement/append prompt discovery and file reads entirely;
+the full registration still checks prompt conflicts.
+
+User permissions live in native OpenCode configuration. Ordinary children no
+longer parse host config files, compile deny tails, read the agent catalog, or
+replace session permissions. One native session read on admission checks whether
+a prior Marketplace ceiling needs restoration. Only a package agent compiles a
+ceiling; its original native rules are retained in host metadata for restart and
+agent-switch recovery. There is no plugin policy cache or second permission
+resolver for ordinary agents.
 
 On v2 with session preset routing enabled, one prompt admission reuses its
 validated session identity and preset binding for profile capture; the next
@@ -91,7 +101,7 @@ hook, tool or utility barrels:
 - Without consumers, Slim skips the associated message and tool work.
   `generate` applies request options and does no work if the finalized agent
   roster needs none; `compaction` is registered for tagged
-  injections, and `prompt` for admission and child permissions. With no
+  injections, and `prompt` for package admission and child permission ceilings. With no
   bundled skills to register or legacy disk copies to clean up, Slim skips its
   skill transform.
 - Council seat assembly loads only when the Council agent is present. It wraps

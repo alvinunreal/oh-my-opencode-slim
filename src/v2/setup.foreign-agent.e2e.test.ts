@@ -167,6 +167,12 @@ function makeMockV2Context(projectDir: string, initialAgents: string[]) {
       reload: async () => {},
     },
     session: {
+      get: async ({ sessionID }: { sessionID: string }) => ({
+        id: sessionID,
+        parentID: 'ses_marketplace_parent',
+        agent: 'historian',
+        directory: projectDir,
+      }),
       update: async (input: unknown) => calls.childUpdates.push(input),
       hook: async (name: string, callback: (event: never) => Promise<void>) => {
         if (name === 'prompt') calls.prompt = callback as typeof calls.prompt;

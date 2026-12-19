@@ -1,21 +1,34 @@
-export interface MarketplaceSkillRequirements {
-  readonly packageId: string;
-  readonly skills: readonly string[];
+export interface MarketplaceNativeInventory {
+  readonly skills?: readonly string[];
+  readonly mcps?: readonly string[];
 }
 
-export function missingMarketplaceSkills(
-  requirements: readonly MarketplaceSkillRequirements[],
-  available: readonly string[],
+export interface MarketplaceDependencyRequirements {
+  readonly packageId: string;
+  readonly skills: readonly string[];
+  readonly mcps: readonly string[];
+}
+
+export function missingMarketplaceDependencies(
+  requirements: readonly MarketplaceDependencyRequirements[],
+  availableSkills: readonly string[],
+  availableMcps: readonly string[],
 ): string[] {
-  const names = new Set(available);
-  return requirements.flatMap(({ packageId, skills }) =>
-    skills
-      .filter((skill) => !names.has(skill))
-      .map((skill) => `${packageId}: ${skill}`),
+  const skills = new Set(availableSkills);
+  const mcps = new Set(availableMcps);
+  return requirements.flatMap(
+    ({ packageId, skills: requiredSkills, mcps: requiredMcps }) => [
+      ...requiredSkills
+        .filter((skill) => !skills.has(skill))
+        .map((skill) => `${packageId}: skill ${skill}`),
+      ...requiredMcps
+        .filter((mcp) => !mcps.has(mcp))
+        .map((mcp) => `${packageId}: MCP ${mcp}`),
+    ],
   );
 }
 
-export function skillIdsFromResponse(
+export function nativeIdsFromResponse(
   response: unknown,
   key: 'name' | 'id',
 ): string[] {
@@ -31,7 +44,22 @@ export function skillIdsFromResponse(
         !item || typeof item !== 'object' || typeof item[key] !== 'string',
     )
   ) {
-    throw new Error('Could not verify the native skill inventory');
+    throw new Error('Could not verify the native dependency inventory');
   }
-  return items.map((item) => item[key] as string);
+  return items
+    .filter((item) => {
+      if (key !== 'name') return true;
+      const status =
+        typeof item.status === 'string'
+          ? item.status
+          : 'status' in item &&
+              item.status &&
+              typeof item.status === 'object' &&
+              'status' in item.status &&
+              typeof item.status.status === 'string'
+            ? item.status.status
+            : undefined;
+      return status !== 'disabled';
+    })
+    .map((item) => item[key] as string);
 }

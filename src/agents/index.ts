@@ -10,7 +10,6 @@ import {
   type Preset,
   SUBAGENT_NAMES,
 } from '../config';
-import { getAgentMcpList } from '../config/agent-mcps';
 import type { HostAgentConfig, RuntimeConfig } from '../config/runtime';
 import { hostLegacyAgent } from '../config/runtime';
 import { applyOrchestratorModelConfig } from '../config/strip-orchestrator-model';
@@ -34,7 +33,7 @@ import {
   createOrchestratorAgent,
   resolvePrompt,
 } from './orchestrator';
-import { mergeTaskStance, TASK_NO_NESTED_DISPATCH } from './permissions';
+import { TASK_NO_NESTED_DISPATCH } from './permissions';
 import {
   appendTaskRejectionInstruction,
   appendVisualReadInstruction,
@@ -201,14 +200,6 @@ function applyOverrides(
   if (!inferenceOnly && override.description) {
     agent.description = override.description;
   }
-  if (!inferenceOnly && override.permission) {
-    // Keep the factory's nested-dispatch stance when the override doesn't
-    // address `task` (shared with the host-entry and marketplace sites).
-    agent.config.permission = mergeTaskStance(
-      override.permission,
-      agent.config.permission,
-    );
-  }
 }
 
 /**
@@ -316,8 +307,8 @@ export interface AgentModelProjection {
 
 /**
  * Inference/runtime fields of one agent that may hot-apply to NEW child
- * sessions plus the sidebar. Everything else (prompt, tools, permissions,
- * skills, MCPs, description) stays frozen for a session's lifetime.
+ * sessions plus the sidebar. Everything else (prompts, tools, permission
+ * rules, registrations and descriptions) stays frozen for a session's lifetime.
  */
 interface AgentRuntimeProfile {
   model?: { providerID: string; id: string; variant?: string };
@@ -629,26 +620,27 @@ function buildCustomAgentDefinition(
   } as AgentDefinition;
 }
 
-/**
- * Final `permission.skill` record for an agent: user-authored skill rules
- * first, then the resolved grants (which own `'*'` and every named grant).
- */
+/** Final Skill permissions: role defaults first, authored rules last. */
 function resolveSkillRules(
   agentName: string,
   permission: unknown,
-  configuredSkills?: readonly string[],
-  disabledSkills?: readonly string[],
-): Record<string, 'ask' | 'allow' | 'deny'> {
+): Record<string, unknown> {
   const existing =
     typeof permission === 'object' && permission !== null
       ? (permission as { skill?: unknown }).skill
       : undefined;
-  return {
-    ...(typeof existing === 'object'
-      ? (existing as Record<string, 'ask' | 'allow' | 'deny'>)
-      : {}),
-    ...getSkillPermissionsForAgent(agentName, configuredSkills, disabledSkills),
-  };
+  const defaults = getSkillPermissionsForAgent(agentName);
+  const authored =
+    typeof existing === 'string'
+      ? { '*': existing }
+      : typeof existing === 'object' && existing !== null
+        ? (existing as Record<string, unknown>)
+        : {};
+  for (const [rule, effect] of Object.entries(authored)) {
+    delete defaults[rule];
+    defaults[rule] = effect as 'allow' | 'ask' | 'deny';
+  }
+  return defaults;
 }
 
 /** Tools the plugin registers for this generation; generated allow grants
@@ -707,8 +699,6 @@ function stripUnregisteredSlimAstFactoryTools(
 function applyDefaultPermissions(
   agent: AgentDefinition,
   registeredTools: ReadonlySet<string>,
-  configuredSkills: readonly string[] | undefined,
-  runtime: RuntimeConfig,
   isPrimary = false,
 ): void {
   // A shorthand string is a user-level rule for every tool. Keep its original
@@ -779,12 +769,7 @@ function applyDefaultPermissions(
     question: questionPerm,
     ...pluginDefaultPermissions,
     // Apply skill permissions as nested object under 'skill' key
-    skill: resolveSkillRules(
-      agent.name,
-      existing,
-      configuredSkills,
-      runtime.disabledSkills,
-    ),
+    skill: resolveSkillRules(agent.name, existing),
   } as SDKAgentConfig['permission'];
 }
 
@@ -936,20 +921,16 @@ function createAgentViews(
         }
       }
 
+      const override = getOverrideFromAgents(mergedAgents, name);
+      const inlinePrompt = override?.prompt;
+      // Inference views carry no prompt: skip the prompt-file reads entirely.
+      // The inline-versus-file warning they used to re-emit is already
+      // emitted by the full build.
+      if (inferenceOnly) return agent;
       const customPrompts = loadAgentPrompt(name, {
         preset: runtime.preset,
         projectDirectory: options?.projectDirectory,
       });
-
-      const override = getOverrideFromAgents(mergedAgents, name);
-      const inlinePrompt = override?.prompt;
-      if (inferenceOnly) {
-        // Keep the existing inline-versus-file diagnostic without rendering.
-        if (inlinePrompt !== undefined && customPrompts.prompt !== undefined) {
-          resolvePrompt(name, inlinePrompt, customPrompts.prompt, '');
-        }
-        return agent;
-      }
       const defaultPrompt = appendTaskRejectionInstruction(
         appendVisualReadInstruction(
           agent.config.prompt ?? '',
@@ -996,19 +977,11 @@ function createAgentViews(
       return [];
     }
 
-    const customPrompts = loadAgentPrompt(name, {
-      preset: runtime.preset,
-      projectDirectory: options?.projectDirectory,
-    });
-
     const fallbackModel =
       override.inheritModelFrom === 'orchestrator'
         ? configuredOrchestratorModel
         : primaryModel;
     if (inferenceOnly) {
-      if (override.prompt !== undefined && customPrompts.prompt !== undefined) {
-        resolvePrompt(name, override.prompt, customPrompts.prompt, '');
-      }
       return [
         {
           name,
@@ -1021,6 +994,11 @@ function createAgentViews(
         },
       ];
     }
+
+    const customPrompts = loadAgentPrompt(name, {
+      preset: runtime.preset,
+      projectDirectory: options?.projectDirectory,
+    });
 
     return [
       buildCustomAgentDefinition(
@@ -1080,12 +1058,7 @@ function createAgentViews(
     }
     applyModelInheritance(agent, override);
     if (!inferenceOnly) {
-      applyDefaultPermissions(
-        agent,
-        registeredTools,
-        override?.skills,
-        runtime,
-      );
+      applyDefaultPermissions(agent, registeredTools);
     }
     return agent;
   });
@@ -1097,19 +1070,14 @@ function createAgentViews(
     }
     applyModelInheritance(agent, override);
     if (!inferenceOnly) {
-      applyDefaultPermissions(
-        agent,
-        registeredTools,
-        override?.skills,
-        runtime,
-      );
+      applyDefaultPermissions(agent, registeredTools);
     }
     return agent;
   });
 
   const acpSubAgents = protoAcpAgents.map((agent) => {
     if (!inferenceOnly) {
-      applyDefaultPermissions(agent, registeredTools, undefined, runtime);
+      applyDefaultPermissions(agent, registeredTools);
     }
     return agent;
   });
@@ -1144,12 +1112,7 @@ function createAgentViews(
         agent.config.permission,
         registeredTools,
       );
-      applyDefaultPermissions(
-        agent,
-        registeredTools,
-        councillorOverride?.skills,
-        runtime,
-      );
+      applyDefaultPermissions(agent, registeredTools);
     }
     return agent;
   });
@@ -1199,13 +1162,7 @@ function createAgentViews(
     }
     applyModelInheritance(orchestrator, orchestratorOverride);
     if (!inferenceOnly) {
-      applyDefaultPermissions(
-        orchestrator,
-        registeredTools,
-        orchestratorOverride?.skills,
-        runtime,
-        true,
-      );
+      applyDefaultPermissions(orchestrator, registeredTools, true);
     }
   }
 
@@ -1335,22 +1292,16 @@ export function getAgentConfigs(
 ): Record<string, SDKAgentConfig> {
   const agents = createAgents(runtime, options);
 
-  return getAgentConfigsFromDefinitions(runtime, agents);
+  return getAgentConfigsFromDefinitions(agents);
 }
 
 /** Project a previously constructed agent set without rebuilding definitions. */
 export function getAgentConfigsFromDefinitions(
-  runtime: RuntimeConfig,
   agents: readonly AgentDefinition[],
 ): Record<string, SDKAgentConfig> {
-  // One merged-override derivation for the whole projection pass: every
-  // agent's MCP list reads this pass-local copy instead of re-deriving
-  // `runtime.agents()` per agent.
-  const mergedAgents = runtime.agents();
   const applyClassification = (
     name: string,
     sdkConfig: SDKAgentConfig & {
-      mcps?: string[];
       displayName?: string;
       hidden?: boolean;
     },
@@ -1374,13 +1325,11 @@ export function getAgentConfigsFromDefinitions(
 
   for (const a of agents) {
     const sdkConfig: SDKAgentConfig & {
-      mcps?: string[];
       displayName?: string;
       hidden?: boolean;
     } = {
       ...a.config,
       description: a.description,
-      mcps: getAgentMcpList(a.name, runtime, mergedAgents),
     };
 
     if (a.displayName) {

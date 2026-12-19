@@ -13,9 +13,8 @@ const COMMAND_NAME = 'deepwork';
 
 // SKILL.md is the single contract source. The /deepwork command is
 // self-contained: it injects the full body (bundled at build time) plus the
-// pinned per-session path, so it works regardless of whether the resident
-// skill is registered — listing `deepwork` in disabled_skills removes the
-// resident listing without losing the command (#1332).
+// pinned per-session path, so the command remains self-contained. Use
+// disabled_commands to remove it.
 const instructions = stripFrontmatter(skillMarkdown).trim();
 
 function activationPrompt(task: string, sessionID: string): string {

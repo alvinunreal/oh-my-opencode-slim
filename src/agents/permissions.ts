@@ -27,29 +27,6 @@ export const TASK_OBSERVER_DISPATCH_ONLY: Record<
 > = { '*': 'deny', observer: 'allow' };
 
 /**
- * A permission override replaces the whole map; keep the agent's
- * nested-dispatch stance when the override doesn't address `task`.
- * String shorthands stay untouched — an explicit take-over of every tool.
- * Pure: returns the override, or a shallow copy carrying the stance.
- * Shared by every permission-replacement site (plugin-config overrides,
- * host agent entries, marketplace owner overrides).
- */
-export function mergeTaskStance<T>(override: T, factoryPermission: unknown): T {
-  if (
-    override === null ||
-    typeof override !== 'object' ||
-    Array.isArray(override) ||
-    (override as Record<string, unknown>).task !== undefined
-  ) {
-    return override;
-  }
-  const stance = (factoryPermission as Record<string, unknown> | undefined)
-    ?.task;
-  if (stance === undefined) return override;
-  return { ...override, task: structuredClone(stance) };
-}
-
-/**
  * Strict read-only tool permissions for advisory agents.
  *
  * Start with wildcard deny so newly-added tools are unavailable by default,

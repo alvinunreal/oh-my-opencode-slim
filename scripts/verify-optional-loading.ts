@@ -101,7 +101,6 @@ const baseConfig: CaseConfig = {
   marketplace: { enabled: false },
   companion: { enabled: false },
   multiplexer: { type: 'none' },
-  disabled_mcps: ['context7', 'gh_grep'],
   disabled_commands: BASE_DISABLED_COMMANDS,
   disabled_hooks: ALL_HOOKS,
   disabled_tools: BASE_DISABLED_TOOLS,

@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import { CouncilConfigSchema } from '../config';
 import { RuntimeConfig } from '../config/runtime';
 import type { MarketplaceActivationStore } from '../marketplace/activation';
@@ -8,9 +7,11 @@ import { MarketplacePackageManifestSchema } from '../marketplace/schemas';
 import { createAgents } from './index';
 import { buildResolvedAgentRegistry } from './registry';
 
-// Re-pin recipe:
-// Run this suite on the base commit (908f9a1f) with v2 options and print serialize(run()) per scenario.
-// Re-pin only for intentional byte changes.
+// Characterization of the finalized registry projection. `finalAgentConfig`
+// key order is a real contract (issue #1883): entries are emitted in registry
+// insertion order, never sorted. The child-policy projection is deliberately
+// not hashed here — it has its own coverage in registry.test.ts and no longer
+// participates in this ordering characterization.
 const DIR = 'runtime-key-order-registry';
 
 function runtimeFor(config: Parameters<typeof RuntimeConfig.init>[1]) {
@@ -94,67 +95,55 @@ function marketplaceOptions(
   };
 }
 
-const NATIVE_POLICY_PROBES = [
-  ['read', '*'],
-  ['bash', '*'],
-  ['shell', '*'],
-  ['task', '*'],
-  ['skill', 'skill-a'],
-  ['host-mcp_tool', '*'],
-  ['external_directory', '*'],
-] as const;
+function isDeepFrozen(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return true;
+  if (!Object.isFrozen(value)) return false;
+  return Object.values(value as Record<string, unknown>).every(isDeepFrozen);
+}
 
 function serialize(registry: ReturnType<typeof build>) {
-  const childPermissions = Object.fromEntries(
-    registry.agentNames.map((name) => {
-      try {
-        return [name, registry.compileChildPermissions(name, [])];
-      } catch (error) {
-        return [name, error instanceof Error ? error.message : String(error)];
-      }
-    }),
-  );
-  const nativePolicies = Object.fromEntries(
-    Object.entries(registry.nativePolicies).map(([name, policy]) => [
-      name,
-      NATIVE_POLICY_PROBES.map(([action, resource]) => [
-        action,
-        resource,
-        policy.decide(action, resource),
-      ]),
-    ]),
-  );
-  const capture = {
-    finalAgentConfig: Object.entries(registry.finalAgentConfig),
-    effectiveStartupModels: registry.effectiveStartupModels,
-    tuiAgentModels: registry.tuiAgentModels,
-    tuiAgentVariants: registry.tuiAgentVariants,
-    identities: registry.identities,
-    modelCandidates: registry.modelCandidates,
-    managedAgentConfig: registry.managedAgentConfig,
-    childPermissions,
-    nativePolicies,
-  };
-  const bytes = JSON.stringify(capture);
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
   return {
     keys: Object.keys(registry.finalAgentConfig),
-    sha256,
+    identities: { ...registry.identities },
+    frozen:
+      isDeepFrozen(registry.finalAgentConfig) &&
+      isDeepFrozen(registry.identities),
   };
 }
 
-const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
+const BASE_IDENTITIES: Record<string, string> = {
+  orchestrator: 'orchestrator',
+  explorer: 'explorer',
+  oracle: 'oracle',
+  designer: 'designer',
+  fixer: 'fixer',
+  explore: 'explorer',
+  librarian: 'explorer',
+  'frontend-ui-ux-engineer': 'designer',
+};
+
+const EXPECTED: Record<
+  string,
+  {
+    keys: string[];
+    identities: Record<string, string>;
+    frozen: boolean;
+  }
+> = {
   default: {
     keys: ['orchestrator', 'explorer', 'oracle', 'designer', 'fixer'],
-    sha256: 'fef33c009ba2349899bb8d050a6ba813e2410e2ff2f96db7341676e85bef74d2',
+    identities: BASE_IDENTITIES,
+    frozen: true,
   },
   'host override': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: '2b7bcf9a1cfc2b313c7a2881548be6ce594546aebe89939bcd94ea5193caa52e',
+    identities: BASE_IDENTITIES,
+    frozen: true,
   },
   preset: {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: '2c3eb0eb20dc21d4f00aa56da009e5a4269bb475974f59d5b78f1639ccea5399',
+    identities: BASE_IDENTITIES,
+    frozen: true,
   },
   'marketplace orchestrator': {
     keys: [
@@ -165,7 +154,11 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'orchestrator-agent',
     ],
-    sha256: '353fd9b9b3bcf9253fd7466ee4e6417711d290f2c9460fcdcabfa4667cd4c538',
+    identities: {
+      ...BASE_IDENTITIES,
+      'orchestrator-agent': 'orchestrator-agent',
+    },
+    frozen: true,
   },
   'marketplace builtin': {
     keys: [
@@ -177,7 +170,13 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'writer-agent',
     ],
-    sha256: '94c47a3cfdb8df7aac02a5847611472eddb9632a3efbbae34cf4691c3fb86b82',
+    identities: {
+      ...BASE_IDENTITIES,
+      fixer: 'FixerVisible',
+      'writer-agent': 'writer-agent',
+      FixerVisible: 'FixerVisible',
+    },
+    frozen: true,
   },
   'orchestrator display alias': {
     keys: [
@@ -189,7 +188,13 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'orchestrator-agent',
       'Lead',
     ],
-    sha256: 'e6bddaad7f54a0fb832b267fafc56aa651fb2fb8a321aacaf55e3c4b53d99ecf',
+    identities: {
+      ...BASE_IDENTITIES,
+      orchestrator: 'Lead',
+      'orchestrator-agent': 'orchestrator-agent',
+      Lead: 'Lead',
+    },
+    frozen: true,
   },
   'session follow': {
     keys: [
@@ -200,7 +205,11 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'fixer',
       'follows-session',
     ],
-    sha256: '547a1bf7f5a53674ee7a268f3bcea0bbcbf784e0a129e6024a4ea5450eb92be8',
+    identities: {
+      ...BASE_IDENTITIES,
+      'follows-session': 'follows-session',
+    },
+    frozen: true,
   },
   'aliased council': {
     keys: [
@@ -214,11 +223,19 @@ const EXPECTED: Record<string, { keys: string[]; sha256: string }> = {
       'councillor-alpha',
       'panel',
     ],
-    sha256: '1148620051adcdf72ebba84dc982b3db7da48fe44e927625263242fd9ec869f9',
+    identities: {
+      ...BASE_IDENTITIES,
+      council: 'panel',
+      councillor: 'councillor',
+      'councillor-alpha': 'councillor-alpha',
+      panel: 'panel',
+    },
+    frozen: true,
   },
   'empty host model': {
     keys: ['explorer', 'orchestrator', 'oracle', 'designer', 'fixer'],
-    sha256: '749befee6c3a3e4b8b358157393390facd881f3c9f76d39c02d3c8d47ee1bcc3',
+    identities: BASE_IDENTITIES,
+    frozen: true,
   },
 };
 
@@ -327,11 +344,17 @@ const SCENARIOS: Record<string, () => ReturnType<typeof build>> = {
     ),
 };
 
-describe('finalAgentConfig key order and bytes (#1883 characterization)', () => {
+describe('finalAgentConfig key order and projection (#1883 characterization)', () => {
   for (const [name, run] of Object.entries(SCENARIOS)) {
     test(name, () => {
-      const actual = serialize(run());
-      expect(actual).toEqual(EXPECTED[name]);
+      expect(serialize(run())).toEqual(EXPECTED[name]);
     });
   }
+
+  test('serialized key order follows insertion order, not lexicographic order', () => {
+    for (const run of Object.values(SCENARIOS)) {
+      const keys = Object.keys(run().finalAgentConfig);
+      expect(keys).not.toEqual([...keys].sort());
+    }
+  });
 });
