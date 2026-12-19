@@ -549,10 +549,28 @@ function expectTools(
   }
 }
 
+function hasHtmlExtractionChunk(
+  packageRoot: string,
+  entryKind: 'server' | 'root',
+): boolean {
+  const chunksDir = path.join(
+    packageRoot,
+    'dist',
+    entryKind === 'server' ? 'server' : '',
+    'chunks',
+  );
+  if (!existsSync(chunksDir)) return false;
+  return readdirSync(chunksDir).some((name) =>
+    name.startsWith('html-extraction-'),
+  );
+}
+
 function caseChecks(
   result: CaseResult,
   checks: CheckResult[],
   logs: string,
+  packageRoot: string,
+  entryKind: 'server' | 'root',
 ): void {
   const registration = [...result.tools];
   switch (result.case) {
@@ -647,14 +665,32 @@ function caseChecks(
         detail: (result.coverage?.loadedPackageFiles ?? []).join(', '),
       });
       break;
-    case 'webfetch':
+    case 'webfetch': {
       expectTools(checks, 'webfetch', ['webfetch'], [], registration);
       checks.push({
         name: 'webfetch registration leaves JSDOM unloaded',
         ok: !result.timing.jsdomLoaded,
         detail: `jsdomLoaded=${result.timing.jsdomLoaded}, settleTurns=${result.timing.settleTurns}`,
       });
+      // HTML-only extraction must be its own chunk (so Readability and
+      // Turndown leave the eager graph) and stay unloaded at registration.
+      const htmlChunkBuilt = hasHtmlExtractionChunk(packageRoot, entryKind);
+      const loadedFiles = result.coverage?.loadedPackageFiles ?? [];
+      const htmlChunkLoaded = loadedFiles.some((file) =>
+        file.includes('html-extraction-'),
+      );
+      const htmlDependenciesLoaded = loadedFiles.some((file) =>
+        /\/\/ node_modules\/(?:@mozilla\/readability|turndown)\//.test(
+          readFileSync(path.join(packageRoot, file), 'utf8'),
+        ),
+      );
+      checks.push({
+        name: 'webfetch registration leaves HTML extraction dependencies unloaded',
+        ok: htmlChunkBuilt && !htmlChunkLoaded && !htmlDependenciesLoaded,
+        detail: `html-extraction chunk built=${htmlChunkBuilt} loaded=${htmlChunkLoaded}, parser dependencies loaded=${htmlDependenciesLoaded}`,
+      });
       break;
+    }
   }
 }
 
@@ -826,7 +862,7 @@ async function main(): Promise<void> {
         },
         checks,
       };
-      caseChecks(result, checks, logs);
+      caseChecks(result, checks, logs, packageRoot, entryKind);
       results.push(result);
       console.info(
         `[verify:optional-loading] ${testCase.name.padEnd(10)} ` +
