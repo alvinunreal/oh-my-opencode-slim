@@ -24,6 +24,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   mutateJsonFile,
   prepareJsonConfigWrite,
@@ -675,6 +676,159 @@ describe('config-io', () => {
     const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
     expect(saved.plugins).toEqual(['oh-my-opencode-slim']);
     expect(saved.plugin).toEqual(['other']);
+  });
+
+  test('addPluginToOpenCodeConfig keeps file entries that only contain the package name as a substring', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    const unrelated = pathToFileURL(
+      join(tmpDir, 'projects/oh-my-opencode-slim-extras/index.ts'),
+    ).href;
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        plugins: [
+          unrelated,
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim/dist/index.js')).href,
+          pathToFileURL(
+            join(tmpDir, 'node_modules/oh-my-opencode-slim/dist/index.js'),
+          ).href,
+        ],
+      }),
+    );
+    process.argv[1] = '';
+
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([unrelated, 'oh-my-opencode-slim']);
+  });
+
+  test('addPluginToOpenCodeConfig keeps file entries under a package-named ancestor that are not this package', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    const unrelated = pathToFileURL(
+      join(tmpDir, 'oh-my-opencode-slim/other-plugin/index.js'),
+    ).href;
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        plugins: [
+          unrelated,
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim')).href,
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim/dist/index.js')).href,
+          pathToFileURL(
+            join(
+              tmpDir,
+              'node_modules/oh-my-opencode-slim@1.2.3/dist/index.js',
+            ),
+          ).href,
+          pathToFileURL(join(tmpDir, 'oh-my-opencode-slim/src/index.ts')).href,
+        ],
+      }),
+    );
+    process.argv[1] = '';
+
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([unrelated, 'oh-my-opencode-slim']);
+  });
+
+  test('addPluginToOpenCodeConfig identifies file entries in a renamed local checkout by package.json', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    const checkout = join(tmpDir, 'renamed #checkout');
+    writePackageJson(checkout);
+    const ownEntry = pathToFileURL(join(checkout, 'dist', 'index.js')).href;
+    const unrelated = pathToFileURL(
+      join(checkout, 'other-plugin', 'index.js'),
+    ).href;
+    writeFileSync(
+      configPath,
+      JSON.stringify({ plugins: [unrelated, ownEntry] }),
+    );
+    process.argv[1] = '';
+
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([unrelated, 'oh-my-opencode-slim']);
+  });
+
+  test('addPluginToOpenCodeConfig keeps a different package in a directory named oh-my-opencode-slim', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    // Directory name and entry suffix match this package structurally,
+    // but the package.json on disk names a different package.
+    const impostor = join(tmpDir, 'oh-my-opencode-slim');
+    mkdirSync(join(impostor, 'dist'), { recursive: true });
+    writeFileSync(
+      join(impostor, 'package.json'),
+      `\uFEFF${JSON.stringify({ name: 'some-other-plugin' })}`,
+    );
+    writeFileSync(join(impostor, 'index.js'), '');
+    writeFileSync(join(impostor, 'dist', 'index.js'), '');
+    const unrelatedRoot = pathToFileURL(join(impostor, 'index.js')).href;
+    const unrelatedDist = pathToFileURL(
+      join(impostor, 'dist', 'index.js'),
+    ).href;
+    writeFileSync(
+      configPath,
+      JSON.stringify({ plugins: [unrelatedRoot, unrelatedDist] }),
+    );
+    process.argv[1] = '';
+
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([
+      unrelatedRoot,
+      unrelatedDist,
+      'oh-my-opencode-slim',
+    ]);
+  });
+
+  test('addPluginToOpenCodeConfig still claims structural entries whose path is unavailable', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    // No such directory on disk (moved/deleted install, or a config
+    // synced from another machine): the structural match alone claims
+    // the stale entry so the refresh can replace it.
+    const stale = pathToFileURL(
+      join(tmpDir, 'gone', 'oh-my-opencode-slim', 'dist', 'index.js'),
+    ).href;
+    writeFileSync(configPath, JSON.stringify({ plugins: [stale] }));
+    process.argv[1] = '';
+
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual(['oh-my-opencode-slim']);
+  });
+
+  test('addPluginToOpenCodeConfig stores checkout path for a local checkout under node_modules/oh-my-opencode-slim-extras', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    const packageRoot = join(
+      tmpDir,
+      'node_modules',
+      'oh-my-opencode-slim-extras',
+    );
+    paths.ensureConfigDir();
+    writeFileSync(configPath, JSON.stringify({ plugin: [] }));
+    writePackageJson(packageRoot, '1.2.3');
+    process.argv[1] = join(packageRoot, 'dist', 'cli', 'index.js');
+
+    const result = await addPluginToOpenCodeConfig();
+
+    expect(result.success).toBe(true);
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([packageRoot]);
   });
 
   test('installation preserves JSON comments and backs up the original before enabling LSP', async () => {
