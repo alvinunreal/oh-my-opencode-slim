@@ -62,6 +62,10 @@ export function getAgentMcpList(
     return agents.councillor?.mcps ?? DEFAULT_AGENT_MCPS.councillor;
   }
 
-  const defaultMcps = DEFAULT_AGENT_MCPS[agentName as AgentName];
+  // Own keys only: a custom agent named e.g. `constructor` must not read
+  // the inherited Object constructor as its default MCP list.
+  const defaultMcps = Object.hasOwn(DEFAULT_AGENT_MCPS, agentName)
+    ? DEFAULT_AGENT_MCPS[agentName as AgentName]
+    : undefined;
   return defaultMcps ?? [];
 }

@@ -38,6 +38,17 @@ describe('getAgentOverride', () => {
 
     expect(getAgentOverride(config, 'no-such-agent')).toBeUndefined();
   });
+
+  test('does not read Object.prototype members as overrides', () => {
+    const config = {
+      agents: {
+        explorer: { model: 'openai/gpt-6-luna' },
+      },
+    } as PluginConfig;
+
+    expect(getAgentOverride(config, 'toString')).toBeUndefined();
+    expect(getAgentOverride(config, 'constructor')).toBeUndefined();
+  });
 });
 
 describe('getCustomAgentNames', () => {
@@ -62,5 +73,16 @@ describe('getCustomAgentNames', () => {
     } as PluginConfig;
 
     expect(getCustomAgentNames(config)).toEqual([]);
+  });
+
+  test('keeps custom agents named after Object.prototype members', () => {
+    const config = {
+      agents: {
+        constructor: { model: 'openai/gpt-6-luna' },
+        toString: { model: 'openai/gpt-6-luna' },
+      },
+    } as PluginConfig;
+
+    expect(getCustomAgentNames(config)).toEqual(['constructor', 'toString']);
   });
 });

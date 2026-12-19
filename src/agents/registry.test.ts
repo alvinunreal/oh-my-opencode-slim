@@ -139,6 +139,50 @@ describe('finalized existing-agent registry', () => {
     expect(registry.getSdkAgentProjection().explorer?.model).toBe('host/model');
   });
 
+  test('builds the full registry for custom agents named after Object.prototype members', () => {
+    const runtime = runtimeFor({
+      agents: {
+        constructor: {
+          model: 'openai/gpt-6-luna',
+          prompt: 'You are the constructor agent.',
+        },
+        toString: {
+          model: 'openai/gpt-6-luna',
+          prompt: 'You are the toString agent.',
+        },
+        hasOwnProperty: {
+          model: 'openai/gpt-6-luna',
+          prompt: 'You are the hasOwnProperty agent.',
+        },
+      },
+    });
+    // No host entries and no native permission rules for these names:
+    // registry startup must not read inherited Object.prototype members
+    // (functions) as host config, model arrays, or permission rule sets.
+    const registry = build(runtime, {}, { nativePermissionsByAgent: {} });
+
+    for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
+      expect(registry.agentNames).toContain(name);
+      expect(registry.identities[name]).toBe(name);
+      expect(registry.modelCandidates[name]).toEqual([
+        { id: 'openai/gpt-6-luna' },
+      ]);
+      expect(registry.nativePolicies[name]).toBeDefined();
+      expect(Array.isArray(registry.nativePolicies[name].rules)).toBe(true);
+      expect(registry.finalAgentConfig[name]).toMatchObject({
+        model: 'openai/gpt-6-luna',
+      });
+      expect(registry.getSdkAgentProjection()[name]?.model).toBe(
+        'openai/gpt-6-luna',
+      );
+      expect(
+        registry.compileChildPermissions(name, [
+          { action: 'read', resource: '*', effect: 'allow' },
+        ]),
+      ).toContainEqual({ action: 'read', resource: '*', effect: 'allow' });
+    }
+  });
+
   test('preserves host-selected scalar model and plugin-array candidate chain', () => {
     const runtime = runtimeFor({
       agents: {
