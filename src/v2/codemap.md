@@ -64,6 +64,9 @@ shares native command-marker submission between command and Interview paths.
 
 ## Request shaping
 
+- Tool registration serializes SDK-created argument shapes through that SDK's
+  Zod instance so parameter descriptions survive; OpenCode owns validation and
+  request serialization. The converter loads only with enabled Slim tools.
 - `prompt` observes external intent before awaits, admits child permission and
   inference policy, and tracks internal admissions separately. Native
   `session.model.request` can stamp the Copilot internal-initiator header only
