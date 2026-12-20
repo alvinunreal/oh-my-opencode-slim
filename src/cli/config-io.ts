@@ -94,10 +94,40 @@ const PACKAGE_ENTRY_SUFFIXES = new Set([
 
 function isFilePluginEntry(entry: string): boolean {
   let decodedPath: string;
+  let isUnc = false;
+  let checkManifest = true;
   try {
     const url = new URL(entry);
-    if (url.hostname || url.pathname.startsWith('//')) return false;
-    decodedPath = fileURLToPath(url);
+    // A hostname other than localhost is a Windows UNC server:
+    // file://server/share/... (also written file:////server/share/...).
+    // Such entries were recognised before file URLs went through
+    // fileURLToPath, which only accepts them on Windows, so rebuild
+    // the UNC path explicitly and identify it like a local entry.
+    const pathSegments = url.pathname.split('/').filter(Boolean);
+    const uncHost =
+      url.hostname && url.hostname !== 'localhost'
+        ? url.hostname
+        : url.pathname.startsWith('//')
+          ? pathSegments[0]
+          : undefined;
+    if (uncHost) {
+      isUnc = true;
+      const shareSegments = (
+        url.hostname ? pathSegments : pathSegments.slice(1)
+      ).map((segment) => decodeURIComponent(segment));
+      const uncSegments = [uncHost, ...shareSegments];
+      decodedPath =
+        process.platform === 'win32'
+          ? `\\\\${uncSegments.join(sep)}`
+          : `//${uncSegments.join('/')}`;
+      // Off Windows the UNC path is not a native path, so its
+      // manifest cannot be consulted; the structural claim stands,
+      // as it does for unavailable local paths. On Windows the
+      // manifest check below still vetoes a different package.
+      checkManifest = process.platform === 'win32';
+    } else {
+      decodedPath = fileURLToPath(url);
+    }
   } catch {
     return false;
   }
@@ -109,17 +139,22 @@ function isFilePluginEntry(entry: string): boolean {
     if (!decodedPath.endsWith(tail)) continue;
     const root = decodedPath.slice(0, decodedPath.length - tail.length);
     if (!root) continue;
-    try {
-      const manifest = JSON.parse(
-        readFileSync(join(root, 'package.json'), 'utf-8').replace(
-          /^\uFEFF/,
-          '',
-        ),
-      );
-      if (typeof manifest?.name === 'string')
-        return manifest.name === PACKAGE_NAME;
-    } catch {
-      // Stale installs may no longer have a readable manifest.
+    // A UNC root needs server, share, and a package directory; the
+    // server or share name alone never identifies this package.
+    if (isUnc && root.split(sep).filter(Boolean).length < 3) continue;
+    if (checkManifest) {
+      try {
+        const manifest = JSON.parse(
+          readFileSync(join(root, 'package.json'), 'utf-8').replace(
+            /^\uFEFF/,
+            '',
+          ),
+        );
+        if (typeof manifest?.name === 'string')
+          return manifest.name === PACKAGE_NAME;
+      } catch {
+        // Stale installs may no longer have a readable manifest.
+      }
     }
     if (isPackagePathSegment(basename(root))) return true;
   }

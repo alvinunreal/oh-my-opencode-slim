@@ -812,6 +812,38 @@ describe('config-io', () => {
     expect(saved.plugins).toEqual(['oh-my-opencode-slim']);
   });
 
+  test('addPluginToOpenCodeConfig claims Windows UNC file entries for this package only', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    // UNC entries carry the server as the URL hostname. They identify
+    // this package the same way local file entries do: a whole segment
+    // names the package and the remainder is one of its entry points.
+    // A hostname alone must not claim unrelated shares.
+    const unrelated = [
+      'file://server/share/other-plugin/dist/index.js',
+      'file://server/share/oh-my-opencode-slim/other-plugin/index.js',
+      'file://server/share/oh-my-opencode-slim-extras/dist/index.js',
+    ];
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        plugins: [
+          ...unrelated,
+          'file://server/share/oh-my-opencode-slim/dist/index.js',
+          'file://server/share/oh-my-opencode-slim@1.2.3/dist/index.js',
+        ],
+      }),
+    );
+    process.argv[1] = '';
+
+    expect(isPluginConfigured()).toBe(true);
+    const result = await addPluginToOpenCodeConfig();
+    expect(result.success).toBe(true);
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([...unrelated, 'oh-my-opencode-slim']);
+  });
+
   test('addPluginToOpenCodeConfig stores checkout path for a local checkout under node_modules/oh-my-opencode-slim-extras', async () => {
     const configPath = join(tmpDir, 'opencode', 'opencode.json');
     const packageRoot = join(
