@@ -18,21 +18,22 @@ keeps no child-job ledger or secondary completion path.
 - The server imports `../tui-state` only when the sidebar gate is enabled
   (or `runtime.sidebarEnabled` on the shared factory), so a sidebar-disabled
   host never loads the state recorder/projection code.
-- Reduced TUI/registration-only contexts skip server activation. Full setup
-  registers the MCP transform before the agent transform. The callbacks capture
-  host namespaces and then freeze the finalized managed registry, without forcing
-  `ctx.agent.list()`. A missing required transform, premature finalization or
-  session-hook registration failure does not silently run incomplete policy.
-  Managed prompt admission fails closed until registry readiness.
+- Setup rejects unsupported host releases before registration. It registers the
+  MCP transform before the agent transform. The callbacks capture host
+  namespaces and then freeze the finalized managed registry, without forcing
+  `ctx.agent.list()`. Premature finalization or session-hook registration
+  failure fails setup instead of running incomplete policy. Managed prompt
+  admission fails closed until registry readiness.
 - `adapters.ts` maps ordered `bash`/`task` declarations to native `shell`/`subagent`
   rules, retaining order. `execute` is a separate Code Mode action, not an inner
-  tool grant. Dynamic asks use native `permission.assert`; a reduced host without
-  it cannot enforce those asks. Configured host MCP entries win their namespace.
-- `permission-rules-bridge.ts` and the prompt bridge apply child policy before
-  first inference via `session.update({sessionID, permissions})`, which replaces
-  the session rules. Project the finalized host policy and Slim-owned ceilings;
-  do not replay old allows over stricter rules or widen resource exceptions.
-  Host `experimental.policies` denies remain final. Identity/agent changes can
+  tool grant. Dynamic asks require native `permission.assert`. Configured host
+  MCP entries win their namespace.
+- `permission-rules-bridge.ts` and the prompt bridge require native
+  `session.get`/`update` and apply child policy before first inference via
+  `session.update({sessionID, permissions})`, which replaces the session rules.
+  Project the finalized host policy and Slim-owned ceilings; do not replay old
+  allows over stricter rules or widen resource exceptions. Host
+  `experimental.policies` denies remain final. Identity/agent changes can
   trigger reprojection; unresolved required identity or policy admission fails.
 - Prompts, permissions, registrations, and Skill/MCP grants are frozen for a
   generation. Foreign agents keep their native configuration. Startup and
@@ -43,16 +44,20 @@ keeps no child-job ledger or secondary completion path.
 
 ## Host session calls
 
-`client-shim.ts` exposes only capabilities present on the host. It maps the
-shared factory's session operations without inventing successful results:
+All server domains are mandatory. `client-shim.ts` maps the shared factory's
+session operations directly onto native v2 calls without inventing successful
+results. `buildPluginInput` always wires `ctx.model`, permission methods, and
+session `get`/`context`/`list`/`prompt`/`synthetic`/`wait`/`switchModel`.
 
 | Shared factory call | Native contract |
 |---|---|
 | `session.get` | Native identity/state lookup; forwards the read abort signal |
 | `experimental_v2.wait` | Native `session.wait` idle barrier with the caller's signal |
+| `experimental_v2.modelDomain` | Native `ctx.model` registry; no capability probe |
+| `experimental_v2.switchModel` | Native `session.switchModel`; pin callers switch unless the persisted model already matches |
 | `session.abort` | `session.interrupt({sessionID, resume: false})`; acceptance does not prove cleanup |
 | `session.messages` | `session.context`, retaining finish/error data and lifecycle markers; full-context reads forward the abort signal |
-| `session.prompt` | Steer by default; `noReply` means queue with `resume: false` |
+| `session.prompt` | Steer by default; `noReply` means queue with `resume: false`; pure internal `promptAsync` bodies use `session.synthetic` |
 | `session.list` | Consume cursor pages through the terminal page within 1,000 sessions / four seconds; never return an incomplete inventory |
 
 An explicit agent in a shared-factory prompt asserts the stored session agent;
@@ -117,8 +122,9 @@ passes raw events first and maps their `data` to the shared consumers' shapes:
 
 ## Session presets and TUI
 
-`session-presets.ts` persists resolved inference bundles, not permissions.
-`backgroundJobs.mode: "off"` defaults `sessionPresetRouting` off: no store,
+`session-presets.ts` persists resolved inference bundles, not permissions, over
+required native storage and `session.get`. `backgroundJobs.mode: "off"`
+defaults `sessionPresetRouting` off: no store,
 profile bridge, session RPC or preset executor wrapper. Council's join remains
 active when Council is configured. Only routing, the sidebar, or
 fallback with live config refresh or selected Marketplace agents need a profile
@@ -150,7 +156,8 @@ Panes require the shared service or an explicit `--server` (see
   `setup-command.test.ts`: gates, identity, child-policy and request bridges.
 - `src/hooks/cache-safety.property.test.ts` and snapshots: rendered prefix safety.
 - `scripts/verify-v2-native-lifecycle.ts`: packed plugin against its specified
-  real host and mock provider, including off-mode Council and Observer.
+  real host and mock provider, including off-mode Council/Observer and the
+  unconditional native Build → Explorer → Observer depth check.
 
 Mock inference does not establish real model quality, TUI visibility, Companion
 behavior or recovery exactly-once for external effects.

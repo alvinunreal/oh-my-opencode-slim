@@ -905,15 +905,23 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   });
   function installV2History(history: Array<Record<string, unknown>>) {
     const context = mock(async () => history);
-    const messages = mock(async ({ limit }: { limit: number }) => ({
-      data: history.slice(-limit).reverse(),
-    }));
-    const input = buildPluginInput({ session: { context, messages } } as never);
+    const input = buildPluginInput({
+      app: { name: 'opencode', version: '2.6.0' },
+      location: { directory: '/test' },
+      model: { list: async () => ({ data: [] }) },
+      permission: {
+        list: async () => [],
+        get: async () => undefined,
+        reply: async () => {},
+        assert: async () => {},
+      },
+      session: { context, wait: async () => {} },
+    } as never);
     if (!currentMockSession) throw new Error('fixture session missing');
     currentMockSession.messages = (
       input.client as { session: { messages: unknown } }
     ).session.messages;
-    return { context, messages };
+    return { context };
   }
 
   test('promptAsync is invoked bound: a this-reading implementation must not throw', async () => {
@@ -972,11 +980,10 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       },
     });
     expect(host.context).toHaveBeenCalled();
-    expect(host.messages).not.toHaveBeenCalled();
     manager.dispose();
   });
 
-  test('v2 root no-route falls back to the bounded tail if context fails', async () => {
+  test('v2 root no-route does not switch or continue when context fails', async () => {
     const { manager, mocks, switchModel } = fixture();
     const host = installV2History([
       { id: 'user', type: 'user', time: { created: Date.now() - 1 } },
@@ -986,13 +993,9 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     });
     for (const event of mapV2EventToV1(noRoute('root-tail')))
       await manager.handleEvent(event);
-    expect(switchModel).toHaveBeenCalledTimes(1);
-    expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
-    expect(host.messages).toHaveBeenCalledWith({
-      sessionID: 'root-tail',
-      limit: 50,
-      order: 'desc',
-    });
+    expect(host.context).toHaveBeenCalledTimes(1);
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(mocks.promptAsync).not.toHaveBeenCalled();
     manager.dispose();
   });
 

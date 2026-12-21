@@ -462,7 +462,12 @@ describe('resolveInstalledVersion', () => {
 
       expect(
         await resolveInstalledVersion(
-          {},
+          {
+            location: { directory: '/tmp/project' },
+            client: {
+              plugin: { list: () => Promise.resolve({ data: [] }) },
+            },
+          },
           {
             moduleUrl: pathToFileURL(path.join(root, 'dist', 'tui2.js')),
           },
@@ -473,22 +478,22 @@ describe('resolveInstalledVersion', () => {
     }
   });
 
-  test('returns undefined without a readable manifest or a client', async () => {
+  test('returns undefined without a readable manifest or a matching plugin row', async () => {
     const root = makeTempRoot();
     try {
       expect(
         await resolveInstalledVersion(
-          {},
+          {
+            location: { directory: '/tmp/project' },
+            client: {
+              plugin: { list: () => Promise.resolve({ data: [] }) },
+            },
+          },
           {
             moduleUrl: writeInstallWithoutManifest(path.join(root, 'empty')),
           },
         ),
       ).toBeUndefined();
-      expect(
-        await resolveInstalledVersion(undefined, {
-          moduleUrl: writeInstall(path.join(root, 'running'), '3.0.4'),
-        }),
-      ).toBe('3.0.4');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -545,12 +550,17 @@ describe('checkForUpdate', () => {
     }
   });
 
-  test('never throws and reports no notify without a host surface', async () => {
+  test('never throws and reports no notify when the manifest is unreadable and the registry is unreachable', async () => {
     const root = makeTempRoot();
     try {
       expect(
         await checkForUpdate(
-          {},
+          {
+            location: { directory: '/tmp/project' },
+            client: {
+              plugin: { list: () => Promise.resolve({ data: [] }) },
+            },
+          },
           {
             moduleUrl: writeInstallWithoutManifest(path.join(root, 'empty')),
             fetchImpl: () => Promise.reject(new Error('offline')),
@@ -564,19 +574,34 @@ describe('checkForUpdate', () => {
 });
 
 describe('registerUpdateNotice', () => {
-  test('never throws for an empty context and dispose is safe', async () => {
+  test('dispose is safe before and after the scheduled check runs', async () => {
     let dispose: (() => void) | undefined;
     expect(() => {
-      dispose = registerUpdateNotice({}, { delayMs: 0 });
+      dispose = registerUpdateNotice(
+        {
+          client: {
+            plugin: { list: () => Promise.resolve({ data: [] }) },
+          },
+          ui: {
+            toast: { show: () => {} },
+            slot: () => () => {},
+          },
+          theme: {},
+          renderer: { requestRender: () => {} },
+        },
+        {
+          delayMs: 0,
+          fetchImpl: () =>
+            Promise.resolve({
+              ok: true,
+              json: () => Promise.resolve({ version: '0.0.1' }),
+            }),
+        },
+      );
     }).not.toThrow();
     expect(typeof dispose).toBe('function');
     expect(() => dispose?.()).not.toThrow();
     await wait(20);
-  });
-
-  test('never throws for a missing context', () => {
-    expect(() => registerUpdateNotice(undefined)).not.toThrow();
-    expect(() => registerUpdateNotice({ location: {} })).not.toThrow();
   });
 
   test('toasts and registers the footer badge for an outdated install', async () => {
@@ -672,6 +697,7 @@ describe('registerUpdateNotice', () => {
 
     const dispose = registerUpdateNotice(
       {
+        location: { directory: '/tmp/project' },
         client: {
           plugin: {
             list: () => Promise.reject(new Error('no such method')),
@@ -683,7 +709,10 @@ describe('registerUpdateNotice', () => {
               toasts.push(toast as unknown as Record<string, unknown>);
             },
           },
+          slot: () => () => {},
         },
+        theme: {},
+        renderer: { requestRender: () => {} },
       },
       {
         delayMs: 0,
@@ -714,6 +743,10 @@ describe('registerUpdateNotice', () => {
 
     const dispose = registerUpdateNotice(
       {
+        location: { directory: '/tmp/project' },
+        client: {
+          plugin: { list: () => Promise.resolve({ data: [] }) },
+        },
         ui: {
           toast: { show: (toast) => void toasts.push(toast) },
           slot: (claim) => {
@@ -721,6 +754,8 @@ describe('registerUpdateNotice', () => {
             return () => {};
           },
         },
+        theme: {},
+        renderer: { requestRender: () => {} },
       },
       {
         delayMs: 0,
@@ -749,7 +784,16 @@ describe('registerUpdateNotice', () => {
     const toasts: unknown[] = [];
     const moduleUrl = writeInstall(path.join(root, 'running'), '3.0.4');
     const makeContext = () => ({
-      ui: { toast: { show: (toast: unknown) => void toasts.push(toast) } },
+      location: { directory: '/tmp/project' },
+      client: {
+        plugin: { list: () => Promise.resolve({ data: [] }) },
+      },
+      ui: {
+        toast: { show: (toast: unknown) => void toasts.push(toast) },
+        slot: () => () => {},
+      },
+      theme: {},
+      renderer: { requestRender: () => {} },
     });
 
     const newMajor = registerUpdateNotice(makeContext(), {
@@ -777,12 +821,16 @@ describe('registerUpdateNotice', () => {
     }
   });
 
-  test('survives a throwing toast and a refusing slot', async () => {
+  test('survives a throwing toast, a refusing slot and a throwing renderer', async () => {
     const root = makeTempRoot();
     let slotClaims = 0;
 
     const dispose = registerUpdateNotice(
       {
+        location: { directory: '/tmp/project' },
+        client: {
+          plugin: { list: () => Promise.resolve({ data: [] }) },
+        },
         ui: {
           toast: {
             show: () => {
@@ -792,6 +840,12 @@ describe('registerUpdateNotice', () => {
           slot: () => {
             slotClaims += 1;
             throw new Error('no footer on this host');
+          },
+        },
+        theme: { text: { muted: '#8a8a8a' } },
+        renderer: {
+          requestRender: () => {
+            throw new Error('renderer exploded');
           },
         },
       },
@@ -820,7 +874,13 @@ describe('registerUpdateNotice', () => {
   test('dispose clears the pending timer', async () => {
     let fetched = 0;
     const dispose = registerUpdateNotice(
-      {},
+      {
+        location: { directory: '/tmp/project' },
+        client: { plugin: { list: () => Promise.resolve({ data: [] }) } },
+        ui: { toast: { show: () => {} }, slot: () => () => {} },
+        theme: {},
+        renderer: { requestRender: () => {} },
+      },
       {
         delayMs: 30,
         fetchImpl: () => {

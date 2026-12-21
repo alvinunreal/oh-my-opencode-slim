@@ -84,8 +84,15 @@ function createContext(
       })
     : undefined;
   const ctx = {
-    app: { name: 'opencode', version: 'test' },
+    app: { name: 'opencode', version: '2.6.0' },
     options: {},
+    model: { list: async () => ({ data: [] }) },
+    permission: {
+      list: async () => [],
+      get: async () => undefined,
+      reply: async () => {},
+      assert: async () => {},
+    },
     agent: {
       transform: async () => ({ dispose() {} }),
       reload: async () => {},
@@ -100,6 +107,7 @@ function createContext(
       list: async () => [],
     },
     session: {
+      wait: async () => {},
       hook: async () => ({ dispose() {} }),
       ...(options.omitGet
         ? {}

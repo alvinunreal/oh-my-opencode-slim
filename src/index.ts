@@ -887,8 +887,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       const { CompanionManager, companionSessionIdForDirectory } = await import(
         './companion/manager'
       );
-      // Host app identity threaded from the v2 setup (`ctx.app.name`);
-      // undefined on hosts that do not report one (reduced hosts).
+      // Host app identity supplied by the v2 adapter (`ctx.app.name`).
       const hostAppName = (
         ctx as Parameters<Plugin>[0] & { hostAppName?: string }
       ).hostAppName;

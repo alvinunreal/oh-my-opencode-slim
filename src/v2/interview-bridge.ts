@@ -15,12 +15,7 @@ import {
   replayMarkerExpansions,
   type V1CommandBeforeHook,
 } from './session-submit';
-import type {
-  V2CommandDraft,
-  V2Context,
-  V2Session,
-  V2SessionContextEvent,
-} from './types';
+import type { V2CommandDraft, V2Context, V2SessionContextEvent } from './types';
 
 const INTERVIEW_COMMAND_MARKER =
   '<omos-interview-command>$ARGUMENTS</omos-interview-command>';
@@ -91,8 +86,7 @@ export function createV2InterviewBridge(
   const pendingNotices = new Map<string, string[]>();
   const refusedMessages = new Map<string, string>();
   let disposed = false;
-  // Reduced hosts may omit the session domain entirely.
-  const methods = (ctx.session ?? {}) as V2Session;
+  const methods = ctx.session;
   const submitUserText = createSessionSubmit(ctx);
 
   const runtime: InterviewSessionRuntime = {
@@ -107,10 +101,6 @@ export function createV2InterviewBridge(
       // synthetic only — no prompt fallback: `resume: false` admits the
       // input WITHOUT waking the session, mirroring the v1 noReply prompt
       // (a prompt fallback would double-send and wake the loop).
-      if (typeof methods.synthetic !== 'function') {
-        log('[v2][interview] synthetic unavailable for notify', { sessionID });
-        return;
-      }
       try {
         const description = text
           .replace(/\s*\[system status:[^\]]*\]\s*$/, '')
@@ -132,9 +122,6 @@ export function createV2InterviewBridge(
       }
     },
     continue: async (sessionID, text) => {
-      if (typeof methods.synthetic !== 'function') {
-        throw new Error('session.synthetic is unavailable');
-      }
       await admitInternalSynthetic(methods, {
         sessionID,
         text,
@@ -144,10 +131,6 @@ export function createV2InterviewBridge(
     },
     rename: async (sessionID, title) => {
       // Renames go through session.update({sessionID, title}).
-      if (typeof methods.update !== 'function') {
-        log('[v2][interview] session rename unavailable', { sessionID });
-        return;
-      }
       try {
         await methods.update({ sessionID, title });
       } catch (err) {
@@ -174,10 +157,6 @@ export function createV2InterviewBridge(
   function registerCommand(draft: V2CommandDraft): void {
     // v2 command drafts are add-only. `/interview` renders its marker as a
     // user prompt; the context hook below consumes it.
-    if (typeof draft.add !== 'function') {
-      log('[v2][interview] command draft has no add');
-      return;
-    }
     if (options.commandEnabled !== false) {
       draft.add({
         name: 'interview',

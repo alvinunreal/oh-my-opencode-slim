@@ -27,7 +27,6 @@ const PROFILES = {
 };
 
 interface BridgeOptions {
-  withSwitchModel?: boolean;
   switchModel?: (input: unknown) => Promise<unknown>;
   get?: (input: unknown) => Promise<unknown>;
   knownAgent?: (sessionID: string) => string | undefined;
@@ -49,20 +48,18 @@ interface BridgeOptions {
 function makeBridge(options?: BridgeOptions) {
   const switchCalls: Array<unknown> = [];
   const getCalls: Array<unknown> = [];
-  const session: Record<string, unknown> = {};
-  if (options?.get) {
-    session.get = async (input: unknown) => {
+  const session = {
+    get: async (input: unknown) => {
+      if (!options?.get) return undefined;
       getCalls.push(input);
-      return options.get?.(input);
-    };
-  }
-  if (options?.withSwitchModel !== false) {
-    session.switchModel = async (input: unknown) => {
+      return options.get(input);
+    },
+    switchModel: async (input: unknown) => {
       switchCalls.push(input);
       if (options?.switchModel) return options.switchModel(input);
       return {};
-    };
-  }
+    },
+  };
   const bridge = createSessionProfileBridge({
     profiles: options?.profiles ?? (() => PROFILES),
     ...(options?.profilesForSession
@@ -443,44 +440,6 @@ describe('durable session team presets', () => {
     );
     expect(presets.peek('new-child')).toBeUndefined();
     await presets.dispose();
-    // Reduced hosts keep legacy prompts/delegation without pretending that
-    // session-only RPC or managed child persistence is available. Missing
-    // storage must not force an identity probe, nor vice versa.
-    for (const capability of [
-      {
-        storage: undefined,
-        session: {
-          get: async () => {
-            throw new Error('unexpected identity probe');
-          },
-        },
-      },
-      { storage: f.storage, session: {} },
-    ]) {
-      const reduced = createSessionPresets({
-        ...capability,
-        session: capability.session as never,
-        directory: '/project',
-        current: () => {
-          throw new Error('unexpected managed snapshot');
-        },
-        named: async () => f.bundle('A'),
-      });
-      expect(reduced.available).toBe(false);
-      expect(await reduced.ensure('legacy-root')).toBeUndefined();
-      await expect(reduced.readState('legacy-root')).rejects.toThrow(
-        'unavailable',
-      );
-      await expect(reduced.apply('legacy-root', 'A')).rejects.toThrow(
-        'unavailable',
-      );
-      await expect(
-        reduced.bindChild('legacy-child', 'legacy-root', f.bundle('A')),
-      ).rejects.toThrow('unavailable');
-      await reduced.remove('legacy-root');
-      await reduced.dispose();
-      expect(() => reduced.checkActive()).toThrow('retired');
-    }
   });
 
   test('native execute is called once; persist → original progress → prompt; resume preserves its own bundle and explicit selection', async () => {
@@ -1034,14 +993,6 @@ describe('createSessionProfileBridge', () => {
     expect(bridge.profileForSession('child')).toBe(PROFILES.explorer);
   });
 
-  test('leaves a modeled child uncaptured without session.switchModel', async () => {
-    const { bridge } = makeBridge({ withSwitchModel: false });
-
-    await bridge.observeEvent(created('c1'));
-
-    expect(bridge.profileForSession('c1')).toBeUndefined();
-  });
-
   test('drops captured state on session.deleted', async () => {
     const { bridge, getCalls, switchCalls } = makeBridge();
     await bridge.observeEvent(created('c1'));
@@ -1294,7 +1245,7 @@ describe('applyRuntimeProfileOptions', () => {
       system: [{ type: 'text', text: 'system' }],
       messages: [],
       tools: {},
-      ...(options ? { options } : {}),
+      options: options ?? {},
     } as V2SessionContextEvent;
   }
 
@@ -1316,14 +1267,10 @@ describe('applyRuntimeProfileOptions', () => {
     expect(JSON.stringify(event.tools)).toBe('{}');
   });
 
-  test('no-ops without a profile or an options record', () => {
+  test('no-ops without a profile', () => {
     const event = makeContextEvent({ a: 1 });
     applyRuntimeProfileOptions(event, undefined);
     expect(event.options).toEqual({ a: 1 });
-
-    const noOptions = makeContextEvent(undefined);
-    applyRuntimeProfileOptions(noOptions, PROFILES.explorer);
-    expect(noOptions.options).toBeUndefined();
   });
 
   test('removes temperature and managed provider options cleared by refresh', () => {

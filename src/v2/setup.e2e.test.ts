@@ -158,7 +158,6 @@ function createEventQueue() {
 
 function makeMockV2Context(
   projectDir: string,
-  skillDraftHasAdd = true,
   options: {
     mcpInventory?: ReadonlyArray<readonly [string, Record<string, unknown>]>;
   } = {},
@@ -201,13 +200,9 @@ function makeMockV2Context(
     rebuildSkills: () => {
       for (const cb of skillCallbacks) {
         cb({
-          ...(skillDraftHasAdd
-            ? {
-                add: (skill: BundledSkillInfo) => {
-                  calls.skillAdds.push(skill);
-                },
-              }
-            : {}),
+          add: (skill: BundledSkillInfo) => {
+            calls.skillAdds.push(skill);
+          },
           get: () => undefined,
           list: () => [],
           remove: () => {},
@@ -242,8 +237,16 @@ function makeMockV2Context(
   // The skill domain replays registered transforms on simulated dirty-state
   // rebuilds. The registration handle removes its callback on disposal.
   const ctx = {
-    app: { name: 'opencode', version: 'v2-e2e' },
+    app: { name: 'opencode', version: '2.6.0' },
     options: {},
+    model: { list: async () => ({ data: [] }) },
+    permission: {
+      list: async () => [],
+      get: async () => undefined,
+      reply: async () => {},
+      assert: async () => {},
+    },
+    rpc: { register: async () => reg('rpc.register') },
     storage: {
       get: async (key: string) => structuredClone(stored.get(key)),
       set: async (key: string, value: unknown) => {
@@ -333,9 +336,22 @@ function makeMockV2Context(
       list: async () => [],
       reload: async () => {},
     },
-    // The supported host supplies durable KV and location-qualified identity.
-    // Other runtime methods stay absent unless a test needs them.
     session: {
+      wait: async () => {},
+      context: async () => [],
+      list: async () => ({ data: [], cursor: {} }),
+      interrupt: async () => {},
+      update: async () => {},
+      switchModel: async () => {},
+      switchAgent: async () => {},
+      prompt: async () => ({}),
+      synthetic: async (input: Record<string, unknown>) => ({
+        id: 'msg_synthetic',
+        sessionID: input.sessionID,
+        type: 'synthetic',
+        delivery: input.delivery ?? 'steer',
+        payload: input,
+      }),
       get: async ({ sessionID }: { sessionID: string }) => ({
         id: sessionID,
         directory: projectDir,
@@ -2134,7 +2150,7 @@ describe('createV2Setup e2e', () => {
             },
         );
 
-    const { ctx, calls } = makeMockV2Context(projectDir, true, {
+    const { ctx, calls } = makeMockV2Context(projectDir, {
       mcpInventory,
     });
     const cleanupFirst = await createV2Setup()(ctx);
@@ -2167,7 +2183,7 @@ describe('createV2Setup e2e', () => {
 
       // A new registry setup is a new diagnostic scope. A live profile
       // refresh reuses the existing registry and does not re-run this check.
-      const second = makeMockV2Context(projectDir, true, { mcpInventory });
+      const second = makeMockV2Context(projectDir, { mcpInventory });
       cleanupSecond = await createV2Setup()(second.ctx);
       await flushLoggerForTesting();
       expect(warningRecords()).toEqual([
@@ -2672,28 +2688,6 @@ describe('createV2Setup e2e', () => {
         await cleanup();
       }
     }, 20_000);
-
-    test('rejects an old host before probing a reduced context', async () => {
-      const { ctx } = makeMockV2Context(projectDir);
-      setVersion(ctx, '1.0.0');
-      const reduced = { app: ctx.app } as unknown as V2Context;
-      await expect(createV2Setup()(reduced)).rejects.toThrow(
-        /requires OpenCode 2.6.0/,
-      );
-    }, 20_000);
-
-    test('rejects an old host in a registration-only context', async () => {
-      const { ctx } = makeMockV2Context(projectDir);
-      setVersion(ctx, '1.0.0');
-      const embedded = {
-        app: ctx.app,
-        agent: ctx.agent,
-        location: ctx.location,
-      } as unknown as V2Context;
-      await expect(createV2Setup()(embedded)).rejects.toThrow(
-        /requires OpenCode 2.6.0/,
-      );
-    }, 20_000);
   });
 
   test('bundled skills register through a lazily replayed draft', async () => {
@@ -2789,25 +2783,6 @@ describe('createV2Setup e2e', () => {
     } finally {
       await cleanup();
     }
-  }, 20_000);
-
-  test('does not migrate legacy skills when the deferred draft lacks add()', async () => {
-    const legacyDir = path.join(configDir, '.oh-my-opencode-slim');
-    await mkdir(legacyDir, { recursive: true });
-    await Bun.write(
-      path.join(legacyDir, 'skills-manifest.json'),
-      JSON.stringify({ skills: { deepwork: { status: 'managed' } } }),
-    );
-    const { ctx, calls } = makeMockV2Context(projectDir, false);
-    const cleanup = await createV2Setup()(ctx);
-    calls.rebuildSkills();
-    await flushLoggerForTesting();
-
-    expect(readPluginLog()).toContain('ctx.skill draft lacks add()');
-    expect(
-      await Bun.file(path.join(legacyDir, 'skills-manifest.json')).exists(),
-    ).toBe(true);
-    await cleanup();
   }, 20_000);
 
   test('v2 context bridge preserves Companion attribution and variant with sidebar disabled', async () => {
@@ -3100,12 +3075,6 @@ describe('createV2Setup e2e', () => {
     } finally {
       await cleanup();
     }
-  }, 20_000);
-
-  test('reduced ctx (no agent.transform) skips gracefully', async () => {
-    const cleanup = await createV2Setup()({} as never);
-    expect(typeof cleanup).toBe('function');
-    await expect(cleanup()).resolves.toBeUndefined();
   }, 20_000);
 
   test('skips gracefully when OH_MY_OPENCODE_SLIM_DISABLE is set', async () => {
@@ -5152,99 +5121,9 @@ describe('createV2Setup e2e', () => {
     }
   }, 20_000);
 
-  test('marketplace activation fails when child session.update is unavailable', async () => {
-    const store = new MarketplaceStore({ pluginVersion: '2.2.25' });
-    store.install({
-      manifest: {
-        schemaVersion: 2,
-        id: 'team/no-child-update',
-        version: '1.0.0',
-        displayName: 'No child update',
-        description: 'Requires child policy enforcement',
-        agentName: 'no-child-update-agent',
-        prompt: 'Use only admitted capabilities.',
-        skills: [],
-        mcps: [],
-        tools: ['read'],
-        author: { name: 'Test' },
-        tags: [],
-        license: 'MIT',
-        compatibility: { plugin: '>=2.0.0' },
-        model: { source: 'explicit', candidates: ['provider/package'] },
-        routing: {
-          description: 'Marketplace test lane',
-          when: 'Testing host capability failure.',
-          keywords: ['marketplace'],
-        },
-      } as never,
-    });
-    await Bun.write(
-      path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
-      JSON.stringify({
-        companion: { enabled: false },
-        preset: 'marketplace-test',
-        presets: {
-          'marketplace-test': {
-            marketplace: { agents: ['team/no-child-update'] },
-          },
-        },
-      }),
-    );
-    const { ctx, calls } = makeMockV2Context(projectDir);
-    const setupCtx = ctx as unknown as {
-      mcp: {
-        transform: (callback: (draft: unknown) => void) => Promise<{
-          dispose: () => void;
-        }>;
-      };
-      agent: {
-        transform: (callback: (draft: unknown) => void) => Promise<{
-          dispose: () => void;
-        }>;
-      };
-    };
-    setupCtx.mcp.transform = async (callback) => {
-      callback({
-        list: () => [],
-        get: () => undefined,
-        set: () => {},
-        update: () => {},
-        remove: () => {},
-      });
-      return {
-        dispose: () => calls.disposed.push('marketplace-mcp-transform'),
-      };
-    };
-    setupCtx.agent.transform = async (callback) => {
-      const replay = () =>
-        callback({
-          list: () => [],
-          get: () => undefined,
-          default: () => {},
-          update: () => {},
-          remove: () => {},
-        });
-      ctx.agent.reload = async () => {
-        replay();
-      };
-      replay();
-      return {
-        dispose: () => calls.disposed.push('marketplace-agent-transform'),
-      };
-    };
-
-    await expect(createV2Setup()(ctx)).rejects.toThrow(
-      'Marketplace agents require ctx.session.update',
-    );
-    expect(calls.disposed).toContain('marketplace-agent-transform');
-    expect(calls.disposed).toContain('marketplace-mcp-transform');
-  }, 20_000);
-
   test('batch-deferred MCP and agent transforms finalize before child prompts', async () => {
     const { ctx, calls, events } = makeMockV2Context(projectDir);
-    // Permission readiness still protects reduced hosts, but their legacy
-    // created prewarm must not hold the shared event pump behind the roster.
-    delete (ctx as any).storage;
+    // Created events must not block the shared pump behind deferred policy.
     const mcp = ctx.mcp as unknown as {
       transform: (callback: (draft: unknown) => void) => Promise<{
         dispose: () => void;
@@ -5719,9 +5598,11 @@ describe('createV2Setup e2e', () => {
     'an unknown continuation session in lifecycle %s reaches the host refusal with a readable message',
     async (mode) => {
       // Mirrors the failing deployment: the PARENT exists and the model
-      // invented a child id. The preset wrapper reads that child before the
-      // native executor runs; the 2.6 adapter returns its public
-      // SessionNotFoundError. Letting that escape masks the native refusal.
+      // invented a child id. The preset executor wrapper reads that child
+      // before the native executor runs; the OpenCode 2.6 promise adapter
+      // answers unknown ids with its public SessionNotFoundError. Letting it
+      // escape rejected the call with the adapter's lookup message instead of
+      // the host's readable refusal.
       await Bun.write(
         path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
         JSON.stringify({
@@ -5816,7 +5697,7 @@ describe('createV2Setup e2e', () => {
           'ses_unused',
         );
         // The wrapper must let the host refusal through instead of rejecting
-        // first with the adapter's public SessionNotFoundError.
+        // first with the 2.6 adapter's public SessionNotFoundError.
         await expect(
           native.execute(event.input, {
             sessionID: 'ses_parent',

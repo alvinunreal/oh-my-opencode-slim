@@ -2,7 +2,7 @@
 
 ## Responsibility
 
-`ForegroundFallbackManager` steers foreground sessions when OpenCode 2.3
+`ForegroundFallbackManager` steers foreground sessions when OpenCode 2.6.0+
 reports a retryable provider failure, a content-filter refusal, or a no-route
 failure. The retry hook changes the model in place through `session.switchModel`.
 The refusal and no-route paths use the same selection logic and send an internal
@@ -46,10 +46,10 @@ per assistant. Before switching, the manager checks the durable session selectio
 and the captured turn. A newer turn during the switch prevents the continuation,
 while the confirmed model selection remains durable.
 
-For `provider.no-route`, the manager reads the latest context anchor. A root
-session can fall back to a bounded transcript tail when the context read fails.
-Roots and children continue in place; OpenCode delivers a child's settled result
-to its parent. Host calls are bounded by timeouts.
+For `provider.no-route`, the manager reads the latest native context anchor;
+a failed read leaves the session untouched. Roots and children continue in
+place; OpenCode delivers a child's settled result to its parent. Host calls
+are bounded by timeouts.
 
 ## Session state
 

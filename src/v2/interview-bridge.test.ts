@@ -13,11 +13,13 @@ function createContext(overrides?: {
   prompt?: (input: Record<string, unknown>) => Promise<unknown>;
 }): any {
   return {
+    location: { directory: process.cwd() },
     session: {
       hook: mock(async () => ({ dispose() {} })),
-      synthetic: overrides?.synthetic,
-      update: overrides?.update,
-      prompt: overrides?.prompt,
+      list: async () => ({ data: [], cursor: {} }),
+      synthetic: overrides?.synthetic ?? mock(async () => ({})),
+      update: overrides?.update ?? mock(async () => ({})),
+      prompt: overrides?.prompt ?? mock(async () => ({})),
       create: mock(async () => ({ id: 'side-session' })),
     },
   };
@@ -311,12 +313,6 @@ describe('v2 interview bridge', () => {
     });
   });
 
-  test('registerCommand is a no-op when the draft has no add', () => {
-    const bridge = createV2InterviewBridge(createContext());
-    expect(() => bridge.registerCommand({} as never)).not.toThrow();
-    bridge.dispose();
-  });
-
   test('expands interview and implement markers behind an annotation', async () => {
     for (const [name, marker] of [
       ['interview', markerText('idea')],
@@ -400,6 +396,7 @@ describe('v2 interview bridge', () => {
         };
       };
     const bridge = createV2InterviewBridge({
+      location: { directory: process.cwd() },
       session: {
         get: async () => ({ agent: 'coworker' }),
         prompt: track('prompt'),
@@ -424,7 +421,7 @@ describe('v2 interview bridge', () => {
     bridge.dispose();
   });
 
-  test('runtime methods probe the v2 session domain with flat inputs', async () => {
+  test('runtime methods use the native session domain with flat inputs', async () => {
     const calls: Array<{ method: string; input: Record<string, unknown> }> = [];
     const track =
       (method: string) =>
@@ -433,6 +430,7 @@ describe('v2 interview bridge', () => {
         return {};
       };
     const bridge = createV2InterviewBridge({
+      location: { directory: process.cwd() },
       session: {
         prompt: track('prompt'),
         synthetic: track('synthetic'),
@@ -467,20 +465,38 @@ describe('v2 interview bridge', () => {
     bridge.dispose();
   });
 
-  test('notify is a no-op (no prompt fallback) when synthetic is unavailable', async () => {
+  test('notify logs a native synthetic failure without sending a prompt', async () => {
     const prompt = mock(async () => ({}));
     const bridge = createV2InterviewBridge({
-      session: { prompt },
+      location: { directory: process.cwd() },
+      session: {
+        prompt,
+        synthetic: async () => {
+          throw new Error('synthetic rejected');
+        },
+        update: async () => {
+          throw new Error('update rejected');
+        },
+      },
     } as never);
     await bridge.runtime.notify('ses_f', 'hey');
     expect(prompt).not.toHaveBeenCalled();
     bridge.dispose();
   });
 
-  test('rename logs and skips when unavailable', async () => {
+  test('rename logs a native update failure without sending a prompt', async () => {
     const prompt = mock(async () => ({}));
     const bridge = createV2InterviewBridge({
-      session: { prompt },
+      location: { directory: process.cwd() },
+      session: {
+        prompt,
+        synthetic: async () => {
+          throw new Error('synthetic rejected');
+        },
+        update: async () => {
+          throw new Error('update rejected');
+        },
+      },
     } as never);
     await expect(
       bridge.runtime.rename('ses_ru', 'Interview: x'),

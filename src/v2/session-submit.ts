@@ -112,17 +112,13 @@ export type V2CommandSubmit = (
  * throws — the session methods reject on transport errors and command
  * `execute` must not leak that out to the host. */
 export function createSessionSubmit(ctx: V2Context): V2CommandSubmit {
-  // Reduced hosts may omit the session domain entirely (mirrors
-  // interview-bridge.ts); without the ?? {} the probe below would throw a
-  // TypeError and be mislogged as a submit failure.
-  const session = (ctx.session ?? {}) as V2Context['session'];
   return async (sessionID, text, files) => {
     try {
-      if (typeof session.prompt === 'function') {
-        await session.prompt({ sessionID, text, ...(files ? { files } : {}) });
-        return;
-      }
-      log('[v2] command submit unavailable', { sessionID });
+      await ctx.session.prompt({
+        sessionID,
+        text,
+        ...(files ? { files } : {}),
+      });
     } catch (err) {
       log('[v2] command submit failed', { sessionID, err: String(err) });
     }

@@ -12,8 +12,9 @@
  *
  * Coverage:
  * - (a) rules are applied when a plugin-managed child session is created
- * - (b) hosts without `session.update` no-op with a ONE-TIME
- *   deterministic warning (the commit-2bf290ad degradation pattern)
+ * - (b) an unknown session identity warns once per setup generation
+ *   (module-global latch, rearmed by resetV2GenerationWarnings) while
+ *   baseline prompts continue; marketplace policy still fails closed
  * - (c) duplicate session.created delivery for the same sessionID is
  *   idempotent (applied exactly once per child)
  * - (d) emitted rules contain no wildcard characters (`*`, `?`)
@@ -53,7 +54,6 @@ import {
 import type {
   V2Context,
   V2PermissionRule,
-  V2Session,
   V2SessionPromptEvent,
 } from './types';
 
@@ -109,24 +109,45 @@ function makeChildCreatedEvent(
   };
 }
 
-/** Session-domain stub: `update` captures when a function is given; the
- * no-argument shape is a reduced-host session domain without `update`. */
-function makeSession(update?: (input: unknown) => Promise<unknown>): V2Session {
-  return (update ? { update } : {}) as unknown as V2Session;
+type BridgeSession = Pick<V2Context['session'], 'get' | 'update'>;
+type SessionOverrides = Partial<BridgeSession>;
+
+/** Default lookup: no stored session record means unknown identity; never
+ * fabricate a classified identity for tests that do not exercise lookup. */
+const UNKNOWN_SESSION_LOOKUP: BridgeSession['get'] = async () => undefined;
+
+/** Default write: throws so tests that intend no writes fail loudly. */
+const UNEXPECTED_SESSION_UPDATE: BridgeSession['update'] = async () => {
+  throw new Error('unexpected session.update call');
+};
+
+/** Session-domain stub with native get/update. Omitted methods default to
+ * an unknown lookup and a throwing update. */
+function makeSession(
+  update?: (input: unknown) => Promise<unknown>,
+  get?: BridgeSession['get'],
+): BridgeSession {
+  return {
+    get: get ?? UNKNOWN_SESSION_LOOKUP,
+    update: update ?? UNEXPECTED_SESSION_UPDATE,
+  };
 }
 
 function makeBridge(options?: {
-  session?: V2Session;
+  session?: SessionOverrides;
   policy?: unknown;
   pluginAgents?: ReadonlySet<string>;
-  onUnavailable?: () => void;
   requireKnownIdentity?: boolean | (() => boolean);
   marketplaceAgentNames?: () => ReadonlySet<string>;
   knownAgentNames?: () => ReadonlySet<string>;
   hostAgentNames?: () => Promise<ReadonlySet<string>>;
   defaultAgent?: () => string | undefined;
 }): ReturnType<typeof createPermissionRulesBridge> {
-  return createPermissionRulesBridge(options?.session, {
+  const session: BridgeSession = {
+    get: options?.session?.get ?? UNKNOWN_SESSION_LOOKUP,
+    update: options?.session?.update ?? UNEXPECTED_SESSION_UPDATE,
+  };
+  return createPermissionRulesBridge(session, {
     permissionForAgent: (agent) =>
       agent === 'probe'
         ? options && Object.hasOwn(options, 'policy')
@@ -147,7 +168,6 @@ function makeBridge(options?: {
       ? { hostAgentNames: options.hostAgentNames }
       : {}),
     ...(options?.defaultAgent ? { defaultAgent: options.defaultAgent } : {}),
-    ...(options?.onUnavailable ? { onUnavailable: options.onUnavailable } : {}),
   });
 }
 
@@ -521,16 +541,13 @@ describe('createPermissionRulesBridge', () => {
     resetV2GenerationWarnings();
   });
 
-  test('without session.get, ordinary prompts continue but observed unknown children block', async () => {
-    const ordinary = makeBridge({
-      session: makeSession(),
-    });
+  test('unknown session lookups let ordinary prompts continue but observed unknown children block', async () => {
+    const ordinary = makeBridge();
     await expect(
       ordinary.ensurePromptPermission('ses_ordinary_root'),
     ).resolves.toBeUndefined();
 
     const marketplace = makeBridge({
-      session: makeSession(),
       requireKnownIdentity: true,
     });
     await marketplace.observeEvent({
@@ -545,9 +562,8 @@ describe('createPermissionRulesBridge', () => {
     await marketplace.dispose();
   });
 
-  test('blocks an unobserved root prompt when marketplace policy is active and lookup is unavailable', async () => {
+  test('blocks an unobserved root prompt when marketplace policy is active and session lookup is unknown', async () => {
     const bridge = makeBridge({
-      session: makeSession(),
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
     });
@@ -566,7 +582,6 @@ describe('createPermissionRulesBridge', () => {
     async (_order, finalizedBeforeChild) => {
       let finalized = finalizedBeforeChild;
       const marketplace = makeBridge({
-        session: makeSession(),
         requireKnownIdentity: () => finalized,
       });
       if (!finalizedBeforeChild) {
@@ -601,7 +616,6 @@ describe('createPermissionRulesBridge', () => {
 
   test('admits a child whose agent the host registered after the plugin snapshot (#1874)', async () => {
     const bridge = makeBridge({
-      session: makeSession(),
       requireKnownIdentity: true,
       marketplaceAgentNames: () => new Set(['package-agent']),
       hostAgentNames: async () => new Set(['historian', 'package-agent']),
@@ -634,12 +648,11 @@ describe('createPermissionRulesBridge', () => {
   });
 
   test('admits a foreign child identified by session lookup, not only by event (#1874)', async () => {
-    const lookupSession = (agent: string) =>
-      ({
-        get: async () => ({
-          data: { id: 'ses_cold_child', parentID: 'ses_parent', agent },
-        }),
-      }) as unknown as V2Session;
+    const lookupSession = (agent: string): SessionOverrides => ({
+      get: async () => ({
+        data: { id: 'ses_cold_child', parentID: 'ses_parent', agent },
+      }),
+    });
     const admitted = makeBridge({
       session: lookupSession('historian'),
       requireKnownIdentity: true,
@@ -685,7 +698,6 @@ describe('createPermissionRulesBridge', () => {
     async ({ event }) => {
       let resolveHostAgents!: (agents: ReadonlySet<string>) => void;
       const bridge = makeBridge({
-        session: makeSession(),
         requireKnownIdentity: true,
         marketplaceAgentNames: () => new Set(['package-agent']),
         hostAgentNames: () =>
@@ -717,7 +729,6 @@ describe('createPermissionRulesBridge', () => {
   test('rejects admission if the bridge is disposed during the host list await (#1874)', async () => {
     let resolveHostAgents!: (agents: ReadonlySet<string>) => void;
     const bridge = makeBridge({
-      session: makeSession(),
       requireKnownIdentity: true,
       hostAgentNames: () =>
         new Promise((resolve) => {
@@ -758,7 +769,7 @@ describe('createPermissionRulesBridge', () => {
             agent: 'historian',
           },
         }),
-      } as unknown as V2Session,
+      },
       requireKnownIdentity: true,
       marketplaceAgentNames: () => new Set(['package-agent']),
       hostAgentNames: () => {
@@ -824,8 +835,7 @@ describe('createPermissionRulesBridge', () => {
             },
           };
         },
-        update: async () => ({}),
-      } as unknown as V2Session,
+      },
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
       knownAgentNames: () => new Set(['host-orchestrator']),
@@ -851,8 +861,7 @@ describe('createPermissionRulesBridge', () => {
           lookupCount += 1;
           throw new Error('session lookup must not run');
         },
-        update: async () => ({}),
-      } as unknown as V2Session,
+      },
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
     });
@@ -884,8 +893,7 @@ describe('createPermissionRulesBridge', () => {
             resolveLookup = resolve;
           });
         },
-        update: async () => ({}),
-      } as unknown as V2Session,
+      },
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
     });
@@ -940,8 +948,7 @@ describe('createPermissionRulesBridge', () => {
             resolveLookup = resolve;
           });
         },
-        update: async () => ({}),
-      } as unknown as V2Session,
+      },
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
     });
@@ -975,9 +982,8 @@ describe('createPermissionRulesBridge', () => {
     await bridge.dispose();
   });
 
-  test('fails closed for a root without an agent when session lookup is unavailable', async () => {
+  test('fails closed for a root without an agent when session lookup is unknown', async () => {
     const bridge = makeBridge({
-      session: makeSession(),
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
     });
@@ -1007,8 +1013,7 @@ describe('createPermissionRulesBridge', () => {
             },
           };
         },
-        update: async () => ({}),
-      } as unknown as V2Session,
+      },
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
       knownAgentNames: () =>
@@ -1040,8 +1045,7 @@ describe('createPermissionRulesBridge', () => {
             directory: '/tmp/project',
           },
         }),
-        update: async () => ({}),
-      } as unknown as V2Session,
+      },
       requireKnownIdentity: () => true,
       marketplaceAgentNames: () => new Set(['package-agent']),
       knownAgentNames: () => new Set(['orchestrator', 'package-agent']),
@@ -1125,36 +1129,6 @@ describe('createPermissionRulesBridge', () => {
     await bridge.observeSessionCreated(makeChildCreatedEvent({}, 'properties'));
 
     expect(calls).toHaveLength(1);
-  });
-
-  test('(b) absent capability: no-op with a one-time deterministic warning', async () => {
-    const warnings: string[] = [];
-    const onUnavailable = () => warnings.push('warn');
-
-    // Host without a session domain at all...
-    const domainless = makeBridge({ onUnavailable });
-    await domainless.observeSessionCreated(makeChildCreatedEvent({}));
-    // ...and a host whose session domain lacks the update method. Both
-    // take the same capability-probe path.
-    const updateless = makeBridge({
-      session: makeSession(),
-      onUnavailable,
-    });
-    await updateless.observeSessionCreated(
-      makeChildCreatedEvent({ sessionID: 'ses_child_2' }),
-    );
-
-    // ONE warning per plugin process (module-global latch), never faked
-    // success: no rules were applied anywhere.
-    expect(warnings).toHaveLength(1);
-
-    // The latch is the only repeat-suppressor: after a reset the next
-    // degraded host observation warns again (once).
-    resetV2GenerationWarnings();
-    await updateless.observeSessionCreated(
-      makeChildCreatedEvent({ sessionID: 'ses_child_3' }),
-    );
-    expect(warnings).toHaveLength(2);
   });
 
   test('(d) emitted rules are host-canonical (whole-tool * resource, no pattern wildcards)', async () => {
@@ -1295,11 +1269,11 @@ describe('createPermissionRulesBridge', () => {
             resolveLookup = resolve;
           });
         },
-        update: async (input: RulesCall) => {
-          calls.push(input);
+        update: async (input) => {
+          calls.push(input as RulesCall);
           return {};
         },
-      } as unknown as V2Session,
+      },
     });
 
     const admission = bridge.ensurePromptPermission('ses_lookup_a');
@@ -1366,11 +1340,11 @@ describe('createPermissionRulesBridge', () => {
             await new Promise((resolve) => {
               resolveLookup = resolve;
             }),
-          update: async (input: RulesCall) => {
-            calls.push(input);
+          update: async (input) => {
+            calls.push(input as RulesCall);
             return {};
           },
-        } as unknown as V2Session,
+        },
       });
 
       const admission = bridge.ensurePromptPermission('ses_lookup_a');
@@ -1448,13 +1422,11 @@ describe('createPermissionRulesBridge', () => {
 
   test('root sessions (no parentID) are never touched', async () => {
     const calls: RulesCall[] = [];
-    const warnings: string[] = [];
     const bridge = makeBridge({
       session: makeSession(async (input) => {
         calls.push(input as RulesCall);
         return {};
       }),
-      onUnavailable: () => warnings.push('warn'),
     });
 
     await bridge.observeSessionCreated(
@@ -1462,21 +1434,18 @@ describe('createPermissionRulesBridge', () => {
     );
 
     // session.update `permissions` REPLACES the session-scoped list — a
-    // root session must not even probe the capability.
+    // root session must never receive a ruleset.
     expect(calls).toHaveLength(0);
-    expect(warnings).toHaveLength(0);
   });
 
   test('child sessions of foreign agents are never touched', async () => {
     const calls: RulesCall[] = [];
-    const warnings: string[] = [];
     const bridge = makeBridge({
       session: makeSession(async (input) => {
         calls.push(input as RulesCall);
         return {};
       }),
       pluginAgents: new Set(['probe']),
-      onUnavailable: () => warnings.push('warn'),
     });
 
     // agent 'build' is a host/user agent, not plugin-defined
@@ -1489,7 +1458,6 @@ describe('createPermissionRulesBridge', () => {
     );
 
     expect(calls).toHaveLength(0);
-    expect(warnings).toHaveLength(0);
   });
 
   test('an empty exact-match derivation skips the host call', async () => {
@@ -1610,6 +1578,9 @@ describe('createV2Setup permission rules wiring', () => {
       // wiring test has a derivable rule waiting for the child event.
       JSON.stringify({
         companion: { enabled: false },
+        // Isolate the permission bridge from preset-routing admissions, which
+        // also perform native session lookups during prompts.
+        sessionPresetRouting: false,
         agents: {
           explorer: {
             permission: {
@@ -1639,27 +1610,12 @@ describe('createV2Setup permission rules wiring', () => {
   });
 
   test.each([
-    { getAvailable: true, updateAvailable: true },
-    { getAvailable: false, updateAvailable: true },
-    { getAvailable: true, updateAvailable: false },
-    {
-      getAvailable: true,
-      updateAvailable: true,
-      abortRegistrationFailure: true,
-    },
-    {
-      getAvailable: true,
-      updateAvailable: true,
-      neverSettleUpdate: true,
-    },
+    {},
+    { abortRegistrationFailure: true },
+    { neverSettleUpdate: true },
   ])(
-    'setup prompt barrier capability probe %#',
-    async ({
-      getAvailable,
-      updateAvailable,
-      abortRegistrationFailure = false,
-      neverSettleUpdate = false,
-    }) => {
+    'setup prompt barrier native lifecycle %#',
+    async ({ abortRegistrationFailure = false, neverSettleUpdate = false }) => {
       const calls: RulesCall[] = [];
       const projectDir = path.join(fixtureRoot, 'project');
       let transformAgents!: (draft: unknown) => void;
@@ -1700,9 +1656,21 @@ describe('createV2Setup permission rules wiring', () => {
       const requiredRegistrationError = new Error(
         'required context registration failed',
       );
+      const stored = new Map<string, unknown>();
       const ctx = {
         app: { name: 'opencode', version: 'v2-perm-rules-test' },
         options: {},
+        rpc: { register: async () => ({ dispose: () => {} }) },
+        storage: {
+          get: async (key: string) => stored.get(key),
+          set: async (key: string, value: unknown) => {
+            stored.set(key, value);
+          },
+          remove: async (key: string) => {
+            stored.delete(key);
+          },
+          scan: async () => ({ entries: [] }),
+        },
         location: {
           directory: projectDir,
           project: {
@@ -1710,6 +1678,31 @@ describe('createV2Setup permission rules wiring', () => {
             directory: projectDir,
             canonical: projectDir,
           },
+        },
+        model: { list: async () => ({ data: [] }) },
+        skill: {
+          list: async () => [],
+          transform: async (cb: (draft: unknown) => void) => {
+            cb({ add: () => {}, update: () => {}, remove: () => {} });
+            return { dispose: () => {} };
+          },
+        },
+        permission: {
+          list: async () => [],
+          get: async ({
+            sessionID,
+            requestID,
+          }: {
+            sessionID: string;
+            requestID: string;
+          }) => ({
+            id: requestID,
+            sessionID,
+            action: 'read',
+            resources: [],
+          }),
+          reply: async () => ({}),
+          assert: async () => {},
         },
         agent: {
           transform: async (cb: (draft: unknown) => void) => {
@@ -1724,6 +1717,20 @@ describe('createV2Setup permission rules wiring', () => {
           list: async () => {
             return nativeAgents;
           },
+        },
+        tool: {
+          transform: async (cb: (draft: unknown) => void) => {
+            cb({ add: () => {}, update: () => {}, get: () => undefined });
+            return { dispose: () => {} };
+          },
+          hook: async () => ({ dispose: () => {} }),
+        },
+        command: {
+          transform: async (cb: (draft: unknown) => void) => {
+            cb({ add: () => {} });
+            return { dispose: () => {} };
+          },
+          list: async () => [],
         },
         mcp: {
           transform: async (callback: (draft: unknown) => void) => {
@@ -1755,55 +1762,52 @@ describe('createV2Setup permission rules wiring', () => {
               },
             };
           },
-          ...(getAvailable
-            ? {
-                get: async ({ sessionID }: { sessionID: string }) => ({
-                  data: await (async () => {
-                    getCalls.push(sessionID);
-                    if (sessionID === pendingLookupSessionID) {
-                      return await new Promise<never>((_resolve, reject) => {
-                        rejectPendingLookup = reject;
-                      });
-                    }
-                    if (failedLookupSessions.has(sessionID)) {
-                      throw new Error('session lookup failed');
-                    }
-                    return sessionID === 'ses_probe_root'
-                      ? { agent: 'orchestrator' }
-                      : sessionID === 'ses_probe_foreign'
-                        ? { parentID: 'ses_parent', agent: 'host-agent' }
-                        : { parentID: 'ses_parent', agent: 'explorer' };
-                  })(),
-                }),
+          get: async ({ sessionID }: { sessionID: string }) => ({
+            data: await (async () => {
+              getCalls.push(sessionID);
+              if (sessionID === pendingLookupSessionID) {
+                return await new Promise<never>((_resolve, reject) => {
+                  rejectPendingLookup = reject;
+                });
               }
-            : {}),
-          ...(updateAvailable
-            ? {
-                update: async (input: RulesCall) => {
-                  calls.push(input);
-                  if (failedUpdateSessions.has(input.sessionID)) {
-                    throw new Error('held permission update failed');
-                  }
-                  if (
-                    neverSettleUpdate &&
-                    input.sessionID === 'ses_probe_child'
-                  ) {
-                    await new Promise<void>((resolve) => {
-                      finishRulesUpdate = () => resolve();
-                    });
-                  }
-                  if (holdRulesUpdate && !neverSettleUpdate) {
-                    heldUpdatePending = true;
-                    await new Promise<void>((resolve, reject) => {
-                      finishRulesUpdate = (error) =>
-                        error ? reject(error) : resolve();
-                    });
-                    heldUpdatePending = false;
-                  }
-                  return {};
-                },
+              if (failedLookupSessions.has(sessionID)) {
+                throw new Error('session lookup failed');
               }
-            : {}),
+              return sessionID === 'ses_probe_root'
+                ? { agent: 'orchestrator' }
+                : sessionID === 'ses_probe_foreign'
+                  ? { parentID: 'ses_parent', agent: 'host-agent' }
+                  : { parentID: 'ses_parent', agent: 'explorer' };
+            })(),
+          }),
+          wait: async () => {},
+          list: async () => ({ data: [], cursor: {} }),
+          interrupt: async () => ({}),
+          update: async (input: RulesCall) => {
+            calls.push(input);
+            if (failedUpdateSessions.has(input.sessionID)) {
+              throw new Error('held permission update failed');
+            }
+            if (neverSettleUpdate && input.sessionID === 'ses_probe_child') {
+              await new Promise<void>((resolve) => {
+                finishRulesUpdate = () => resolve();
+              });
+            }
+            if (holdRulesUpdate && !neverSettleUpdate) {
+              heldUpdatePending = true;
+              await new Promise<void>((resolve, reject) => {
+                finishRulesUpdate = (error) =>
+                  error ? reject(error) : resolve();
+              });
+              heldUpdatePending = false;
+            }
+            return {};
+          },
+          switchModel: async () => ({}),
+          context: async () => [],
+          prompt: async () => ({}),
+          synthetic: async () => ({}),
+          switchAgent: async () => ({}),
         },
         event: {
           subscribe: () => ({
@@ -1875,10 +1879,9 @@ describe('createV2Setup permission rules wiring', () => {
         });
         expect(transformsApplied).toBe(true);
         expect(promptHandler).toBeDefined();
-        const bridgeEnabled = updateAvailable;
         const prompt = promptHandler as NonNullable<typeof promptHandler>;
-        holdRulesUpdate = bridgeEnabled;
-        if (getAvailable && bridgeEnabled && !neverSettleUpdate) {
+        holdRulesUpdate = true;
+        if (!neverSettleUpdate) {
           pendingLookupSessionID = 'ses_probe_child';
         }
         let admissionFinished = false;
@@ -1895,10 +1898,8 @@ describe('createV2Setup permission rules wiring', () => {
             admissionError = error;
           },
         );
-        if (getAvailable && bridgeEnabled) {
-          await Promise.resolve();
-          expect(getCalls).toContain('ses_probe_child');
-        }
+        await Promise.resolve();
+        expect(getCalls).toContain('ses_probe_child');
         publishEvent({
           type: 'session.created',
           data: {
@@ -1910,7 +1911,6 @@ describe('createV2Setup permission rules wiring', () => {
         // The pump dispatches asynchronously; poll briefly for the apply.
         const deadline = Date.now() + 10_000;
         while (calls.length === 0 && Date.now() < deadline) {
-          if (!bridgeEnabled) break;
           await Bun.sleep(25);
         }
         if (neverSettleUpdate) {
@@ -1949,57 +1949,32 @@ describe('createV2Setup permission rules wiring', () => {
           expect(calls).toHaveLength(2);
           return;
         }
-        if (!bridgeEnabled) {
-          expect(calls).toHaveLength(0);
-          const managedPrompt = (
-            promptHandler as NonNullable<typeof promptHandler>
-          )({
-            sessionID: 'ses_probe_managed',
-            messageID: 'msg_managed',
-            prompt: { text: 'managed child input' },
-          });
-          await managedPrompt;
-          await (promptHandler as NonNullable<typeof promptHandler>)({
-            sessionID: 'ses_probe_foreign',
-            messageID: 'msg_foreign',
-            prompt: { text: 'foreign child input' },
-          });
-          await (promptHandler as NonNullable<typeof promptHandler>)({
-            sessionID: 'ses_probe_root',
-            messageID: 'msg_root',
-            prompt: { text: 'root input' },
-          });
-          expect(calls).toHaveLength(0);
-          return;
-        }
-        expect(calls).toHaveLength(1);
-        expect(heldUpdatePending).toBe(true);
-        if (getAvailable) {
+        if (!neverSettleUpdate) {
+          expect(calls).toHaveLength(1);
+          expect(heldUpdatePending).toBe(true);
           rejectPendingLookup(new Error('creation beat identity lookup'));
+          pendingLookupSessionID = undefined;
           await Promise.resolve();
           expect(admissionFinished).toBe(false);
-        } else {
-          await admission; // update-only pre-creation prompt degrades
+          let knownAdmissionFinished = false;
+          const knownAdmission = prompt({
+            sessionID: 'ses_probe_child',
+            messageID: 'msg_probe_child',
+            prompt: { text: 'first child input' },
+          }).then(() => {
+            knownAdmissionFinished = true;
+          });
+          await Promise.resolve();
+          expect(knownAdmissionFinished).toBe(false);
+          finishRulesUpdate();
+          await Promise.all([admission, knownAdmission]);
+          expect(admissionError).toBeUndefined();
+          expect(knownAdmissionFinished).toBe(true);
           expect(admissionFinished).toBe(true);
+          holdRulesUpdate = false;
         }
-        let knownAdmissionFinished = false;
-        const knownAdmission = prompt({
-          sessionID: 'ses_probe_child',
-          messageID: 'msg_probe_child',
-          prompt: { text: 'first child input' },
-        }).then(() => {
-          knownAdmissionFinished = true;
-        });
-        await Promise.resolve();
-        expect(knownAdmissionFinished).toBe(false);
-        finishRulesUpdate();
-        await Promise.all([admission, knownAdmission]);
-        expect(admissionError).toBeUndefined();
-        expect(knownAdmissionFinished).toBe(true);
-        if (getAvailable) expect(admissionFinished).toBe(true);
-        holdRulesUpdate = false;
 
-        // Positive root/foreign and managed identities skip the optional lookup.
+        // Positive root/foreign and managed identities skip session lookup.
         const beforeKnownUnmanagedEvents = calls.length;
         publishEvent({
           type: 'session.created',
@@ -2050,7 +2025,7 @@ describe('createV2Setup permission rules wiring', () => {
           messageID: 'msg_unknown',
           prompt: { text: 'unknown identity prompt' },
         });
-        if (getAvailable) expect(getCalls).toContain('ses_probe_unknown');
+        expect(getCalls).toContain('ses_probe_unknown');
         const priorCalls = calls.length;
         publishEvent({
           type: 'session.created',
@@ -2088,51 +2063,49 @@ describe('createV2Setup permission rules wiring', () => {
         ).rejects.toThrow('held permission update failed');
         expect(getCalls).toHaveLength(beforeFailedPromptLookupCount);
 
-        if (getAvailable) {
-          const updatesBeforeAgentSelection = calls.length;
-          publishEvent({
-            type: 'session.agent.selected',
-            data: { sessionID: 'ses_probe_child', agent: 'host-agent' },
-          });
-          await Bun.sleep(10);
-          const lookupsBeforeForeignPrompt = getCalls.length;
-          await (promptHandler as NonNullable<typeof promptHandler>)({
-            sessionID: 'ses_probe_child',
-            messageID: 'msg_selected_foreign',
-            prompt: { text: 'selected foreign agent' },
-          });
-          expect(getCalls).toHaveLength(lookupsBeforeForeignPrompt);
-          expect(calls).toHaveLength(updatesBeforeAgentSelection);
+        const updatesBeforeAgentSelection = calls.length;
+        publishEvent({
+          type: 'session.agent.selected',
+          data: { sessionID: 'ses_probe_child', agent: 'host-agent' },
+        });
+        await Bun.sleep(10);
+        const lookupsBeforeForeignPrompt = getCalls.length;
+        await (promptHandler as NonNullable<typeof promptHandler>)({
+          sessionID: 'ses_probe_child',
+          messageID: 'msg_selected_foreign',
+          prompt: { text: 'selected foreign agent' },
+        });
+        expect(getCalls).toHaveLength(lookupsBeforeForeignPrompt);
+        expect(calls).toHaveLength(updatesBeforeAgentSelection);
 
-          publishEvent({
-            type: 'session.agent.selected',
-            data: { sessionID: 'ses_probe_child', agent: 'explorer' },
-          });
-          const selectedDeadline = Date.now() + 2_000;
-          while (
-            calls.length === updatesBeforeAgentSelection &&
-            Date.now() < selectedDeadline
-          ) {
-            await Bun.sleep(10);
-          }
-          expect(calls).toHaveLength(updatesBeforeAgentSelection + 1);
-          const lookupsBeforeDeletedPrompt = getCalls.length;
-          const deleted = Promise.withResolvers<void>();
-          publishEvent(
-            {
-              type: 'session.deleted',
-              data: { sessionID: 'ses_probe_child' },
-            },
-            deleted.resolve,
-          );
-          await deleted.promise;
-          await (promptHandler as NonNullable<typeof promptHandler>)({
-            sessionID: 'ses_probe_child',
-            messageID: 'msg_after_delete',
-            prompt: { text: 'after deletion' },
-          });
-          expect(getCalls.length).toBe(lookupsBeforeDeletedPrompt + 1);
+        publishEvent({
+          type: 'session.agent.selected',
+          data: { sessionID: 'ses_probe_child', agent: 'explorer' },
+        });
+        const selectedDeadline = Date.now() + 2_000;
+        while (
+          calls.length === updatesBeforeAgentSelection &&
+          Date.now() < selectedDeadline
+        ) {
+          await Bun.sleep(10);
         }
+        expect(calls).toHaveLength(updatesBeforeAgentSelection + 1);
+        const lookupsBeforeDeletedPrompt = getCalls.length;
+        const deleted = Promise.withResolvers<void>();
+        publishEvent(
+          {
+            type: 'session.deleted',
+            data: { sessionID: 'ses_probe_child' },
+          },
+          deleted.resolve,
+        );
+        await deleted.promise;
+        await (promptHandler as NonNullable<typeof promptHandler>)({
+          sessionID: 'ses_probe_child',
+          messageID: 'msg_after_delete',
+          prompt: { text: 'after deletion' },
+        });
+        expect(getCalls.length).toBe(lookupsBeforeDeletedPrompt + 1);
         expect(calls[0].sessionID).toBe('ses_probe_child');
         // The fixture's exact-match entry made it through the derivation
         // (v1 `bash` maps to the v2 `shell` + `bash` actions).

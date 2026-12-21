@@ -618,8 +618,6 @@ const REFUSAL_CONTINUATION =
   "The previous response was stopped by the provider's content filter. Continue from where it stopped without repeating completed content.";
 const NO_ROUTE_CONTINUATION =
   'The selected model was unavailable. Continue the previous request using the fallback model.';
-/** Transcript tail size for resolving a no-route failure. */
-const FALLBACK_REPLAY_TAIL_MESSAGES = 50;
 
 const FALLBACK_IN_PROGRESS_KEY = Symbol.for(
   'oh-my-opencode-slim.foreground-fallback.in-progress',
@@ -2411,29 +2409,11 @@ export class ForegroundFallbackManager {
       }
       let anchor = entry;
       if (typeof anchor.id !== 'string') {
-        let history: { data?: unknown; error?: unknown };
-        try {
-          history = await withTimeout(
-            session.messages({ path: { id: sessionID } }),
-            HOST_CALL_TIMEOUT_MS,
-            'foreground no-route context lookup timed out',
-          );
-          if (
-            responseError(history) !== undefined ||
-            !Array.isArray(history.data)
-          )
-            throw new Error('foreground no-route context unavailable');
-        } catch (error) {
-          if (data.parentID) throw error;
-          history = await withTimeout(
-            session.messages({
-              path: { id: sessionID },
-              query: { limit: FALLBACK_REPLAY_TAIL_MESSAGES },
-            }),
-            HOST_CALL_TIMEOUT_MS,
-            'foreground no-route tail lookup timed out',
-          );
-        }
+        const history = await withTimeout(
+          session.messages({ path: { id: sessionID } }),
+          HOST_CALL_TIMEOUT_MS,
+          'foreground no-route context lookup timed out',
+        );
         if (
           responseError(history) !== undefined ||
           !Array.isArray(history.data)

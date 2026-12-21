@@ -53,10 +53,8 @@ interface StubOptions {
   models?: unknown[];
   /** When true, `list()` returns undefined until `sync()` has run. */
   lazyModels?: boolean;
-  withData?: boolean;
-  withClient?: boolean;
-  /** When false, `ui.dialog` is omitted (toast stays). */
-  withDialogs?: boolean;
+  /** When set, `sync()` rejects with this message. */
+  syncError?: string;
   /**
    * Test seam forwarded to the manager context. `null` omits the seam
    * entirely (no live refresh available); the default resolves ok.
@@ -64,7 +62,8 @@ interface StubOptions {
   onConfigChanged?: (() => void | Promise<void>) | null;
 }
 
-/** Dialog/toast stub over a temp config dir; every call is captured. */
+/** Dialog/toast/collection stub over a temp config dir; every call is
+ * captured. The native 2.6 surfaces are always present. */
 function makeStub(options: StubOptions = {}) {
   const selects = [...(options.selects ?? [])];
   const prompts = [...(options.prompts ?? [])];
@@ -95,6 +94,7 @@ function makeStub(options: StubOptions = {}) {
     list: () => (synced ? models : undefined),
     sync: async () => {
       counts.sync += 1;
+      if (options.syncError) throw new Error(options.syncError);
       synced = true;
     },
   };
@@ -108,17 +108,15 @@ function makeStub(options: StubOptions = {}) {
   const ctx = {
     location: { directory: env.projectDir },
     ui: {
-      dialog: options.withDialogs === false ? undefined : dialog,
+      dialog,
       toast: {
         show: (toast: ToastCapture) => {
           toasts.push(toast);
         },
       },
     },
-    data: options.withData === false ? undefined : { location: { model } },
-    client: options.withClient
-      ? { model: { list: async () => ({ data: models }) } }
-      : undefined,
+    data: { location: { model } },
+    client: {},
     onConfigChanged,
   };
 
@@ -378,9 +376,7 @@ describe('preset apply scopes', () => {
       let current = scenario === 'home' ? undefined : 'root-1';
       stub.ctx.getSessionID = () => current;
       if (scenario === 'route-change') {
-        const dialog = stub.ctx.ui?.dialog;
-        if (!dialog) throw new Error('Missing test dialog');
-        dialog.confirm = async () => {
+        stub.ctx.ui.dialog.confirm = async () => {
           current = 'root-2';
           return true;
         };
@@ -678,15 +674,6 @@ describe('openPresetManagerV2', () => {
       },
     },
     {
-      name: 'warns when the host cannot open dialogs',
-      config: {},
-      options: { withDialogs: false },
-      check: (stub) => {
-        expect(stub.toasts).toHaveLength(1);
-        expectToast(stub, 'warning', 'dialog API');
-      },
-    },
-    {
       name: 'switching to a variant-less model clears the old variant',
       config: {
         presets: {
@@ -936,15 +923,29 @@ describe('openPresetManagerV2', () => {
       },
     },
 
-    // --- model-resolution matrix: no list / lazy sync / client fallback -----
+    // --- model-resolution matrix: native collection / lazy sync / empty ---
 
     {
-      name: 'guides instead of failing when the host exposes no model list',
+      name: 'guides instead of failing when the model catalog is empty',
       options: {
-        withData: false,
+        models: [],
         selects: ['balanced', 'edit', 'orchestrator'],
       },
       check: (stub) => {
+        expect(stub.syncCalls()).toBe(1);
+        expectToast(stub, 'warning', 'model list');
+        expect(readUserConfig()).toEqual(BALANCED);
+      },
+    },
+    {
+      name: 'guides when the model collection sync fails',
+      options: {
+        lazyModels: true,
+        syncError: 'network down',
+        selects: ['balanced', 'edit', 'orchestrator'],
+      },
+      check: (stub) => {
+        expect(stub.syncCalls()).toBe(1);
         expectToast(stub, 'warning', 'model list');
         expect(readUserConfig()).toEqual(BALANCED);
       },
@@ -961,21 +962,6 @@ describe('openPresetManagerV2', () => {
         expect(stub.syncCalls()).toBe(1);
         expect(callValues(stub, 'Edit orchestrator — model')).toEqual([
           'anthropic/claude-sonnet-4-5',
-        ]);
-      },
-    },
-    {
-      name: 'falls back to the v2 client model list',
-      options: {
-        withData: false,
-        withClient: true,
-        models: [GPT5_MODEL],
-        selects: backTrail('balanced', 'openai/gpt-5'),
-        prompts: ['', '{}'],
-      },
-      check: (stub) => {
-        expect(callValues(stub, 'Edit orchestrator — model')).toEqual([
-          'openai/gpt-5',
         ]);
       },
     },
@@ -1217,9 +1203,8 @@ describe('preset manager working-copy fixes', () => {
     });
     // Rewrite the preset behind the editor's back just before it saves:
     // the 5th select is the Level-2 dialog returning the Save action.
-    const dialog = stub.ctx.ui?.dialog;
-    const originalSelect = dialog?.select;
-    if (!dialog || !originalSelect) throw new Error('dialog stub missing');
+    const dialog = stub.ctx.ui.dialog;
+    const originalSelect = dialog.select;
     let selectCalls = 0;
     dialog.select = async <Value>(
       input: V2PresetSelectInput<Value>,

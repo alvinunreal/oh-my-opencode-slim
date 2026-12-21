@@ -73,7 +73,8 @@ Maintain repository-level build, packaging, and release validation automation. G
   - Separates Node coverage runs (evaluated module/byte totals) from timing samples; timing reports CPU/heap/code stats.
   - Fails verify mode when the fully disabled baseline no longer loads strictly fewer package bytes than the cold-gated controls.
 - `verify-v2-native-lifecycle.ts`
-  - Packed-artifact, headless OpenCode verification with a deterministic local model stub. The default pin is 2.6.0; `V2_LIFECYCLE_HOST` selects the binary and `V2_LIFECYCLE_HOST_VERSION` sets the asserted supported version. The off-mode Observer case verifies native Build → Slim Explorer → Observer → image read with host-default depth. It also checks prompt overrides and literal text across alias delegation.
+  - Packed-artifact verification with a deterministic local model stub; defaults to the pinned OpenCode 2.6.0 host floor. `V2_LIFECYCLE_HOST` selects the binary and `V2_LIFECYCLE_HOST_VERSION` sets the asserted version. CI package smoke pins 2.6.0; the scheduled compatibility workflow runs the latest host.
+  - The off-mode suite unconditionally verifies native Build → Slim Explorer → Observer → image read with host-default depth (no configured override), plus native prompt overrides and literal text across alias delegation.
   - Covers default/native/off background child lifecycles, permission status/reply, restart recovery, explicit-managed startup rejection,
     and content-filter refusal continuation with host-owned per-period reports and no duplicate Slim completion.
   - Council proof holds three provider responses, invokes synthesis early, and releases seats across native completion barriers. It checks no synthesis at 0/1/2 terminal seats, one complete synthesis at 3, all-unusable refusal, mixed success/failure, and parent cancellation without cancelling seats.

@@ -454,7 +454,17 @@ describe('internal admission recording', () => {
       messagesTransform: async () => {},
     });
     const input = buildPluginInput({
+      app: { name: 'opencode', version: '2.6.0' },
+      location: { directory: '/test' },
+      model: { list: async () => ({ data: [] }) },
+      permission: {
+        list: async () => [],
+        get: async () => undefined,
+        reply: async () => {},
+        assert: async () => {},
+      },
       session: {
+        wait: async () => {},
         synthetic: async (request: Record<string, unknown>) => {
           expect(request).not.toHaveProperty('id');
           const id = mint();
