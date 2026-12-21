@@ -633,7 +633,7 @@ Orchestrator 分派工作給它們的方式，與分派給內建專家的方式�
 > **為什麼要另設一個代理？**如果你的 Orchestrator 模型不支援多模態，請啟用 Observer 來處理圖片、螢幕截圖與其他視覺檔案。Observer 預設為停用，它讓 Orchestrator 擁有一位專屬的多模態讀取者，而不必更換你的主要推理模型。請在設定中把 `disabled_agents: []` 並指定 `observer` 模型。內建的 `opencode-go` 安裝預設組合會自動做到這一點，因為它的 GLM Orchestrator 不支援多模態。省略 `image_routing` 會保留既有的 Observer 條件式行為。`"auto"` 會依模型能力判斷：接受圖片輸入的模型會讓附件保持內嵌，以使用原生視覺；不支援視覺的鏈路則會把附件儲存在 `.opencode/images/<session>/` 底下，並依路徑提示進行委派。`"direct"` 則一律讓圖片部分保持內嵌。已儲存的工作區圖片不會自動刪除。不再需要時，請手動移除整個 `.opencode/images/` 目錄或單一工作階段子目錄（舊對話中的參照屆時將無法解析）；沒有工作階段的訊息所產生的圖片會儲存在最上層。
 
 > [!TIP]
-> **子代理讀取圖片。**顧問型子代理（explorer、oracle、designer、councillor）可以自行針對磁碟上的圖片檔派發 `@observer`。OpenCode v2.6.0+ 預設允許兩層子代理，無需覆寫設定。OpenCode v2.4.3–2.5.x 主機需要在 opencode 設定中加入 `"experimental": { "subagent_depth": 2 }` 來允許這一層巢狀。OMOS 仍會把這些代理的委派範圍限定為 Observer。Fixer、observer 本身與 council 綜合者依設計不會再派生子代理。
+> **子代理讀取圖片。** 顧問型子代理（explorer、oracle、designer、councillor）可直接讀圖，也可在 Observer 啟用時僅委派給 `@observer`。OpenCode 2.6.0+ 預設允許兩層子代理，無需設定深度。fixer、Observer 與 Council 綜合代理不可派生子代理。
 
 <table>
   <tr>

@@ -32,5 +32,6 @@ jobs:
 
       - name: Verify OpenCode host compatibility
         run: |
-          npm install --prefix "$RUNNER_TEMP/opencode" @opencode/cli@2.4.3
-          V2_LIFECYCLE_HOST="$RUNNER_TEMP/opencode/node_modules/.bin/opencode" bun run verify:host-smoke
+          npm install --prefix "$RUNNER_TEMP/opencode" @opencode/cli@latest
+          host_version=$(node -p "require('$RUNNER_TEMP/opencode/node_modules/@opencode/cli/package.json').version")
+          V2_LIFECYCLE_HOST="$RUNNER_TEMP/opencode/node_modules/.bin/opencode" V2_LIFECYCLE_HOST_VERSION="$host_version" bun run verify:host-smoke

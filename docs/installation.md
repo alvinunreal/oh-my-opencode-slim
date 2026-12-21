@@ -1,6 +1,6 @@
 # Installation Guide
 
-The current source requires **OpenCode 2.4.3 or newer**. Published npm tags can
+The current source requires **OpenCode 2.6.0 or newer**. Published npm tags can
 lag `master`; use a local checkout when testing unreleased changes.
 
 ## For Humans

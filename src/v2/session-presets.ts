@@ -426,10 +426,8 @@ export function createSessionPresets(options: {
       return { record, identity: admissionIdentity(info) };
     });
   }
-  /** Host identity for an id this store may not know yet. The host's
-   * not-found is a tagged error with an EMPTY message; surfacing it from an
-   * advisory read would reject the tool call with no readable reason and
-   * hide the host's own refusal, so absence is reported as absence. */
+  /** Advisory lookup: only the public 2.6 SessionNotFoundError becomes
+   * absence; the native executor owns the missing-ID refusal. */
   async function absentWhenUnknown(
     id: string,
   ): Promise<Record<string, unknown> | undefined> {
@@ -438,7 +436,7 @@ export function createSessionPresets(options: {
     } catch (error) {
       if (
         (error as { _tag?: string } | undefined)?._tag ===
-        'Session.NotFoundError'
+        'SessionNotFoundError'
       )
         return undefined;
       throw error;

@@ -2693,10 +2693,9 @@ describe('createV2Setup e2e', () => {
 
     for (const version of [
       '1.0.0',
-      'v2.3.2',
-      '2.4.2',
-      '2.4.3-dev',
-      '2.4.3-rc.1+build',
+      'v2.5.9',
+      '2.6.0-dev',
+      '2.6.0-rc.1+build',
     ]) {
       test(`rejects ${version} before any registration`, async () => {
         const { ctx, calls } = makeMockV2Context(projectDir);
@@ -2709,7 +2708,7 @@ describe('createV2Setup e2e', () => {
       }, 20_000);
     }
 
-    for (const version of ['2.4.3', '2.4.3+build', 'v2.4.3', '3.0.0']) {
+    for (const version of ['2.6.0', '2.6.0+build', 'v2.6.0', '3.0.0']) {
       test(`accepts ${version} and completes registration`, async () => {
         const { ctx, calls } = makeMockV2Context(projectDir);
         setVersion(ctx, version);
@@ -2738,7 +2737,7 @@ describe('createV2Setup e2e', () => {
       setVersion(ctx, '1.0.0');
       const reduced = { app: ctx.app } as unknown as V2Context;
       await expect(createV2Setup()(reduced)).rejects.toThrow(
-        /requires OpenCode 2.4.3/,
+        /requires OpenCode 2.6.0/,
       );
     }, 20_000);
 
@@ -2751,7 +2750,7 @@ describe('createV2Setup e2e', () => {
         location: ctx.location,
       } as unknown as V2Context;
       await expect(createV2Setup()(embedded)).rejects.toThrow(
-        /requires OpenCode 2.4.3/,
+        /requires OpenCode 2.6.0/,
       );
     }, 20_000);
   });
@@ -5779,10 +5778,9 @@ describe('createV2Setup e2e', () => {
     'an unknown continuation session in lifecycle %s reaches the host refusal with a readable message',
     async (mode) => {
       // Mirrors the failing deployment: the PARENT exists and the model
-      // invented a child id. The preset executor wrapper reads that child
-      // before the native executor runs; the host answers unknown ids with a
-      // tagged error whose message is empty. Letting it escape produced
-      // {"type":"tool.execution","message":""}.
+      // invented a child id. The preset wrapper reads that child before the
+      // native executor runs; the 2.6 adapter returns its public
+      // SessionNotFoundError. Letting that escape masks the native refusal.
       await Bun.write(
         path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
         JSON.stringify({
@@ -5795,8 +5793,9 @@ describe('createV2Setup e2e', () => {
       const sessionReads: string[] = [];
       const notFound = (sessionID: string) =>
         Promise.reject(
-          Object.assign(new Error(''), {
-            _tag: 'Session.NotFoundError',
+          Object.assign(new Error(`Session not found: ${sessionID}`), {
+            name: 'SessionNotFoundError',
+            _tag: 'SessionNotFoundError',
             sessionID,
           }),
         );
@@ -5876,7 +5875,7 @@ describe('createV2Setup e2e', () => {
           'ses_unused',
         );
         // The wrapper must let the host refusal through instead of rejecting
-        // first with the host's empty-message not-found.
+        // first with the adapter's public SessionNotFoundError.
         await expect(
           native.execute(event.input, {
             sessionID: 'ses_parent',
