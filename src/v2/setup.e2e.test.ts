@@ -53,6 +53,7 @@ import type {
   V2Context,
   V2PermissionRule,
   V2SessionPresetRpcHandlers,
+  V2SessionPromptEvent,
 } from './types';
 
 type CapturedTool = {
@@ -2385,11 +2386,13 @@ describe('createV2Setup e2e', () => {
     ) => {
       const promptHook = calls.promptHookCb;
       if (!promptHook) throw new Error('prompt hook not registered');
-      await promptHook({
+      const event: V2SessionPromptEvent = {
         sessionID,
         messageID,
         prompt: { text: 'resume' },
-      });
+      };
+      await promptHook(event);
+      return event;
     };
     try {
       await calls.activatePlugins();
@@ -2431,6 +2434,7 @@ describe('createV2Setup e2e', () => {
       const primary = async (
         sessionID: string,
         model = identities.get(sessionID).model,
+        admission?: Awaited<ReturnType<typeof admit>>,
       ) => {
         const { agent } = identities.get(sessionID);
         const request = {
@@ -2440,7 +2444,14 @@ describe('createV2Setup e2e', () => {
           tools: {},
           system: [{ type: 'text', text: 'stable system' }],
           messages: [
-            { role: 'user', content: [{ type: 'text', text: 'stable user' }] },
+            {
+              role: 'user',
+              content: [{ type: 'text', text: 'stable user' }],
+              ...(admission && {
+                id: admission.messageID,
+                metadata: admission.metadata,
+              }),
+            },
           ],
         };
         await calls.contextHookCb?.(request);
@@ -3138,6 +3149,62 @@ describe('createV2Setup e2e', () => {
         },
       ]);
     } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('a delayed success preserves the next execution’s offered continuation', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    const { childID, ctx, events, identities } = harness;
+    const blocked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const remove = ctx.storage.remove;
+    ctx.storage.remove = async (key) => {
+      if (key === 'content-filter-continue/v1/settling-session') {
+        blocked.resolve();
+        await release.promise;
+      }
+      return remove(key);
+    };
+    try {
+      const child = identities.get(childID);
+      const execution = (edge: 'started' | 'succeeded', created: number) => ({
+        type: `session.execution.${edge}`,
+        created,
+        data: { sessionID: childID },
+      });
+      child.time = { created: 1, updated: 10, busy: 10 };
+      events.push(execution('started', 10));
+      await harness.primary(childID);
+      await events.drained();
+
+      events.push({
+        type: 'session.deleted',
+        data: { id: 'settling-session' },
+      });
+      await blocked.promise;
+      events.push(execution('succeeded', 20));
+      const next = await harness.admit(childID, 'next-execution');
+      child.time = { ...child.time, busy: 30, idle: 20 };
+      events.push(execution('started', 30));
+      // The native context hook sees the new input before Slim drains the bus.
+      await harness.primary(childID, child.model, next);
+      const error = { type: 'provider.content-filter', message: 'blocked' };
+      expect(await harness.retry({ error })).toEqual({ retry: true, delay: 0 });
+      release.resolve();
+      await events.drained();
+
+      const continued = await harness.confirm(childID, 1, error);
+      expect(continued.messages.at(-1)?.content).toEqual([
+        { type: 'text', text: 'CONTINUE' },
+      ]);
+      child.time.idle = 40;
+      events.push(execution('succeeded', 40));
+      await events.drained();
+      expect(await harness.retry({ error })).toEqual({ retry: false });
+      expect(harness.switches).toHaveLength(0);
+    } finally {
+      release.resolve();
       await harness.dispose();
     }
   });

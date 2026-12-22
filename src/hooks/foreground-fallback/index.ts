@@ -26,6 +26,7 @@ import {
   parseModelReference,
   withTimeout,
 } from '../../utils/session';
+import { isHostTimestamp } from '../../utils/session-runtime-status';
 import type { TimerHandle, TimerSeam } from '../../utils/timer-seam';
 import type { ExperimentalV2, V2GenerateModelRef } from '../../v2/client-shim';
 import { isV2InboxEvent } from '../../v2/event-subscription';
@@ -2443,9 +2444,26 @@ export class ForegroundFallbackManager {
         break;
 
       case 'session.step.ended':
-      case 'session.execution.succeeded':
         await this.handleV2StepEnded(type, props);
         break;
+
+      case 'session.execution.succeeded': {
+        const { sessionID } = props;
+        if (typeof sessionID !== 'string') break;
+        const primary = this.primaryAttempts.get(sessionID);
+        const turn = this.turnEpoch.get(sessionID)?.turn;
+        if (
+          (rawEvent.created !== undefined &&
+            !(await this.confirmV2Success(sessionID, rawEvent.created))) ||
+          this.disposed ||
+          this.turnEpoch.get(sessionID)?.turn !== turn ||
+          this.primaryAttempts.get(sessionID) !== primary
+        )
+          break;
+        this.primaryAttempts.delete(sessionID);
+        await this.handleV2StepEnded(type, props);
+        break;
+      }
 
       case 'session.status':
         this.handleSessionStatus(props);
@@ -2941,8 +2959,6 @@ export class ForegroundFallbackManager {
     ) {
       const step = this.v2Steps.get(props.sessionID);
       this.pendingContinues.delete(props.sessionID);
-      if (type === 'session.execution.succeeded')
-        this.primaryAttempts.delete(props.sessionID);
       if (type === 'session.execution.succeeded' && step?.refusal)
         this.v2Steps.delete(props.sessionID);
       const restored = this.restoredFrom.get(props.sessionID);
@@ -2990,6 +3006,35 @@ export class ForegroundFallbackManager {
         if (this.isCurrentTurn(props.sessionID, epoch))
           await this.restoreV2(props.sessionID, true);
       }
+    }
+  }
+
+  private async confirmV2Success(
+    sessionID: string,
+    created: unknown,
+  ): Promise<boolean> {
+    if (!this.nativeContinue) return true;
+    if (!isHostTimestamp(created)) return false;
+    try {
+      const info = await withTimeout(
+        this.nativeContinue.session.get({ sessionID }),
+        HOST_CALL_TIMEOUT_MS,
+        'foreground execution lookup timed out',
+        this.timerSeam,
+      );
+      const busy = nestedField(nestedField(info, 'time'), 'busy');
+      // shortcut: a same-millisecond success is ambiguous until the host exposes an execution ID.
+      return (
+        nestedField(info, 'id') === sessionID &&
+        isHostTimestamp(busy) &&
+        created > busy
+      );
+    } catch (error) {
+      log('[foreground-fallback] could not confirm execution success', {
+        sessionID,
+        error: stringifyError(error),
+      });
+      return false;
     }
   }
 
