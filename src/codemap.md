@@ -24,10 +24,6 @@ This directory serves as the primary entry point for the plugin's runtime behavi
 - **Observer Pattern**: Event-driven architecture using OpenCode's event system for session lifecycle, message updates, and tool execution
 - **Strategy Pattern**: Runtime model selection and fallback via `ForegroundFallbackManager`
 - **Client-local pane lifecycle**: `src/multiplexer/client/` runs only in the TUI entry's dependency graph (per-client pane map, in-process uniqueness, stable-idle close); the server entry never reaches it (invariant I1, enforced by `dependency-contract.test.ts`)
-- **Admission runtime lease**: `admission-runtime.ts` scopes the background
-  scheduler and pending-call tracker per directory, retaining them across
-  immediate plugin-generation replacement and disposing them after the last
-  owner is gone.
 
 ### Data Flow
 
@@ -49,7 +45,6 @@ OpenCode Core → Plugin Initialization (index.ts)
 | File | Role | Dependencies |
 |------|------|--------------|
 | `index.ts` | Shared plugin factory that orchestrates server-side subsystems | Config system, agent factories, tool creators, hooks, v2 adapter |
-| `admission-runtime.ts` | Per-directory scheduler/pending-call runtime lease | Background task concurrency, task-session pending calls |
 | `tui.ts` | TUI sidebar plugin for agent model display; wires the client-side multiplexer pane lifecycle | tui-state.ts, config constants, multiplexer/client |
 | `tui-host-sessions.ts` | In-memory projection of host session history and activity for the sidebar | tui-state.ts, v2/team-display.ts |
 | `tui-gates.ts` | Render-stack-free config gate read (`readTuiGates`/`readConfigState`); re-exported by `tui.ts`. Needed by the thin v2 entry so `tui: false` never loads OpenTUI/Solid | config/snapshot, config/schema, multiplexer/client/tui-wiring |
