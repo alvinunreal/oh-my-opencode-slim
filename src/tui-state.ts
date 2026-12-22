@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { resolveXdgDir } from './utils/env';
 
 interface ReusableSessionSelection {
   taskID: string;
@@ -96,8 +97,9 @@ interface TuiStateLock {
 }
 
 function dataDir(): string {
-  return (
-    process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share')
+  return resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(os.homedir(), '.local', 'share'),
   );
 }
 
