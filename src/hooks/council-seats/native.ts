@@ -2,6 +2,7 @@ import type { PluginInput } from '@opencode-ai/plugin';
 import {
   attributeHostRoundToTranscript,
   fetchChildTranscript,
+  isCompactedTerminalTranscript,
   latestInputAtOf,
   terminalTextOf,
 } from '../../utils/child-transcript';
@@ -12,6 +13,7 @@ import {
   composeHostRound,
   hostRoundStateOf,
   hostRunningSince,
+  isHostTimestamp,
 } from '../../utils/session-runtime-status';
 import type { TimerSeam } from '../../utils/timer-seam';
 
@@ -100,6 +102,7 @@ export async function joinNativeSeats(
     if (!isRecord(response) || response.error || !isRecord(response.data))
       return fail(childID, 'session unreadable');
     const info = response.data;
+    if (info.id !== childID) return fail(childID, 'session identity mismatch');
     if (typeof info.parentID !== 'string' || !info.parentID)
       return fail(childID, 'session has no parent');
     if (info.parentID !== parentSessionID)
@@ -143,13 +146,50 @@ export async function joinNativeSeats(
         if (transcript === undefined)
           return fail(childID, 'transcript unreadable');
         const childInputAt = latestInputAtOf(transcript);
-        if (childInputAt === undefined)
-          return fail(childID, 'seat prompt boundary unknown');
-        if (childInputAt >= synthesisStartedAt)
+        let state = hostRoundStateOf(info);
+        let compactedBusyAt: number | undefined;
+        if (childInputAt === undefined) {
+          const time = isRecord(info.time) ? info.time : undefined;
+          if (
+            state.kind !== 'terminal' ||
+            !isCompactedTerminalTranscript(transcript, state, time?.busy)
+          )
+            return fail(childID, 'seat prompt boundary unknown');
+          if (state.idleAt >= synthesisStartedAt)
+            return fail(
+              childID,
+              'seat prompt is newer than the synthesis call',
+            );
+          // Confirm native admission/execution evidence after reading context;
+          // this is not an atomic transcript snapshot or an admission ledger.
+          const finalInfo = await readInfo(childID, remaining);
+          const finalTime = isRecord(finalInfo.time)
+            ? finalInfo.time
+            : undefined;
+          const confirmedState = hostRoundStateOf(finalInfo);
+          const busyAt = finalTime?.busy;
+          const updatedAt = finalTime?.updated;
+          if (
+            confirmedState.kind !== 'terminal' ||
+            confirmedState.idleAt !== state.idleAt ||
+            confirmedState.outcome !== state.outcome ||
+            !isHostTimestamp(busyAt) ||
+            busyAt !== time?.busy ||
+            !isHostTimestamp(updatedAt) ||
+            updatedAt >= confirmedState.idleAt ||
+            hostRunningSince(finalInfo) !== undefined ||
+            !isCompactedTerminalTranscript(transcript, confirmedState, busyAt)
+          )
+            return fail(childID, 'seat prompt boundary unknown');
+          compactedBusyAt = busyAt;
+          state = confirmedState;
+        } else if (childInputAt >= synthesisStartedAt) {
           return fail(childID, 'seat prompt is newer than the synthesis call');
+        }
         const round = composeHostRound(
-          attributeHostRoundToTranscript(hostRoundStateOf(info), transcript),
+          attributeHostRoundToTranscript(state, transcript),
           childInputAt,
+          compactedBusyAt,
         );
         if (round.verdict === 'unreadable')
           return fail(childID, round.reason ?? 'host state unreadable');

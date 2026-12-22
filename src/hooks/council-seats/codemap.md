@@ -11,8 +11,11 @@ owns dispatch, execution, and completion delivery.
 - `native.ts` exposes `joinNativeSeats`: validates direct ownership of every
   exact `ses_` reference, joins native session waits using the tool call's abort
   signal, then re-reads shared current-round outcome and transcript evidence.
-  The synthesis cutoff is fixed before waiting. Unknown, newly busy, and newer
-  rounds reject; only terminal failed/empty replies become placeholders. One
+  The synthesis cutoff is fixed before waiting. With no input row, only an
+  ordered completed-checkpoint/current-execution assistant/idle window and a
+  second matching native admission/execution read can verify a terminal strictly
+  before that cutoff; summary text is never input evidence. Unknown, newly busy,
+  and newer rounds reject; terminal failed/empty replies become placeholders. One
   local abort scope releases sibling waits/reads on every exit. Five-second
   budgets bound ownership and evidence reads, never the discussion.
 - `index.test.ts` exercises the same preparation/executor interface with

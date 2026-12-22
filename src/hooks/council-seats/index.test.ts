@@ -205,6 +205,183 @@ describe('Council native seat join', () => {
     await expect(pending).rejects.toThrow('stopped');
   });
 
+  function compactedSeat({
+    idleAt = 90,
+    outcome = 'succeeded',
+    text = ANSWER,
+    withAssistant = true,
+  } = {}) {
+    return {
+      info: hostInfo({
+        outcome,
+        time: { busy: 50, idle: idleAt, updated: idleAt - 1 },
+      }),
+      transcript: {
+        data: [
+          {
+            info: {
+              id: 'compact',
+              role: 'compaction',
+              sourceType: 'compaction',
+              status: 'completed',
+              time: { created: 40 },
+            },
+            parts: [{ type: 'text', text: 'summary only; not seat input' }],
+          },
+          ...(withAssistant ? [answer(50, text)] : []),
+          {
+            info: {
+              id: 'idle',
+              role: 'system',
+              sourceType: 'idle',
+              outcome,
+              time: { created: idleAt },
+            },
+            parts: [],
+          },
+        ],
+      },
+    };
+  }
+
+  test('prepares the actual reply from a compacted seat with three host reads', async () => {
+    const seat = compactedSeat();
+    const host = fakeHost({
+      get: () => ({ data: seat.info }),
+      messages: () => seat.transcript,
+    });
+    await expect(host.prepare(prompt(), context())).resolves.toEqual({
+      agent: 'council',
+      prompt: `Question?\n\n## Seat: ${LABEL}\n${ANSWER}`,
+    });
+    expect(host.get).toHaveBeenCalledTimes(3);
+    expect(host.messages).toHaveBeenCalledTimes(1);
+    expect(host.wait).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([NOW, NOW + 1])(
+    'rejects compacted terminal %i at or after the pre-wait synthesis cutoff',
+    async (idleAt) => {
+      let now = NOW;
+      const seat = compactedSeat({ idleAt });
+      const host = fakeHost({
+        now: () => now,
+        wait: async () => {
+          now = NOW + 100;
+        },
+        get: () => ({ data: seat.info }),
+        messages: () => seat.transcript,
+      });
+      const execute = mock(async () => 'must not run');
+      const wrapped = wrapCouncilSubagent({ execute, prepare: host.prepare });
+      await expect(wrapped(prompt(), context())).rejects.toThrow(
+        'seat prompt is newer than the synthesis call',
+      );
+      expect(now).toBe(NOW + 100);
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
+  const unknownBoundary = 'seat prompt boundary unknown';
+  test.each([
+    [
+      'ownership',
+      { parentID: 'ses_other' },
+      'session belongs to another parent',
+    ],
+    ['identity', { id: BETA }, 'session identity mismatch'],
+    ['outcome', { outcome: 'failed' }, unknownBoundary],
+    ['idle', { time: { busy: 50, idle: 91, updated: 80 } }, unknownBoundary],
+    [
+      'updated equals idle',
+      { time: { busy: 50, idle: 90, updated: 90 } },
+      unknownBoundary,
+    ],
+    [
+      'updated after idle',
+      { time: { busy: 50, idle: 90, updated: 91 } },
+      unknownBoundary,
+    ],
+    [
+      'busy after idle',
+      { time: { busy: 91, idle: 90, updated: 80 } },
+      unknownBoundary,
+    ],
+    [
+      'busy after assistant',
+      { time: { busy: 70, idle: 90, updated: 80 } },
+      unknownBoundary,
+    ],
+    ['missing busy', { time: { idle: 90, updated: 80 } }, unknownBoundary],
+    [
+      'malformed busy',
+      { time: { busy: '50', idle: 90, updated: 80 } },
+      unknownBoundary,
+    ],
+    ['missing updated', { time: { busy: 50, idle: 90 } }, unknownBoundary],
+    [
+      'malformed updated',
+      { time: { busy: 50, idle: 90, updated: Number.NaN } },
+      unknownBoundary,
+    ],
+    ['missing outcome', { outcome: undefined }, unknownBoundary],
+    ['malformed outcome', { outcome: 'unknown' }, unknownBoundary],
+  ])(
+    'rejects changed or malformed %s on the compacted confirmation read before execution',
+    async (_, change, reason) => {
+      const seat = compactedSeat();
+      let transcriptRead = false;
+      const host = fakeHost({
+        get: () => ({
+          data: transcriptRead ? { ...seat.info, ...change } : seat.info,
+        }),
+        messages: () => {
+          transcriptRead = true;
+          return seat.transcript;
+        },
+      });
+      const execute = mock(async () => 'must not run');
+      const wrapped = wrapCouncilSubagent({ execute, prepare: host.prepare });
+      await expect(wrapped(prompt(), context())).rejects.toThrow(reason);
+      expect(host.get).toHaveBeenCalledTimes(3);
+      expect(host.messages).toHaveBeenCalledTimes(1);
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(['failed', 'interrupted', 'textless'])(
+    'prepares a compacted %s placeholder beside a non-compacted reply',
+    async (kind) => {
+      const seat = compactedSeat({
+        outcome: kind === 'textless' ? 'succeeded' : kind,
+        text: ' \t\n',
+        withAssistant: kind === 'textless',
+      });
+      const host = fakeHost({
+        get: ({ path: { id } }) => ({
+          data:
+            id === CHILD
+              ? hostInfo()
+              : { ...seat.info, id, agent: 'councillor-beta' },
+        }),
+        messages: ({ path: { id } }) =>
+          id === CHILD ? { data: [user(50), answer(60)] } : seat.transcript,
+      });
+      await expect(
+        host.prepare(prompt(`${CHILD}, ${BETA}`), context()),
+      ).resolves.toEqual({
+        agent: 'council',
+        prompt: `Question?\n\n## Seat: ${LABEL}\n${ANSWER}\n\n## Seat: councillor-beta\n[no response — ${kind === 'textless' ? 'empty result' : 'failed'}]`,
+      });
+      expect(
+        host.get.mock.calls.filter(([input]) => input.path.id === CHILD),
+      ).toHaveLength(2);
+      expect(
+        host.get.mock.calls.filter(([input]) => input.path.id === BETA),
+      ).toHaveLength(3);
+    },
+  );
+
   test('rejects a seat prompt newer than this synthesis', async () => {
     const host = fakeHost({
       messages: () => ({ data: [user(NOW), answer(NOW + 10)] }),

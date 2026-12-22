@@ -16,7 +16,7 @@
 import type { PluginInput } from '@opencode-ai/plugin';
 
 import { isRecord } from './guards';
-import type { HostRoundState } from './session-runtime-status';
+import { type HostRoundState, isHostTimestamp } from './session-runtime-status';
 
 export type ChildTerminalEvidence =
   | { kind: 'ready'; text: string }
@@ -93,6 +93,7 @@ interface LooseMessage {
     agent?: unknown;
     sourceType?: unknown;
     outcome?: unknown;
+    status?: unknown;
     error?: unknown;
     finish?: unknown;
     rawFinish?: unknown;
@@ -482,6 +483,83 @@ export function attributeHostRoundToTranscript(
     }
   }
   return state;
+}
+
+/**
+ * A narrow completed-compaction window for a closed host execution. Interior
+ * idle/compaction/input rows cannot bridge executions; successful assistants
+ * must belong to the current busy/idle period. Summary text is never input.
+ */
+export function isCompactedTerminalTranscript(
+  transcript: unknown,
+  state: HostRoundState,
+  busyAt: unknown,
+): boolean {
+  const entries = transcriptEntries(transcript);
+  if (
+    !Array.isArray(entries) ||
+    entries.length < 2 ||
+    state.kind !== 'terminal' ||
+    !isHostTimestamp(busyAt) ||
+    busyAt > state.idleAt
+  )
+    return false;
+  if (
+    entries.some((entry) => {
+      const source = sourceTypeOf(entry as TranscriptMessage);
+      return source === 'user' || source === 'synthetic';
+    })
+  )
+    return false;
+
+  const first = entries[0] as TranscriptMessage;
+  const compactedAt = first.info?.time?.created;
+  if (
+    sourceTypeOf(first) !== 'compaction' ||
+    first.info?.status !== 'completed' ||
+    !isHostTimestamp(compactedAt) ||
+    compactedAt > state.idleAt
+  )
+    return false;
+
+  const last = entries.at(-1) as TranscriptMessage;
+  const idleAt = last.info?.time?.created;
+  if (
+    sourceTypeOf(last) !== 'idle' ||
+    last.info?.outcome !== state.outcome ||
+    !isHostTimestamp(idleAt) ||
+    idleAt !== state.idleAt
+  )
+    return false;
+
+  let latestAssistant = -1;
+  let previousAt = compactedAt;
+  for (let index = 1; index < entries.length - 1; index += 1) {
+    const entry = entries[index] as TranscriptMessage;
+    const source = sourceTypeOf(entry);
+    const createdAt = entry.info?.time?.created;
+    if (
+      source !== 'assistant' ||
+      !isHostTimestamp(createdAt) ||
+      createdAt < previousAt ||
+      createdAt < busyAt ||
+      createdAt > idleAt
+    )
+      return false;
+    const completedAt = entry.info?.time?.completed;
+    if (
+      !isHostTimestamp(completedAt) ||
+      completedAt < createdAt ||
+      completedAt > idleAt
+    )
+      return false;
+    previousAt = completedAt;
+    latestAssistant = index;
+  }
+  if (state.outcome !== 'succeeded') return true;
+  if (latestAssistant < 0) return false;
+  const evidence = classifyAssistantTurnEvidence(entries, latestAssistant, 0);
+  return evidence.kind === 'ready' || evidence.kind === 'textless';
 }
 
 /** Latest delivered user/synthetic input timestamp in a host transcript. */

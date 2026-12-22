@@ -8,8 +8,10 @@ import {
   classifyMigratedV1Round,
   diagnosticTail,
   fetchChildTranscript,
+  isCompactedTerminalTranscript,
   latestInputAtOf,
   stringifyError,
+  type TranscriptMessage,
   terminalTextOf,
 } from './child-transcript';
 import { composeHostRound, hostRoundStateOf } from './session-runtime-status';
@@ -147,6 +149,366 @@ describe('V2 host outcome attribution', () => {
       ).verdict,
     ).toBe('incomplete');
   });
+
+  function compactedWindow(
+    outcome: 'succeeded' | 'failed' | 'interrupted' = 'succeeded',
+  ) {
+    const state = { kind: 'terminal', outcome, idleAt: 30 } as const;
+    const data: TranscriptMessage[] = [
+      {
+        info: {
+          id: 'compact',
+          role: 'compaction',
+          sourceType: 'compaction',
+          status: 'completed',
+          time: { created: 20 },
+        },
+        parts: [{ type: 'text', text: 'summary of earlier input' }],
+      },
+      {
+        info: {
+          id: 'answer',
+          role: 'assistant',
+          sourceType: 'assistant',
+          time: { created: 21, completed: 29 },
+        },
+        parts: [{ type: 'text', text: 'GOOD_FINAL_ANSWER' }],
+      },
+      {
+        info: {
+          id: 'idle',
+          role: 'system',
+          sourceType: 'idle',
+          outcome,
+          time: { created: 30 },
+        },
+        parts: [],
+      },
+    ];
+    return { data, state };
+  }
+
+  test('compacted closed terminal retains the post-checkpoint reply without input', () => {
+    const { data, state } = compactedWindow();
+    const transcript = { data };
+    expect(latestInputAtOf(transcript)).toBeUndefined();
+    expect(isCompactedTerminalTranscript(transcript, state, 10)).toBe(true);
+    expect(terminalTextOf(transcript)).toBe('GOOD_FINAL_ANSWER');
+  });
+
+  test.each(['failed', 'interrupted'] as const)(
+    'accepts a compacted %s checkpoint and idle without an assistant',
+    (outcome) => {
+      const {
+        data: [checkpoint, , idle],
+        state,
+      } = compactedWindow(outcome);
+      expect(
+        isCompactedTerminalTranscript({ data: [checkpoint, idle] }, state, 10),
+      ).toBe(true);
+    },
+  );
+
+  test.each(['', ' \t\n'])(
+    'accepts a completed compacted textless assistant (%j)',
+    (text) => {
+      const { data, state } = compactedWindow();
+      data[1].parts = [{ type: 'text', text }];
+      expect(isCompactedTerminalTranscript({ data }, state, 10)).toBe(true);
+      expect(terminalTextOf({ data })).toBe('');
+    },
+  );
+
+  test.each(['user', 'synthetic'])(
+    'rejects a remaining %s input even without its timestamp',
+    (source) => {
+      const {
+        data: [checkpoint, reply, idle],
+        state,
+      } = compactedWindow();
+      for (const time of [undefined, { created: 29 }]) {
+        expect(
+          isCompactedTerminalTranscript(
+            {
+              data: [
+                checkpoint,
+                reply,
+                {
+                  info: { id: 'input', role: source, sourceType: source, time },
+                  parts: [],
+                },
+                idle,
+              ],
+            },
+            state,
+            10,
+          ),
+        ).toBe(false);
+      }
+    },
+  );
+
+  test.each([
+    ['missing', undefined],
+    ['string', '10'],
+    ['NaN', Number.NaN],
+    ['negative', -1],
+    ['fractional', 10.5],
+    ['after idle', 31],
+    ['after assistant', 22],
+  ])('rejects a compacted window with %s busy time', (_, busyAt) => {
+    const { data, state } = compactedWindow();
+    expect(isCompactedTerminalTranscript({ data }, state, busyAt)).toBe(false);
+  });
+
+  test.each([
+    ['checkpoint', 0],
+    ['assistant', 1],
+    ['idle', 2],
+  ] as const)(
+    'rejects missing or malformed %s creation timestamps',
+    (_, index) => {
+      for (const created of [undefined, '20', Number.NaN, Infinity, -1, 20.5]) {
+        const { data, state } = compactedWindow();
+        data[index].info = {
+          ...data[index].info,
+          time: { ...data[index].info?.time, created },
+        };
+        expect(isCompactedTerminalTranscript({ data }, state, 10)).toBe(false);
+      }
+    },
+  );
+
+  test.each([undefined, '29', Number.NaN, Infinity, -1, 29.5, 20, 31])(
+    'rejects missing, malformed, or out-of-window assistant completion (%j)',
+    (completed) => {
+      const { data, state } = compactedWindow();
+      data[1].info = { ...data[1].info, time: { created: 21, completed } };
+      expect(isCompactedTerminalTranscript({ data }, state, 10)).toBe(false);
+    },
+  );
+
+  test.each([
+    [
+      'no checkpoint',
+      (data) => {
+        data.shift();
+      },
+    ],
+    [
+      'unfinished checkpoint',
+      (data) => {
+        data[0].info = { ...data[0].info, status: 'running' };
+      },
+    ],
+    [
+      'no assistant',
+      (data) => {
+        data.splice(1, 1);
+      },
+    ],
+    [
+      'checkpoint after assistant',
+      (data) => {
+        [data[0], data[1]] = [data[1], data[0]];
+      },
+    ],
+    [
+      'checkpoint time after assistant',
+      (data) => {
+        data[0].info = { ...data[0].info, time: { created: 22 } };
+      },
+    ],
+    [
+      'assistant time after idle',
+      (data) => {
+        data[1].info = {
+          ...data[1].info,
+          time: { created: 31, completed: 32 },
+        };
+      },
+    ],
+    [
+      'idle outcome differs from host',
+      (data) => {
+        data[2].info = { ...data[2].info, outcome: 'failed' };
+      },
+    ],
+    [
+      'no idle marker',
+      (data) => {
+        data.pop();
+      },
+    ],
+    [
+      'entry newer than idle',
+      (data) => {
+        data.push({
+          info: { role: 'assistant', time: { created: 31, completed: 32 } },
+          parts: [],
+        });
+      },
+    ],
+    [
+      'interior idle',
+      (data) => {
+        data.splice(1, 0, {
+          ...data[2],
+          info: { ...data[2].info, time: { created: 20 } },
+        });
+      },
+    ],
+    [
+      'interior checkpoint',
+      (data) => {
+        data.splice(1, 0, data[0]);
+      },
+    ],
+    [
+      'unknown interior entry',
+      (data) => {
+        data.splice(1, 0, {
+          info: { id: 'unknown', sourceType: 'unknown', time: { created: 20 } },
+          parts: [],
+        });
+      },
+    ],
+    [
+      'later assistant ordered before earlier assistant',
+      (data) => {
+        data.splice(1, 0, {
+          ...data[1],
+          info: { ...data[1].info, time: { created: 25, completed: 26 } },
+        });
+      },
+    ],
+    [
+      'assistant starts before preceding assistant completes',
+      (data) => {
+        data.splice(2, 0, {
+          ...data[1],
+          info: { ...data[1].info, time: { created: 28, completed: 30 } },
+        });
+      },
+    ],
+  ] satisfies [string, (data: TranscriptMessage[]) => void][])(
+    'rejects compacted boundary with %s',
+    (_, mutate) => {
+      const { data, state } = compactedWindow();
+      mutate(data);
+      expect(isCompactedTerminalTranscript({ data }, state, 10)).toBe(false);
+    },
+  );
+
+  test.each([29, 31])(
+    'rejects a transcript idle timestamp %i that differs from the host terminal',
+    (created) => {
+      const { data, state } = compactedWindow();
+      data[2].info = { ...data[2].info, time: { created } };
+      expect(isCompactedTerminalTranscript({ data }, state, 10)).toBe(false);
+    },
+  );
+
+  test.each(['tool-calls', 'unknown'])(
+    'rejects the latest compacted assistant with pending finish %s',
+    (finish) => {
+      const {
+        data: [checkpoint, reply, idle],
+        state,
+      } = compactedWindow();
+      const pending = {
+        ...reply,
+        info: { ...reply.info, finish, time: { created: 29, completed: 30 } },
+      };
+      expect(
+        isCompactedTerminalTranscript(
+          { data: [checkpoint, reply, pending, idle] },
+          state,
+          10,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  test.each([
+    ['running', false],
+    ['pending', false],
+    [undefined, false],
+    ['completed', true],
+    ['error', true],
+  ] as const)(
+    'checks tool status %j before accepting the latest compacted answer',
+    (status, accepted) => {
+      const {
+        data: [checkpoint, reply, idle],
+        state,
+      } = compactedWindow();
+      const tool = {
+        ...reply,
+        info: { ...reply.info, time: { created: 20, completed: 21 } },
+        parts: [{ type: 'tool', state: { status } }],
+      };
+      expect(
+        isCompactedTerminalTranscript(
+          { data: [checkpoint, tool, reply, idle] },
+          state,
+          10,
+        ),
+      ).toBe(accepted);
+    },
+  );
+
+  test('rejects a compacted succeeded assistant that carries an error despite text', () => {
+    const { data, state } = compactedWindow();
+    data[1].info = { ...data[1].info, error: 'model failed' };
+    expect(isCompactedTerminalTranscript({ data }, state, 10)).toBe(false);
+  });
+
+  test.each(['failed', 'interrupted'] as const)(
+    'rejects malformed assistant activity even with compacted %s outcome',
+    (outcome) => {
+      const { data, state } = compactedWindow(outcome);
+      data[1].info = { ...data[1].info, time: { created: 21 } };
+      expect(isCompactedTerminalTranscript({ data }, state, 10)).toBe(false);
+    },
+  );
+
+  test('rejects a running host even when the compacted transcript is terminal', () => {
+    const { data } = compactedWindow();
+    expect(
+      isCompactedTerminalTranscript({ data }, { kind: 'pending' }, 10),
+    ).toBe(false);
+  });
+
+  test.each([false, true])(
+    'does not borrow an assistant from before a newer control-only execution (interior idle: %j)',
+    (withOldIdle) => {
+      const {
+        data: [checkpoint, reply, idle],
+        state,
+      } = compactedWindow();
+      const transcript = {
+        data: [
+          checkpoint,
+          {
+            ...reply,
+            info: { ...reply.info, time: { created: 120, completed: 125 } },
+          },
+          ...(withOldIdle
+            ? [{ ...idle, info: { ...idle.info, time: { created: 130 } } }]
+            : []),
+          { ...idle, info: { ...idle.info, time: { created: 220 } } },
+        ],
+      };
+      expect(
+        isCompactedTerminalTranscript(
+          transcript,
+          { ...state, idleAt: 220 },
+          200,
+        ),
+      ).toBe(false);
+    },
+  );
 
   test('newer input invalidates the older host terminal', () => {
     const newerInput = {

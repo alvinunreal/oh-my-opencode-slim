@@ -22,11 +22,17 @@ type Session = {
   agent?: string;
   outcome?: string;
   model?: { providerID: string; id: string };
+  time?: { busy?: number; idle?: number };
 };
 type Message = {
   id: string;
   type: string;
   text?: string;
+  status?: string;
+  summary?: string;
+  finish?: string;
+  error?: unknown;
+  time?: { created: number; completed?: number };
   metadata?: RecordValue;
   content?: Array<{
     type: string;
@@ -71,6 +77,7 @@ const ROOT = '/tmp/opencode/v2-native-lifecycle';
 const HOST_VERSION = process.env.V2_LIFECYCLE_HOST_VERSION ?? '2.6.0';
 const HOST = process.env.V2_LIFECYCLE_HOST ?? 'opencode';
 const LIFECYCLE_TITLE = 'Local lifecycle verification';
+const COMPACTED_SEAT_FIXTURE = 'COUNCIL_COMPACTION_FIXTURE';
 const PLUGIN_KV_NAMESPACE = `plugin:${[...'oh-my-opencode-slim']
   .map((character) => character.charCodeAt(0).toString(16).padStart(4, '0'))
   .join('')}:`;
@@ -297,6 +304,25 @@ function createModel() {
       }
       // A compaction request contains earlier plan markers. Preserve the
       // topic, not the launch receipt, without advancing an old plan.
+      // Fixture-only: the compacted seat keeps its plan marker inside the
+      // summary so the post-compaction step stays scriptable without the
+      // summary being treated as the original prompt.
+      if (
+        transcript.includes(COMPACTED_SEAT_FIXTURE) &&
+        transcript.includes('summarize the conversation above')
+      ) {
+        requests.push({ body });
+        const marker = [...transcript.matchAll(/\[HARNESS:(C[0-9]+)\]/g)].at(
+          -1,
+        )?.[1];
+        const text = [
+          '## Objective\n- Follow up on the compacted seat after its original prompt was removed.',
+          marker
+            ? `## Important Context\n- Resume plan [HARNESS:${marker}]`
+            : '## Important Context\n- (none)',
+        ].join('\n\n');
+        return response({ text }, 'summary');
+      }
       if (transcript.includes('summarize the conversation above')) {
         requests.push({ body });
         const text = [
@@ -374,6 +400,15 @@ function createModel() {
     async wait(name: string) {
       await poll(`mock barrier ${name}`, async () =>
         reached.has(name) ? true : undefined,
+      );
+    },
+    async waitConsumed(planID: string, index: number) {
+      await poll(`mock plan ${planID} step ${index}`, async () =>
+        requests.some(
+          (request) => request.plan === planID && request.index === index,
+        )
+          ? true
+          : undefined,
       );
     },
     stop() {
@@ -2480,7 +2515,8 @@ async function councilAndObserver(
       results,
       'off: Council all seats terminal without usable evidence',
       async () => {
-        const parent = await createParent('Council all failed empty');
+        const parent = await createParent('Council all failed');
+        // Non-empty content-filter failures avoid host empty-reply recovery.
         const alphaFail = model.plan('child', [
           {
             text: 'ALPHA_FAILED',
@@ -2488,24 +2524,32 @@ async function councilAndObserver(
             hold: 'council-failed-alpha',
           },
         ]);
-        const betaEmpty = model.plan('child', [
-          { text: '   ', finish: 'stop', hold: 'council-empty-beta' },
+        const betaFail = model.plan('child', [
+          {
+            text: 'BETA_FAILED',
+            finish: 'content_filter',
+            hold: 'council-failed-beta',
+          },
         ]);
-        const gammaEmpty = model.plan('child', [
-          { text: '', finish: 'stop', hold: 'council-empty-gamma' },
+        const gammaFail = model.plan('child', [
+          {
+            text: 'GAMMA_FAILED',
+            finish: 'content_filter',
+            hold: 'council-failed-gamma',
+          },
         ]);
         const review = model.plan('parent', [
           subagent(alphaFail, { agent: 'councillor-alpha' }),
-          subagent(betaEmpty, { agent: 'councillor-beta' }),
-          subagent(gammaEmpty, { agent: 'councillor-gamma' }),
+          subagent(betaFail, { agent: 'councillor-beta' }),
+          subagent(gammaFail, { agent: 'councillor-gamma' }),
           { text: 'COUNCIL_ALL_FAILED_LAUNCHED' },
         ]);
         await host.prompt(parent.id, review);
         await host.contains(parent.id, 'COUNCIL_ALL_FAILED_LAUNCHED');
         await host.idle(parent.id);
         await model.wait('council-failed-alpha');
-        await model.wait('council-empty-beta');
-        await model.wait('council-empty-gamma');
+        await model.wait('council-failed-beta');
+        await model.wait('council-failed-gamma');
         const seats = host.children(parent.id);
         assert.deepEqual(seats.map((seat) => seat.agent).sort(), [
           'councillor-alpha',
@@ -2513,13 +2557,13 @@ async function councilAndObserver(
           'councillor-gamma',
         ]);
         model.release('council-failed-alpha');
-        model.release('council-empty-beta');
-        model.release('council-empty-gamma');
+        model.release('council-failed-beta');
+        model.release('council-failed-gamma');
         for (const seat of seats) {
           await host.idle(String(seat.id));
           assert.equal(
             (await host.request<Session>(`/api/session/${seat.id}`)).outcome,
-            seat.agent === 'councillor-alpha' ? 'failed' : 'succeeded',
+            'failed',
             `Unexpected terminal outcome for ${seat.agent}`,
           );
           await poll(`unusable seat ${seat.id} completion notice`, async () =>
@@ -2558,7 +2602,7 @@ async function councilAndObserver(
           host.children(parent.id).filter((child) => child.agent === 'judge')
             .length,
           0,
-          'Judge child was created despite all seats failing or being empty',
+          'Judge child was created despite every seat failing',
         );
         assert.equal(
           model.requests
@@ -2568,12 +2612,12 @@ async function councilAndObserver(
                 body.model === 'child' && plan === synthesis.slice(9, -1),
             ).length,
           0,
-          'Synthesis model request was sent despite empty seat results',
+          'Synthesis model request was sent despite failed seat results',
         );
         return {
           seats: seats.length,
-          failedSeats: 1,
-          emptySeats: 2,
+          failedSeats: 3,
+          emptySeats: 0,
           judgeChildren: 0,
           synthesisCalls: 0,
         };
@@ -2805,6 +2849,291 @@ async function councilAndObserver(
           judgeChildren: 0,
           synthesisCalls: 0,
         };
+      },
+    );
+    await checkCase(
+      results,
+      'off: native Council join synthesizes a verified compacted seat reply',
+      async () => {
+        const parent = await createParent('Council compacted seat');
+        const seatFile = path.join(
+          host.workspace,
+          'council-compacted-seat.txt',
+        );
+        await writeFile(seatFile, 'Compaction fixture evidence\n');
+        // The first provider step is held so compaction can be queued while
+        // the seat is active. The second step is held so the harness can prove
+        // the original prompt left context before returning the good answer.
+        const seat = model.plan('child', [
+          {
+            tool: 'read',
+            input: { path: seatFile },
+            hold: 'council-compacted-seat-first',
+          },
+          {
+            text: 'GOOD_FINAL_ANSWER',
+            hold: 'council-compacted-seat-second',
+          },
+        ]);
+        const seatPlanID = seat.slice(9, -1);
+        const synthesis = model.plan('child', [
+          { text: 'COUNCIL_COMPACTED_SEAT_SYNTHESIS' },
+        ]);
+        const launch = model.plan('parent', [
+          subagent(
+            `${seat}\n${COMPACTED_SEAT_FIXTURE}: read the seat evidence.`,
+            { agent: 'councillor-alpha' },
+          ),
+          { text: 'SEATED_COMPACTION_LAUNCHED' },
+        ]);
+        await host.prompt(parent.id, launch);
+        await host.contains(parent.id, 'SEATED_COMPACTION_LAUNCHED');
+        await host.idle(parent.id);
+        const seatID = await host.child(parent.id);
+        assert(seatID.length > 0, 'Missing held seat child');
+        await model.wait('council-compacted-seat-first');
+        const activeWhileHeld = await host.request<RecordValue>(
+          '/api/session/active',
+        );
+        assert(activeWhileHeld[seatID], 'Seat was not active while held');
+        // Queue the real host compaction while the seat is active; it must be
+        // admitted and run between child steps rather than after the answer.
+        const compactionRequest = await host.request<RecordValue>(
+          `/api/session/${seatID}/compact`,
+          {},
+        );
+        assert.equal(
+          compactionRequest.type,
+          'compaction',
+          'Compaction request was not admitted',
+        );
+        model.release('council-compacted-seat-first');
+        await model.waitConsumed(seatPlanID, 1);
+        await model.wait('council-compacted-seat-second');
+
+        const beforeAnswer = await host.messages(seatID);
+        const beforeTypes = beforeAnswer.map((message) => message.type);
+        const compactionMessage = beforeAnswer.find(
+          (message) => message.type === 'compaction',
+        );
+        assert(
+          !beforeTypes.includes('user'),
+          `Original prompt survived compaction before the answer: ${JSON.stringify(beforeTypes)}`,
+        );
+        assert.equal(
+          compactionMessage?.status,
+          'completed',
+          'Compaction was not completed before the post-compaction answer',
+        );
+        assert(
+          compactionMessage?.summary?.includes(`[HARNESS:${seatPlanID}]`),
+          'Compaction summary lost the scripted marker',
+        );
+        assert(
+          !renderedText(beforeAnswer).includes('GOOD_FINAL_ANSWER'),
+          'Final answer was already present before its held step returned',
+        );
+        // The plugin transcript is session.context, not the raw message list;
+        // one raw page still shows the original user input and its timestamp.
+        const rawUserPage = await host.request<RecordValue[]>(
+          `/api/session/${seatID}/message?type=user&limit=1&order=desc`,
+        );
+        assert(
+          Array.isArray(rawUserPage) && rawUserPage.length === 1,
+          'Expected exactly one raw user page entry',
+        );
+        const rawFirst = object(rawUserPage[0]);
+        assert.equal(rawFirst.type, 'user');
+        assert(
+          String(rawFirst.text ?? '').includes(COMPACTED_SEAT_FIXTURE),
+          'Raw user page lost the original fixture prompt',
+        );
+        const rawCreatedAt = Number(object(rawFirst.time).created);
+        assert(
+          Number.isFinite(rawCreatedAt),
+          'Raw user input has no creation timestamp',
+        );
+        const compactionEnded = await poll('seat compaction ended', async () =>
+          host.events.find(
+            (event) =>
+              event.type === 'session.compaction.ended' &&
+              object(event.data).sessionID === seatID,
+          ),
+        );
+        assert.equal(compactionEnded.type, 'session.compaction.ended');
+        const compactionCreatedAt = Number(
+          object(compactionEnded).created ?? 0,
+        );
+        if (compactionCreatedAt > 0)
+          assert(
+            rawCreatedAt < compactionCreatedAt,
+            'Original prompt is not older than the compaction cutoff',
+          );
+        // The provider request that carries the good answer contains the
+        // summary marker, not the original fixture prompt.
+        const secondStep = model.requests.find(
+          (request) => request.plan === seatPlanID && request.index === 1,
+        );
+        assert(secondStep, 'Missing post-compaction provider step');
+        const secondText = JSON.stringify(secondStep.body.messages);
+        assert(
+          secondText.includes(`[HARNESS:${seatPlanID}]`),
+          'Post-compaction step lost its scripted marker',
+        );
+        assert(
+          !secondText.includes(COMPACTED_SEAT_FIXTURE),
+          'Post-compaction step still carried the original prompt marker',
+        );
+        const firstStepIndex = model.requests.findIndex(
+          (request) => request.plan === seatPlanID && request.index === 0,
+        );
+        const compactionModelIndex = model.requests.findIndex(
+          (request) =>
+            !request.plan &&
+            JSON.stringify(request.body.messages).includes(
+              COMPACTED_SEAT_FIXTURE,
+            ),
+        );
+        const secondStepIndex = model.requests.findIndex(
+          (request) => request.plan === seatPlanID && request.index === 1,
+        );
+        assert(
+          firstStepIndex >= 0 &&
+            compactionModelIndex > firstStepIndex &&
+            secondStepIndex > compactionModelIndex,
+          'Compaction request did not run between the child steps',
+        );
+
+        model.release('council-compacted-seat-second');
+        await host.contains(seatID, 'GOOD_FINAL_ANSWER');
+        await host.idle(seatID);
+        const seatInfo = await host.request<Session>(`/api/session/${seatID}`);
+        assert.equal(
+          seatInfo.outcome,
+          'succeeded',
+          'Compacted seat did not succeed',
+        );
+        assert(
+          typeof seatInfo.time?.busy === 'number' &&
+            typeof seatInfo.time?.idle === 'number',
+          'Seat host busy/idle timestamps missing',
+        );
+        await poll('compacted seat completion notice', async () =>
+          host.notices(parent.id, seatID).length === 1 ? true : undefined,
+        );
+        await host.idle(parent.id);
+
+        const contextMessages = await host.messages(seatID);
+        const contextTypes = contextMessages.map((message) => message.type);
+        assert(
+          !contextTypes.includes('user'),
+          `Original prompt survived compaction: ${JSON.stringify(contextTypes)}`,
+        );
+        assert(
+          renderedText(contextMessages).includes('GOOD_FINAL_ANSWER'),
+          'Compacted seat did not produce its final answer',
+        );
+
+        // The join may use the completed compacted terminal only after its
+        // evidence and post-read host confirmation prove the closed snapshot.
+        const judgeOffset = model.requests.length;
+        await host.runTools(
+          parent.id,
+          [
+            subagent(`Question?\nSeats: ${seatID}\n${synthesis}`, {
+              agent: 'judge',
+            }),
+          ],
+          'COUNCIL_COMPACTED_SEAT_SYNTHESIS_COMPLETE',
+        );
+        const judge = await poll('compacted-seat judge child', async () =>
+          host.children(parent.id).find((child) => child.agent === 'judge'),
+        );
+        await host.contains(
+          String(judge.id),
+          'COUNCIL_COMPACTED_SEAT_SYNTHESIS',
+        );
+        await host.idle(String(judge.id));
+        const judgeChildren = host
+          .children(parent.id)
+          .filter((child) => child.agent === 'judge');
+        assert.equal(
+          judgeChildren.length,
+          1,
+          'Expected exactly one judge child',
+        );
+        const synthesisRequests = model.requests
+          .slice(judgeOffset)
+          .filter(({ plan }) => plan === synthesis.slice(9, -1));
+        assert.equal(
+          synthesisRequests.length,
+          1,
+          'Expected exactly one synthesis provider request',
+        );
+        const synthesisText = JSON.stringify(
+          synthesisRequests[0].body.messages,
+        );
+        assert(
+          synthesisText.includes('GOOD_FINAL_ANSWER'),
+          'Council synthesis omitted the verified compacted seat reply',
+        );
+        const parentMessages = await host.messages(parent.id);
+        const lastSubagent = toolParts(parentMessages, 'subagent').at(-1);
+        assert.equal(lastSubagent?.state?.status, 'completed');
+        const councilError = lastSubagent?.state?.error;
+        assert.equal(councilError, undefined);
+        const judgeToolCalls = host.events.filter(
+          (event) =>
+            event.type === 'session.tool.called' &&
+            object(event.data).sessionID === parent.id &&
+            object(object(event.data).input).agent === 'judge',
+        );
+        assert.equal(judgeToolCalls.length, 1);
+        const nativeEvents = host.events.filter(
+          (event) =>
+            object(event.data).sessionID === seatID ||
+            (event.type === 'session.tool.called' &&
+              object(event.data).sessionID === parent.id),
+        );
+        const receipt = {
+          seatID,
+          seatOutcome: seatInfo.outcome,
+          seatTaskTimestamps: seatInfo.time,
+          seatAnswer: 'GOOD_FINAL_ANSWER',
+          contextTypes,
+          beforeAnswerTypes: beforeTypes,
+          rawUserPage,
+          rawUserCreatedAt: rawCreatedAt,
+          compactionCreatedAt,
+          compactionRequest,
+          compactionEvent: compactionEnded,
+          compactionMessage: {
+            id: compactionMessage?.id,
+            status: compactionMessage?.status,
+            summaryHasPlanMarker:
+              compactionMessage?.summary?.includes(`[HARNESS:${seatPlanID}]`) ??
+              false,
+          },
+          providerOrder: {
+            firstStepIndex,
+            compactionModelIndex,
+            secondStepIndex,
+          },
+          judgeChildren: judgeChildren.length,
+          judgeToolCalls: judgeToolCalls.length,
+          synthesisCalls: synthesisRequests.length,
+          synthesisIncludesVerifiedSeatAnswer:
+            synthesisText.includes('GOOD_FINAL_ANSWER'),
+          councilError,
+          nativeEvents,
+          repro:
+            'verified compacted terminal accepted without treating summary as original input',
+        };
+        await writeFile(
+          path.join(host.root, 'council-compacted-seat.json'),
+          JSON.stringify(receipt, null, 2),
+        );
+        return receipt;
       },
     );
     await checkCase(
@@ -3593,6 +3922,60 @@ async function selfCheck() {
     );
     assert.equal(backup2.status, 200);
     assert.match(await backup2.text(), /CHILD_FALLBACK_DONE/);
+    const fixtureModel = createModel();
+    try {
+      const marker = fixtureModel.plan('child', [
+        { text: 'COUNCIL_COMPACTED_SEAT_FIXTURE_TEXT' },
+      ]);
+      const first = await fetch(
+        `http://127.0.0.1:${fixtureModel.server.port}/v1/chat/completions`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            model: 'child',
+            messages: [
+              {
+                role: 'user',
+                content: `${marker}\n${COMPACTED_SEAT_FIXTURE}`,
+              },
+            ],
+          }),
+        },
+      );
+      assert.match(await first.text(), /COUNCIL_COMPACTED_SEAT_FIXTURE_TEXT/);
+      const summary = await fetch(
+        `http://127.0.0.1:${fixtureModel.server.port}/v1/chat/completions`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            model: 'child',
+            messages: [
+              { role: 'user', content: 'summarize the conversation above' },
+              {
+                role: 'user',
+                content: `${marker} preserve ${COMPACTED_SEAT_FIXTURE}`,
+              },
+            ],
+          }),
+        },
+      );
+      const summaryText = await summary.text();
+      assert.match(summaryText, /compacted seat/);
+      const planID = marker.slice(9, -1);
+      assert.match(
+        summaryText,
+        new RegExp(`\\[HARNESS:${planID}\\]`),
+        'Compacted summary must keep the plan marker without treating it as the original prompt',
+      );
+      assert.match(
+        JSON.stringify(fixtureModel.requests[1].body.messages),
+        new RegExp(`\\[HARNESS:${planID}\\]`),
+        'Post-compaction provider request must receive the kept plan marker',
+      );
+      assert.equal(fixtureModel.requests.length, 2);
+    } finally {
+      fixtureModel.stop();
+    }
     const packEntry = { filename: 'local-candidate.tgz' };
     assert.deepEqual(
       parsePackJson(`npm notice\n${JSON.stringify([packEntry])}\n`),
@@ -3779,7 +4162,8 @@ async function main() {
       'No external provider or user session; deterministic loopback OpenAI-compatible mock only.',
       'The harness assumes dist is already built; it packs with npm --ignore-scripts and installs the tarball into a throwaway Bun app.',
       'Module cold-loading, cancel transport timeout, stop-versus-prompt races, native continuation while permission/form-waiting, and preset/cache projections require focused source/unit validation. Off mode additionally covers Observer attachment relay with a real PNG request.',
-      'Off-mode Council coverage uses provider gates and native completion admissions: no judge child/request at zero, one, or two terminal seats; one initial judge request with all three bodies, then a real read tool call whose result feeds the follow-up request; refusal when every seat is failed or empty; mixed successful/failed seats; and parent interruption while joining a held seat that then succeeds. No crash/restart or external-provider Council guarantee is claimed.',
+      'Off-mode Council coverage uses provider gates and native completion admissions: no judge child/request at zero, one, or two terminal seats; one initial judge request with all three bodies, then a real read tool call whose result feeds the follow-up request; refusal when every seat fails with content_filter; mixed successful/failed seats; parent interruption while joining a held seat that then succeeds; and a seat compacted between provider steps whose verified terminal answer reaches synthesis. Summary text is never used as the original prompt. Compacted seats settling at or after synthesis remain refused. Terminal empty results remain focused-unit coverage because the host can continue empty replies. No atomic snapshot, crash/restart, or external-provider Council guarantee is claimed.',
+      'The compacted-seat fixture records a real manual compaction between child steps, the removed original input, successful final answer, host timestamps, and native events. It asserts exactly one judge child and one synthesis provider request containing GOOD_FINAL_ANSWER. The raw user page is driver-only evidence; the plugin uses only its public session context/get APIs.',
       'Off mode with preset routing enabled also covers native Explore versus Slim explorer selection, settings and preset binding, including same-ID continuation and an agent switch. Foreign model errors are not induced in this case.',
       'Rendered catalogs cover orchestrator/explorer with this local test preset, across requested default/native/off modes. Other caller roles/presets, disabled-tool matrices, and before/after prompt byte comparisons require parent focused validation.',
       'Omitted background, explicit same-ID follow-ups, and direct child prompts are exercised in every requested mode; the host always returns a running background child.',

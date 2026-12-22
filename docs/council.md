@@ -367,8 +367,16 @@ The resolver reads host sessions in both `native` and `off` modes. Only exact
 `ses_` IDs belonging to the calling parent resolve. A seat that is still
 working after its native wait resolves, an unreadable session, or a prompt
 admitted at or after the synthesis call prevents synthesis. A verified
-terminal failure or empty reply is marked alongside successful seats. When
-no seat has usable text, the call errors without creating a synthesizer.
+terminal failure or empty reply is marked alongside successful seats. If a
+completed compaction removes the input row, Council accepts only an ordered
+completed-checkpoint/assistant/idle transcript with no remaining input, an
+answer from the current execution, and a matching terminal strictly before the
+fixed synthesis cutoff. A second host read after the transcript confirms native
+admission/execution evidence; summary text is never used as the original prompt.
+This is timestamped evidence, not an atomic transcript snapshot. Compacted seats
+that settle at or after the synthesis call remain refused, and admissions after
+the confirming read are outside the guarantee. When no seat has usable text,
+the call errors without creating a synthesizer.
 
 The join covers the listed references. It cannot discover an omitted seat or
 deduplicate a later independent synthesis call with the same references.
@@ -395,6 +403,7 @@ default report headings to a replacement prompt.
 | All councillors fail  | The harness returns an error before creating the synthesizer; there is no synthesized answer         |
 | Empty seat response   | Marked as failed; a call with no usable reply does not start synthesis                               |
 | Seat still running    | The native join waits for completion; no early synthesis or placeholder fallback                     |
+| Compacted seat settled before synthesis | A matching completed compaction/idle transcript may verify the terminal answer; the summary is not used as its prompt |
 | Seat state unreadable | The call errors before synthesis; unknown evidence is never treated as a failed seat                 |
 | Missing `Seats:` line | The call errors before synthesis; the dispatched references must be listed                           |
 | Parent call cancelled | The join stops; no synthesizer child is created from that call                                       |
