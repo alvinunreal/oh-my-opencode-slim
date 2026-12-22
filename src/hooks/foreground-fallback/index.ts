@@ -967,6 +967,7 @@ export class ForegroundFallbackManager {
   private async readContinueSelection(
     sessionID: string,
     agent: string,
+    retryHook = false,
   ): Promise<ChainEntry | null | undefined> {
     const native = this.nativeContinue;
     if (!native) return;
@@ -978,14 +979,24 @@ export class ForegroundFallbackManager {
         !this.sameAgentOwner(normalizeAgentHint(info.agent), agent))
     )
       return;
+    if (retryHook && info.outcome === 'succeeded' && isRecord(info.time)) {
+      const { busy, idle } = info.time;
+      // A summary can retry before the success event reaches the plugin.
+      if (isHostTimestamp(busy) && isHostTimestamp(idle) && idle > busy) return;
+    }
     return info.model == null ? null : readNativeModel(info.model, true);
   }
 
   private async verifyContinueSelection(
     sessionID: string,
     primary: PrimaryAttempt,
+    retryHook = false,
   ) {
-    const current = await this.readContinueSelection(sessionID, primary.agent);
+    const current = await this.readContinueSelection(
+      sessionID,
+      primary.agent,
+      retryHook,
+    );
     return (
       current !== undefined &&
       primary.selection !== undefined &&
@@ -1048,7 +1059,7 @@ export class ForegroundFallbackManager {
     this.pendingContinues.delete(sessionID);
     const current = () =>
       this.primaryAttempts.get(sessionID) === primary &&
-      this.isCurrentTurn(sessionID, primary.epoch);
+      this.isExecutingTurn(sessionID, primary.epoch);
     try {
       const selection = await this.readContinueSelection(sessionID, agent);
       if (!current()) return;
@@ -1154,7 +1165,7 @@ export class ForegroundFallbackManager {
       if (
         !live() ||
         compacting(history) ||
-        !(await this.verifyContinueSelection(sessionID, primary)) ||
+        !(await this.verifyContinueSelection(sessionID, primary, !terminal)) ||
         !live() ||
         this.pendingContinues.get(sessionID)?.primary === primary ||
         (terminal &&
@@ -2461,6 +2472,7 @@ export class ForegroundFallbackManager {
         )
           break;
         this.primaryAttempts.delete(sessionID);
+        this.pendingContinues.delete(sessionID);
         await this.handleV2StepEnded(type, props);
         break;
       }
@@ -2958,7 +2970,6 @@ export class ForegroundFallbackManager {
         props.finish === 'length')
     ) {
       const step = this.v2Steps.get(props.sessionID);
-      this.pendingContinues.delete(props.sessionID);
       if (type === 'session.execution.succeeded' && step?.refusal)
         this.v2Steps.delete(props.sessionID);
       const restored = this.restoredFrom.get(props.sessionID);
@@ -3646,10 +3657,8 @@ export class ForegroundFallbackManager {
             switchModel,
             // An issued native switch remains durable across turns.
             () =>
-              operational
-                ? this.isCurrentTurn(sessionID, epoch)
-                : !this.disposed &&
-                  this.turnEpoch.get(sessionID)?.lifetime === epoch.lifetime,
+              !this.disposed &&
+              this.turnEpoch.get(sessionID)?.lifetime === epoch.lifetime,
             probe?.retained,
             operational,
           );

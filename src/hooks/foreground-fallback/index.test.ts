@@ -1508,8 +1508,9 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         return messages.map((message) => message.content[0].text);
       };
     };
-    const resume = await observe('root');
-    manager.observeExternalPromptIntent('root', 'queued-before-terminal');
+    const observing = observe('root');
+    manager.observeExternalPromptIntent('root', 'queued-during-selection');
+    const resume = await observing;
     await manager.handleEvent({ type: 'session.step.failed', data });
     expect(synthetic).not.toHaveBeenCalled();
     expect(store.size).toBe(0);

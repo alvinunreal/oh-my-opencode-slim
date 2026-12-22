@@ -3104,6 +3104,50 @@ describe('createV2Setup e2e', () => {
     }
   });
 
+  test('a prompt during a terminal switch keeps the explicit child cursor without continuing', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      const { childID, ctx, events } = harness;
+      const { agent, model } = await harness.primary(childID);
+      const step = {
+        sessionID: childID,
+        assistantMessageID: 'a',
+        agent,
+        model,
+      };
+      const error = {
+        type: 'provider.internal',
+        status: 502,
+        message: 'Bad Gateway',
+      };
+      harness.history.set(childID, [
+        { type: 'assistant', id: step.assistantMessageID, agent, model, error },
+      ]);
+      ctx.session.synthetic = jest.fn(async () => {});
+      const switchModel = ctx.session.switchModel;
+      let queued: Promise<V2SessionPromptEvent> | undefined;
+      ctx.session.switchModel = async (input) => {
+        await switchModel(input);
+        queued ??= harness.admit(childID);
+      };
+      events.push({ type: 'session.step.started', data: step });
+      events.push({ type: 'session.step.failed', data: { ...step, error } });
+      events.push({
+        type: 'session.execution.failed',
+        data: { sessionID: childID, error },
+      });
+      await events.drained();
+      const next = await queued;
+      expect(ctx.session.synthetic).not.toHaveBeenCalled();
+      await harness.expectAdvance({ ...model, variant: 'low' }, 1);
+      await harness.primary(childID, undefined, next);
+      await harness.retry({ error });
+      await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 2);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
   test('an ordinary child terminal can descend without a prior retry, but needs the failed assistant', async () => {
     const harness = await prepareExplicitFallbackHarness(false);
     try {
