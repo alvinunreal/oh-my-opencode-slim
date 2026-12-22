@@ -753,6 +753,7 @@ export type ChatHeaderSessionStates = Map<string, ChatHeaderSessionState>;
 export function observeChatHeaderState(
   states: ChatHeaderSessionStates,
   event: V2SessionContextEvent,
+  continuationInserted = false,
 ): void {
   const trailing = trailingUserMessage(event.messages);
   if (!trailing) return;
@@ -763,6 +764,7 @@ export function observeChatHeaderState(
   states.set(event.sessionID, {
     ...(messageID ? { messageID } : {}),
     internal:
+      continuationInserted ||
       metadataMarked ||
       (messageID ? isInternalAdmission(event.sessionID, messageID) : false),
   });
@@ -2864,6 +2866,12 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               operation.canAdvance,
               operation.signal,
             ),
+          (sessionID) => {
+            const binding = fallbackBinding(sessionID);
+            return (
+              (binding?.execution ?? binding?.bundle)?.fallbackEnabled === true
+            );
+          },
         );
         const { modelExistsInCatalog } = await import(
           '../utils/model-image-capability'
@@ -3104,7 +3112,10 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           });
           const reg = await ctx.session.hook('context', async (event) => {
             await handler(event);
-            await fallback?.handleV2PrimaryContext(event);
+            if (await fallback?.handleV2PrimaryContext(event)) {
+              if (chatHeaderStates)
+                observeChatHeaderState(chatHeaderStates, event, true);
+            }
           });
           disposers.push(() => reg.dispose());
           log('[v2] session context hook registered');

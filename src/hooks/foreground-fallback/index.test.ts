@@ -1444,6 +1444,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       storage: {
         get: async (key: string) => store.get(key),
         set: async (key: string, value: unknown) => void store.set(key, value),
+        remove: async (key: string) => void store.delete(key),
       },
       session: {
         get: async ({ sessionID }: { sessionID: string }) => ({
@@ -1515,6 +1516,19 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     ).toBeUndefined();
     expect(synthetic).toHaveBeenCalledTimes(1);
     expect(store.has('content-filter-continue/v1/stopped')).toBe(false);
+
+    await observe('conflicted');
+    synthetic.mockRejectedValueOnce({
+      _tag: 'Session.SyntheticConflictError',
+      sessionID: 'conflicted',
+    });
+    expect(await refuse(manager, failed('conflicted'))).toBeUndefined();
+    expect(store.has('content-filter-continue/v1/conflicted')).toBe(false);
+
+    await observe('uncertain');
+    synthetic.mockRejectedValueOnce(new Error('Disconnected'));
+    expect(await refuse(manager, failed('uncertain'))).toBeUndefined();
+    expect(store.get('content-filter-continue/v1/uncertain')?.used).toBe(1);
   });
 
   test('v2 content-filter projects the fallback variant and continues internally as the same agent', async () => {
