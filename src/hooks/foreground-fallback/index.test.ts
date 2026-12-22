@@ -33,8 +33,6 @@ import {
   isSpentQuotaError,
 } from './index';
 
-// ACCEPTANCE GAP: config() hook behaviour is not covered by CI — verify live.
-
 afterEach(() => {
   const globalSet = (globalThis as Record<symbol, Set<string>>)[
     Symbol.for('oh-my-opencode-slim.foreground-fallback.in-progress')

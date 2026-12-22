@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { type ToolDefinition, tool } from '@opencode-ai/plugin';
+import { z } from 'zod';
 import packageJson from '../../package.json' with { type: 'json' };
 import {
   type AcpAgentConfig,
@@ -8,8 +8,7 @@ import {
   MAX_ACP_TIMEOUT_MS,
 } from '../config';
 import type { TimerHandle, TimerSeam } from '../utils/timer-seam';
-
-const z = tool.schema;
+import type { ToolDefinition } from './types';
 
 const ACP_CANCEL_FLUSH_MS = 250;
 const ACP_GRACEFUL_EXIT_MS = 1_000;
@@ -420,38 +419,40 @@ const DEFAULT_TIMERS: TimerSeam = {
   clearTimeout: (handle) => clearTimeout(handle),
 };
 
+const ACP_RUN_ARGS = {
+  agent: z.string().describe('Configured ACP agent name'),
+  prompt: z.string().describe('Task or question to send to the ACP agent'),
+  model: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'Optional exact ACP-advertised inner model selector for this invocation only, not an OpenCode provider/model or the outer wrapper model. Omit only when no inner model was requested; omission uses the external agent default.',
+    ),
+  cwd: z
+    .string()
+    .optional()
+    .describe('Optional absolute working directory override'),
+  timeout_ms: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_ACP_TIMEOUT_MS)
+    .optional()
+    .describe(
+      'Optional timeout override in milliseconds. Set to 0 to disable the timeout.',
+    ),
+};
+
 /** Timer seam so tests can drive the invocation timeout deterministically. */
 export function createAcpRunTool(
   agents: AcpAgentsConfig = {},
   timers: TimerSeam = DEFAULT_TIMERS,
 ): ToolDefinition {
-  return tool({
+  return {
     description:
       'Run a configured external ACP-compatible coding agent and return its streamed result. Use for configured ACP agents such as Claude Code ACP, Gemini ACP, or custom ACP servers.',
-    args: {
-      agent: z.string().describe('Configured ACP agent name'),
-      prompt: z.string().describe('Task or question to send to the ACP agent'),
-      model: z
-        .string()
-        .min(1)
-        .optional()
-        .describe(
-          'Optional exact ACP-advertised inner model selector for this invocation only, not an OpenCode provider/model or the outer wrapper model. Omit only when no inner model was requested; omission uses the external agent default.',
-        ),
-      cwd: z
-        .string()
-        .optional()
-        .describe('Optional absolute working directory override'),
-      timeout_ms: z
-        .number()
-        .int()
-        .min(0)
-        .max(MAX_ACP_TIMEOUT_MS)
-        .optional()
-        .describe(
-          'Optional timeout override in milliseconds. Set to 0 to disable the timeout.',
-        ),
-    },
+    args: ACP_RUN_ARGS,
     async execute(args, ctx) {
       if (ctx.agent !== args.agent) {
         throw new Error(
@@ -548,7 +549,7 @@ export function createAcpRunTool(
         await client?.close();
       }
     },
-  });
+  } satisfies ToolDefinition<typeof ACP_RUN_ARGS>;
 }
 
 function readModelConfigOption(value: unknown): Record<string, unknown> {

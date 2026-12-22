@@ -3,8 +3,9 @@
  *
  * WHY THIS EXISTS
  * ---------------
- * The runtime OpenCode client (`input.client`, typed from the root
- * `@opencode-ai/sdk`) uses a NESTED `{ path, query, body }` request shape.
+ * The internal factory client (`input.client`, typed by the local
+ * `PluginClient` contract) uses nested `{ path, query, body }` inputs.
+ * `src/v2/client-shim.ts` implements this convention against native methods.
  * A premature v2 migration shipped FLAT shapes (`{ sessionID }`) against that
  * v1 runtime client. Unit tests mocked the client with `as never`/`as any`
  * and test files are excluded from `tsc` (the tsconfig excludes `*.test.ts`), so
@@ -19,7 +20,7 @@
  * test and is intentionally not part of the bun test suite.
  */
 
-import type { OpencodeClient } from '@opencode-ai/sdk';
+import type { PluginClient } from '../plugin-contract';
 
 // A typed handle to the real runtime client. Methods are no-ops; this file
 // only proves the TYPE contract, never real HTTP.
@@ -28,14 +29,11 @@ const client = {
   session: {
     abort: noop,
     messages: noop,
-    message: noop,
     get: noop,
-    status: noop,
-    children: noop,
     prompt: noop,
     promptAsync: noop,
   },
-} as unknown as OpencodeClient;
+} as unknown as PluginClient;
 
 // ---------------------------------------------------------------------------
 // Valid: the nested { path, query, body } shapes the source uses today.
@@ -43,22 +41,16 @@ const client = {
 // ---------------------------------------------------------------------------
 
 // abort (foreground-fallback, cancel-task, index.ts)
-client.session.abort({ path: { id: 'ses_x' } });
+client.session.abort?.({ path: { id: 'ses_x' } });
 
 // messages (foreground-fallback tail, child-transcript fetchChildTranscript)
-client.session.messages({
+client.session.messages?.({
   path: { id: 'ses_x' },
   query: { directory: '/d', limit: 1 },
 });
 
-// message (chat-headers)
-client.session.message({ path: { id: 'ses_x', messageID: 'msg_1' } });
-
 // get (foreground fallback and native child sessions)
-client.session.get({ path: { id: 'ses_x' }, query: { directory: '/d' } });
-
-// status (eval session quiescence)
-client.session.status({ query: { directory: '/d' } });
+client.session.get?.({ path: { id: 'ses_x' }, query: { directory: '/d' } });
 
 // prompt (interview, v2 session-submit)
 client.session.prompt({
@@ -92,12 +84,6 @@ client.session.promptAsync({
   },
 });
 
-// children (eval session quiescence)
-client.session.children({
-  path: { id: 'ses_x' },
-  query: { directory: '/d' },
-});
-
 // ---------------------------------------------------------------------------
 // Rejected: the v2-flat shapes the migration shipped. Each must be a type
 // error. If one stops erroring, the client type drifted (or a flat call was
@@ -105,19 +91,13 @@ client.session.children({
 // ---------------------------------------------------------------------------
 
 // @ts-expect-error v2-flat sessionID is not a valid v1 runtime abort shape
-client.session.abort({ sessionID: 'ses_x' });
-
-// @ts-expect-error v2-flat directory is not a valid status shape
-client.session.status({ directory: '/d' });
+client.session.abort?.({ sessionID: 'ses_x' });
 
 // @ts-expect-error v2-flat sessionID is not a valid get shape
-client.session.get({ sessionID: 'ses_x', directory: '/d' });
-
-// @ts-expect-error v2-flat sessionID/messageID is not a valid message shape
-client.session.message({ sessionID: 'ses_x', messageID: 'm' });
+client.session.get?.({ sessionID: 'ses_x', directory: '/d' });
 
 // @ts-expect-error v2-flat sessionID is not a valid messages shape
-client.session.messages({ sessionID: 'ses_x' });
+client.session.messages?.({ sessionID: 'ses_x' });
 
 client.session.prompt({
   // @ts-expect-error v2-flat sessionID

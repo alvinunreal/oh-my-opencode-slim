@@ -8,7 +8,7 @@
  * prompt-agent.test.ts guards the prompt call sites.
  */
 
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../plugin-contract';
 import { log } from './logger';
 import { withTimeout } from './session';
 

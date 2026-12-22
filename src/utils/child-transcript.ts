@@ -13,7 +13,7 @@
  * helpers for session-endpoint call sites.
  */
 
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../plugin-contract';
 
 import { isRecord } from './guards';
 import type { HostRoundState } from './session-runtime-status';

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-test('config hook registers agents and MCPs without a Bun global', async () => {
+test('registry finalization exposes agents and MCPs without a Bun global', async () => {
   // Keep the bundle under the repository so Node can resolve its dependencies.
   const root = await mkdtemp(join(process.cwd(), '.omos-node-config-'));
   try {
@@ -34,12 +34,17 @@ test('config hook registers agents and MCPs without a Bun global', async () => {
       });
       const hooks = await OhMyOpenCodeLite({ client, directory: process.cwd(), worktree: process.cwd(), serverUrl: new URL('http://127.0.0.1:4096') });
       try {
-        const config = { agent: { general: { model: 'p/m' } }, mcp: {} };
-        await hooks.config(config);
-        await hooks.config(config);
-        assert.deepEqual(config.agent.general, { model: 'p/m' });
-        assert.ok(config.agent.orchestrator);
-        assert.ok(config.mcp.context7);
+        const hostConfig = { agent: { general: { model: 'p/m' } }, mcp: {} };
+        const preMutation = structuredClone(hostConfig);
+        const registry = hooks.registryBridge.finalize(preMutation, {});
+        const commands = {};
+        hooks.registryBridge.prepareCommands(commands);
+        assert.deepEqual(hostConfig.agent.general, { model: 'p/m' });
+        assert.equal(preMutation.agent.orchestrator, undefined);
+        assert.ok(registry.finalAgentConfig.orchestrator);
+        assert.ok(registry.managedMcpConfig.context7);
+        assert.ok(commands.command.deepwork);
+        assert.ok(commands.command.reflect);
       } finally { await hooks.dispose?.(); }
     `;
     await writeFile(join(root, 'probe.mjs'), script);

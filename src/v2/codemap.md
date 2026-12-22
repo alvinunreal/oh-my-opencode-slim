@@ -1,9 +1,11 @@
 # OpenCode 2 adapter
 
 Slim requires **OpenCode 2.6.0+**. `src/plugin.ts` exports `{ id, setup }`
-and loads `setup.ts`, which adapts the shared factory's V1-shaped hooks into
-OpenCode 2 registrations. This is an internal calling convention, not a V1
-runtime entry point. `types.ts` mirrors the consumed Promise hook surface;
+and loads `setup.ts`, which adapts the shared factory's registrations into
+OpenCode 2 domains and finalizes the agent registry from pre-mutation host
+snapshots. It never invokes a V1 `config()` or `chat.headers` hook; this is an
+internal calling convention, not a V1 runtime entry point. `types.ts` mirrors
+the consumed Promise hook surface;
 `mirror-conformance.ts` checks it against `@opencode/plugin` 2.6.0 at typecheck.
 That pin is not integration coverage for every provider or unreleased host.
 
@@ -76,13 +78,15 @@ shares native command-marker submission between command and Interview paths.
 
 ## Request shaping
 
-- Tool registration serializes SDK-created argument shapes through that SDK's
-  Zod instance so parameter descriptions survive; OpenCode owns validation and
-  request serialization. The converter loads only with enabled Slim tools.
+- Tool registration serializes plain argument shapes through the project's
+  existing Zod instance so descriptions and constraints survive; OpenCode owns
+  validation and request serialization. The converter loads only with enabled
+  Slim tools.
 - `prompt` observes external intent before awaits, admits child permission and
   inference policy, and tracks internal admissions separately. Native
   `session.model.request` can stamp the Copilot internal-initiator header only
-  for supported request kinds when `chat-headers` is enabled.
+  for supported request kinds when the factory's explicit
+  `v2.chatHeadersEnabled` gate is on.
 - `context` replays command markers, applies active message transforms and sets
   inference options. Native identity or stored `agent-switched` markers provide
   user attribution. Council checks historical caller IDs against the native

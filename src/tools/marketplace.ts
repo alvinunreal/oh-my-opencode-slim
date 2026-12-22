@@ -1,12 +1,12 @@
 import { resolve } from 'node:path';
-import { type ToolDefinition, tool } from '@opencode-ai/plugin';
+import { z } from 'zod';
 import { retryMarketplaceLeases } from '../marketplace/lease';
 import type { MarketplaceService } from '../marketplace/service';
 import type { MarketplaceNativeInventory } from '../marketplace/skills';
 import type { StoredMarketplacePackage } from '../marketplace/store';
 import { normalizeAgentName } from '../utils/agent-variant';
+import type { ToolDefinition } from './types';
 
-const z = tool.schema;
 const INSPECT_ACTIONS = [
   'list',
   'show',
@@ -100,6 +100,26 @@ function targetSchema() {
     .describe('Nonblank package ID, selector, or bundle path');
 }
 
+const MARKETPLACE_INSPECT_ARGS = {
+  action: z.enum(INSPECT_ACTIONS).describe('Inspection action'),
+  target: z.string().optional().describe('Package ID for show/verify'),
+};
+
+const MARKETPLACE_MANAGE_ARGS = {
+  action: z.enum(MANAGE_ACTIONS).describe('Management action'),
+  target: targetSchema(),
+  acknowledge_other_projects: z
+    .boolean()
+    .optional()
+    .describe(
+      'Must be true for global uninstall; confirms other projects are not inspected',
+    ),
+  scope: z
+    .enum(['project', 'user'])
+    .optional()
+    .describe('Activation scope; defaults to project'),
+};
+
 export function createMarketplaceTools(options: MarketplaceToolOptions): {
   marketplace_inspect: ToolDefinition;
   marketplace_manage: ToolDefinition;
@@ -110,13 +130,10 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
         'orchestrator',
         ...[...(options.orchestratorIdentities ?? [])].map(normalizeAgentName),
       ]);
-  const marketplace_inspect = tool({
+  const marketplace_inspect = {
     description:
       'Inspect marketplace packages and runtime status. request_reload reports whether a host reload is required; it never reloads the host.',
-    args: {
-      action: z.enum(INSPECT_ACTIONS).describe('Inspection action'),
-      target: z.string().optional().describe('Package ID for show/verify'),
-    },
+    args: MARKETPLACE_INSPECT_ARGS,
     async execute(args, context) {
       assertOrchestrator(
         context?.agent,
@@ -169,25 +186,12 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
         }
       }, context?.abort);
     },
-  });
+  } satisfies ToolDefinition<typeof MARKETPLACE_INSPECT_ARGS>;
 
-  const marketplace_manage = tool({
+  const marketplace_manage = {
     description:
       'Manage marketplace desired disk state. Mutations never change the live agent registry; use request_reload to learn whether the host must be restarted.',
-    args: {
-      action: z.enum(MANAGE_ACTIONS).describe('Management action'),
-      target: targetSchema(),
-      acknowledge_other_projects: z
-        .boolean()
-        .optional()
-        .describe(
-          'Must be true for global uninstall; confirms other projects are not inspected',
-        ),
-      scope: z
-        .enum(['project', 'user'])
-        .optional()
-        .describe('Activation scope; defaults to project'),
-    },
+    args: MARKETPLACE_MANAGE_ARGS,
     async execute(args, context) {
       assertOrchestrator(
         context?.agent,
@@ -250,6 +254,6 @@ export function createMarketplaceTools(options: MarketplaceToolOptions): {
         ? executeAction()
         : retryMarketplaceLeases(executeAction, context?.abort);
     },
-  });
+  } satisfies ToolDefinition<typeof MARKETPLACE_MANAGE_ARGS>;
   return { marketplace_inspect, marketplace_manage };
 }

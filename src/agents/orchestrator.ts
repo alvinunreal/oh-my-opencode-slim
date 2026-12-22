@@ -1,4 +1,4 @@
-import type { AgentConfig } from '@opencode-ai/sdk/v2';
+import type { AgentConfig } from './types';
 
 export interface AgentDefinition {
   name: string;
