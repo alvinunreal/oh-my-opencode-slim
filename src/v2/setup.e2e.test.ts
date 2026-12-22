@@ -2766,6 +2766,21 @@ describe('createV2Setup e2e', () => {
         });
       }
       child.model = original;
+      await harness.primary(childID);
+      harness.events.push({
+        type: 'session.execution.succeeded',
+        data: { sessionID: childID },
+      });
+      await harness.events.drained();
+      // A background summary can fail after success without a compaction row.
+      expect(await harness.retry({ error: http, attempt: 2 })).toEqual({
+        retry: false,
+      });
+      expect(harness.switches).toEqual([]);
+      expect((await harness.readRecord()).explicitLaunch).toMatchObject({
+        start: 0,
+      });
+      await harness.primary(childID);
       expect(await harness.retry({ error: finish })).toMatchObject({
         retry: true,
       });
@@ -3055,6 +3070,33 @@ describe('createV2Setup e2e', () => {
     }
   });
 
+  test('a running compaction keeps its native 502 retry and the child launch position', async () => {
+    const harness = await prepareExplicitFallbackHarness(true, undefined, 0);
+    try {
+      const { childID, history } = harness;
+      await harness.primary(childID);
+      history.set(childID, [{ type: 'compaction', status: 'running' }]);
+      const decision = { retry: true, delay: 1000 };
+      expect(
+        await harness.retry({
+          error: {
+            type: 'provider.internal',
+            status: 502,
+            message: 'Bad Gateway',
+          },
+          attempt: 2,
+          decision,
+        }),
+      ).toEqual(decision);
+      expect(harness.switches).toEqual([]);
+      expect((await harness.readRecord()).explicitLaunch).toMatchObject({
+        start: 0,
+      });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
   test('a manual later selection with a successor does not switch or move the persisted launch position', async () => {
     const harness = await prepareExplicitFallbackHarness();
     try {
@@ -3078,11 +3120,7 @@ describe('createV2Setup e2e', () => {
       const { model } = await harness.primary('root');
       const manual = { providerID: 'p', id: 'manual' };
       harness.identities.get('root').model = manual;
-      harness.events.push({
-        type: 'session.model.selected',
-        data: { sessionID: 'root', model: manual },
-      });
-      await harness.events.drained();
+      // The retry hook can run before the event pump delivers the selection.
       await harness.retry({
         sessionID: 'root',
         model,
@@ -3091,6 +3129,11 @@ describe('createV2Setup e2e', () => {
       });
       expect(harness.identities.get('root').model).toEqual(manual);
       expect(harness.switches).toEqual([]);
+      harness.events.push({
+        type: 'session.model.selected',
+        data: { sessionID: 'root', model: manual },
+      });
+      await harness.events.drained();
     } finally {
       await harness.dispose();
     }
