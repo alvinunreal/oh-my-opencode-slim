@@ -31,10 +31,12 @@ import type { ExperimentalV2, V2GenerateModelRef } from '../../v2/client-shim';
 import { isV2InboxEvent } from '../../v2/event-subscription';
 import {
   admitInternalSynthetic,
+  CONTINUE_WAKE,
   hasInternalAdmissionMetadata,
   isInternalAdmission,
   isInternalSynthetic,
   sameAdmission,
+  stripContinuationWakes,
   type V2Admission,
 } from '../../v2/internal-admissions';
 import {
@@ -140,6 +142,7 @@ type PendingContinue = {
   primary: PrimaryAttempt;
   attempt: number;
   previous?: string;
+  terminal?: string;
 };
 const CONTINUE_KEY = 'content-filter-continue/v1/';
 const continueWrites = new Map<string, Promise<unknown>>();
@@ -990,41 +993,38 @@ export class ForegroundFallbackManager {
   }
 
   private async useContinueSlot(
-    sessionID: string,
+    { sessionID, messages }: V2SessionContextEvent,
     primary: PrimaryAttempt,
     messageID: string,
     attempt: number,
-    live: () => boolean,
-    consume: () => boolean | Promise<boolean>,
-    confirm?: () => Promise<boolean>,
-  ): Promise<'consumed' | 'exhausted' | 'obsolete'> {
+  ) {
     const native = this.nativeContinue;
-    if (!native) return 'exhausted';
+    if (!native) return;
+    const live = () =>
+      this.primaryAttempts.get(sessionID) === primary &&
+      this.canContinue(sessionID, primary);
     return serializeContinue(sessionID, async () => {
       const previous = await this.continueBalance(sessionID);
-      if (previous?.messageID === messageID && previous.attempt === attempt)
-        return 'obsolete';
-      if (previous?.used === 2) return 'exhausted';
       if (
-        !this.canContinue(sessionID, primary) ||
+        previous?.used === 2 ||
+        (previous?.messageID === messageID && previous.attempt === attempt) ||
         !live() ||
-        (confirm && !(await confirm())) ||
         !(await this.verifyContinueSelection(sessionID, primary)) ||
-        !this.canContinue(sessionID, primary) ||
         !live()
       )
-        return 'obsolete';
+        return;
       const key = CONTINUE_KEY + sessionID;
       await native.storage.set(key, {
         used: (previous?.used ?? 0) + 1,
         messageID,
         attempt,
       });
-      if (live() && (await consume())) return 'consumed';
-      // Only a known non-delivery can undo this durable write.
+      if (live()) {
+        appendRetryContinuation(messages);
+        return true;
+      }
       if (previous) await native.storage.set(key, previous);
       else await native.storage.remove(key);
-      return 'obsolete';
     });
   }
 
@@ -1033,6 +1033,7 @@ export class ForegroundFallbackManager {
     const { sessionID, agent } = event;
     const model = readNativeModel(event.model);
     if (!native || !sessionID || !agent || !model || this.disposed) return;
+    const wake = stripContinuationWakes(event);
     const previous = this.primaryAttempts.get(sessionID);
     const primary: PrimaryAttempt = {
       agent,
@@ -1054,50 +1055,53 @@ export class ForegroundFallbackManager {
         parseModelReference(selection.id)?.providerID === event.model.providerID
       )
         primary.selection = selection;
-      if (previous?.epoch !== primary.epoch || !previous.retryOffered) return;
-      const history = await native.session.context({ sessionID });
-      const assistant = latestAssistant(history);
+      if (previous?.epoch !== primary.epoch) return;
+      let messageID = pending?.terminal;
+      if (messageID) {
+        if (wake !== messageID) return;
+      } else {
+        if (!previous.retryOffered) return;
+        const assistant = latestAssistant(
+          await native.session.context({ sessionID }),
+        );
+        if (
+          typeof assistant?.id !== 'string' ||
+          !this.sameAgentOwner(
+            normalizeAgentHint(assistant.agent),
+            previous.agent,
+          ) ||
+          !sameEntry(readNativeModel(assistant.model, true), previous.model) ||
+          !isRecord(assistant.retry) ||
+          typeof assistant.retry.attempt !== 'number' ||
+          !current()
+        )
+          return;
+        primary.attempt = assistant.retry.attempt;
+        if (
+          primary.attempt !== pending?.attempt ||
+          nestedField(assistant.retry.error, 'type') !==
+            'provider.content-filter' ||
+          pending.previous === assistant.id
+        )
+          return;
+        messageID = assistant.id;
+      }
       if (
-        typeof assistant?.id !== 'string' ||
-        !this.sameAgentOwner(
-          normalizeAgentHint(assistant.agent),
-          previous.agent,
-        ) ||
-        !sameEntry(readNativeModel(assistant.model, true), previous.model) ||
-        !isRecord(assistant.retry) ||
-        typeof assistant.retry.attempt !== 'number' ||
-        !current()
-      )
-        return;
-      primary.attempt = assistant.retry.attempt;
-      if (!pending || pending.primary !== previous) return;
-      const live = () => current() && this.canContinue(sessionID, primary);
-      if (
+        pending?.primary !== previous ||
         !this.sameAgentOwner(previous.agent, agent) ||
         !sameEntry(previous.model, model) ||
         !sameEntry(
           previous.selection ?? undefined,
           primary.selection ?? undefined,
-        ) ||
-        assistant.retry.attempt !== pending.attempt ||
-        nestedField(assistant.retry.error, 'type') !==
-          'provider.content-filter' ||
-        pending.previous === assistant.id ||
-        !live()
+        )
       )
         return;
-      const outcome = await this.useContinueSlot(
-        sessionID,
+      return await this.useContinueSlot(
+        event,
         primary,
-        assistant.id,
+        messageID,
         pending.attempt,
-        live,
-        () => {
-          appendRetryContinuation(event.messages);
-          return true;
-        },
       );
-      return outcome === 'consumed';
     } catch (error) {
       log(
         '[foreground-fallback] could not confirm content-filter retry',
@@ -1111,6 +1115,7 @@ export class ForegroundFallbackManager {
     primary: PrimaryAttempt | undefined,
     epoch: TurnEpoch,
     attempt: number | undefined,
+    terminal?: string,
   ): Promise<'retry' | 'leave' | undefined> {
     const native = this.nativeContinue;
     if (!native) return;
@@ -1122,6 +1127,9 @@ export class ForegroundFallbackManager {
       if (
         !this.isCurrentTurn(sessionID, epoch) ||
         compacting(history) ||
+        (terminal &&
+          previous?.messageID === terminal &&
+          previous.attempt === attempt) ||
         primary?.selectionChanged ||
         (primary && this.primaryAttempts.get(sessionID) !== primary)
       )
@@ -1144,18 +1152,47 @@ export class ForegroundFallbackManager {
       )
         return 'leave';
       const assistant = history.findLast((row) => row.type === 'assistant');
-      const staleID =
-        typeof assistant?.id === 'string' &&
-        nestedField(assistant.retry, 'attempt') === attempt
-          ? assistant.id
-          : undefined;
+      if (
+        terminal &&
+        (this.v2Steps.has(sessionID) ||
+          assistant?.id !== terminal ||
+          nestedField(assistant.error, 'type') !== 'provider.content-filter')
+      )
+        return 'leave';
       this.pendingContinues.set(sessionID, {
         primary,
         attempt,
-        previous: staleID,
+        terminal,
+        previous:
+          typeof assistant?.id === 'string' &&
+          nestedField(assistant.retry, 'attempt') === attempt
+            ? assistant.id
+            : undefined,
       });
+      if (terminal) {
+        // Wake the host without committing any text before it resolves the route.
+        await admitInternalSynthetic(
+          native.session,
+          {
+            sessionID,
+            text: '',
+            metadata: { [CONTINUE_WAKE]: terminal },
+            delivery: 'steer',
+            resume: true,
+          },
+          () => {
+            throw new Error('Invalid content-filter continuation admission');
+          },
+        );
+      }
       return 'retry';
     } catch (error) {
+      if (
+        terminal &&
+        nestedField(error, '_tag') === 'Session.SyntheticConflictError' &&
+        this.pendingContinues.get(sessionID)?.terminal === terminal
+      )
+        this.pendingContinues.delete(sessionID);
       log(
         '[foreground-fallback] could not prepare content-filter retry',
         stringifyError(error),
@@ -3431,74 +3468,28 @@ export class ForegroundFallbackManager {
     const policy = this.hydratePolicy(sessionID);
     if ((policy && !(await policy)) || !this.isCurrentTurn(sessionID, epoch))
       return;
-    const native = this.nativeContinue;
-    if (native && step.model && failure.type === 'provider.content-filter') {
-      const seenPrimary = this.primaryAttempts.get(sessionID);
-      const primary = seenPrimary ?? {
-        agent: step.agent,
-        model: step.model,
+    const observed = this.primaryAttempts.get(sessionID);
+    const primary =
+      observed?.epoch === epoch &&
+      this.sameAgentOwner(observed.agent, step.agent) &&
+      sameEntry(observed.model, step.model)
+        ? observed
+        : undefined;
+    if (
+      this.nativeContinue &&
+      step.model &&
+      failure.type === 'provider.content-filter'
+    ) {
+      const continuation = await this.scheduleContinue(
+        sessionID,
+        primary,
         epoch,
-      };
-      const live = () =>
-        seenPrimary?.epoch === epoch &&
-        this.sameAgentOwner(seenPrimary.agent, step.agent) &&
-        sameEntry(seenPrimary.model, step.model) &&
-        this.primaryAttempts.get(sessionID) === seenPrimary &&
-        !this.v2Steps.has(sessionID) &&
-        this.canContinue(sessionID, primary);
-      try {
-        const outcome = await this.useContinueSlot(
-          sessionID,
-          primary,
-          step.assistantMessageID,
-          (seenPrimary?.attempt ?? 0) + 1,
-          live,
-          async () => {
-            try {
-              await admitInternalSynthetic(
-                native.session,
-                {
-                  sessionID,
-                  text: 'CONTINUE',
-                  delivery: 'steer',
-                  resume: true,
-                },
-                () => {
-                  throw new Error(
-                    'Invalid content-filter continuation admission',
-                  );
-                },
-              );
-              return true;
-            } catch (error) {
-              // This native conflict is raised before the inbox can accept the item.
-              if (
-                nestedField(error, '_tag') === 'Session.SyntheticConflictError'
-              )
-                return false;
-              throw error;
-            }
-          },
-          async () => {
-            const assistant = latestAssistant(
-              await native.session.context({ sessionID }),
-            );
-            return (
-              assistant?.id === step.assistantMessageID &&
-              nestedField(assistant.error, 'type') === 'provider.content-filter'
-            );
-          },
-        );
-        if (outcome === 'obsolete' || !this.isCurrentTurn(sessionID, epoch))
-          return;
-        if (outcome === 'consumed') return primary.model.id;
-      } catch (error) {
-        log(
-          '[foreground-fallback] terminal content-filter continuation failed',
-          stringifyError(error),
-        );
+        (primary?.attempt ?? 0) + 1,
+        step.assistantMessageID,
+      );
+      if (!this.isCurrentTurn(sessionID, epoch) || continuation === 'leave')
         return;
-      }
+      if (continuation === 'retry') return step.model.id;
     }
     const mode = this.interventionMode(sessionID);
     if (!mode) return;
@@ -3518,13 +3509,7 @@ export class ForegroundFallbackManager {
       (!operational && !switchModel)
     )
       return;
-    const primary = this.primaryAttempts.get(sessionID);
-    const selection =
-      primary?.epoch === epoch &&
-      this.sameAgentOwner(primary.agent, step.agent) &&
-      sameEntry(primary.model, step.model)
-        ? (primary.selection ?? step.model)
-        : step.model;
+    const selection = primary?.selection ?? step.model;
     const from = selection?.id;
     const probe = operational
       ? undefined

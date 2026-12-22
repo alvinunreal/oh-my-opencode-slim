@@ -23,6 +23,7 @@ import { mapV2EventToV1 } from '../../v2/event-adapter';
 import { recordInternalAdmission } from '../../v2/internal-admissions';
 import { createV2InterviewBridge, markerText } from '../../v2/interview-bridge';
 import { createSessionPromptBridge } from '../../v2/setup';
+import type { V2Session, V2SessionContextEvent } from '../../v2/types';
 import {
   ForegroundFallbackManager,
   type ForegroundFallbackOptions,
@@ -1433,13 +1434,15 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     const { manager, switchModel, durable } = fixture();
     const { finish: _, ...data } = failed('root').data;
     const store = new Map();
-    const synthetic = mock(async (input: Record<string, unknown>) => ({
-      sessionID: input.sessionID,
-      id: 'msg_internal_continue',
-      delivery: input.delivery,
-      type: 'synthetic',
-      payload: { text: input.text, metadata: input.metadata },
-    }));
+    const synthetic = mock(
+      async (input: Parameters<V2Session['synthetic']>[0]) => ({
+        sessionID: input.sessionID,
+        id: 'msg_internal_continue',
+        delivery: input.delivery,
+        type: 'synthetic',
+        payload: { text: input.text, metadata: input.metadata },
+      }),
+    );
     manager.useNativeContinuations({
       storage: {
         get: async (key: string) => store.get(key),
@@ -1450,7 +1453,10 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         get: async ({ sessionID }: { sessionID: string }) => ({
           id: sessionID,
           agent: 'orchestrator',
-          model: durable,
+          model:
+            sessionID === 'auto'
+              ? { providerID: 'github-copilot', id: 'auto' }
+              : durable,
         }),
         context: async () => [
           {
@@ -1462,18 +1468,47 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         synthetic,
       },
     } as never);
-    const observe = async (sessionID: string) => {
-      await manager.handleV2PrimaryContext({
+    const observe = async (
+      sessionID: string,
+      model: V2SessionContextEvent['model'] = durable,
+    ) => {
+      const request = {
         sessionID,
         agent: 'orchestrator',
-        model: durable,
+        model,
         system: [],
         tools: {},
         messages: [],
+      };
+      await manager.handleV2PrimaryContext(request);
+      await manager.handleEvent({
+        type: 'session.step.started',
+        data: { ...started(sessionID).data, model },
       });
-      await manager.handleEvent(started(sessionID));
+      return async (resolved = model) => {
+        const wake = synthetic.mock.calls.at(-1)?.[0];
+        if (wake?.sessionID !== sessionID) throw new Error('missing wake');
+        const messages = [
+          {
+            id: 'msg_internal_continue',
+            role: 'user',
+            metadata: wake.metadata,
+            content: [{ type: 'text', text: wake.text }],
+          },
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'trailing notice' }],
+          },
+        ];
+        await manager.handleV2PrimaryContext({
+          ...request,
+          model: resolved,
+          messages,
+        });
+        return messages.map((message) => message.content[0].text);
+      };
     };
-    await observe('root');
+    const resume = await observe('root');
     await manager.handleEvent({ type: 'session.step.failed', data });
     expect(synthetic).not.toHaveBeenCalled();
     expect(store.size).toBe(0);
@@ -1488,12 +1523,14 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     expect(synthetic).toHaveBeenCalledTimes(1);
     expect(synthetic.mock.calls[0]?.[0]).toMatchObject({
       sessionID: 'root',
-      text: 'CONTINUE',
+      text: '',
       delivery: 'steer',
       resume: true,
     });
     expect(synthetic.mock.calls[0]?.[0]).not.toHaveProperty('model');
     expect(synthetic.mock.calls[0]?.[0]).not.toHaveProperty('variant');
+    expect(store.size).toBe(0);
+    expect(await resume()).toEqual(['trailing notice', 'CONTINUE']);
     expect(store.get('content-filter-continue/v1/root')).toEqual({
       used: 1,
       messageID: data.assistantMessageID,
@@ -1525,10 +1562,20 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     expect(await refuse(manager, failed('conflicted'))).toBeUndefined();
     expect(store.has('content-filter-continue/v1/conflicted')).toBe(false);
 
-    await observe('uncertain');
+    const delivered = await observe('uncertain');
     synthetic.mockRejectedValueOnce(new Error('Disconnected'));
     expect(await refuse(manager, failed('uncertain'))).toBeUndefined();
+    expect(store.has('content-filter-continue/v1/uncertain')).toBe(false);
+    expect(await delivered()).toEqual(['trailing notice', 'CONTINUE']);
     expect(store.get('content-filter-continue/v1/uncertain')?.used).toBe(1);
+
+    const model = { providerID: 'github-copilot', id: 'routed' };
+    const reroute = await observe('auto', model);
+    expect(await refuse(manager, failed('auto'))).toBe('github-copilot/routed');
+    expect(await reroute({ ...model, id: 'rerouted' })).toEqual([
+      'trailing notice',
+    ]);
+    expect(store.has('content-filter-continue/v1/auto')).toBe(false);
   });
 
   test('v2 content-filter projects the fallback variant and continues internally as the same agent', async () => {

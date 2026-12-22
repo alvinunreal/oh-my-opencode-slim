@@ -1,6 +1,6 @@
 import { isRecord } from '../utils/guards';
 import { INTERNAL_INITIATOR_METADATA_KEY } from '../utils/internal-initiator';
-import type { V2Session } from './types';
+import type { V2Session, V2SessionContextEvent } from './types';
 
 // Prompt admissions can also be internal (foreground fallback), but only
 // synthetic admissions should have their text part re-flagged in context.
@@ -17,6 +17,31 @@ export const admissionKey = (sessionID: string, messageID: string) =>
   JSON.stringify([sessionID, messageID]);
 export const hasInternalAdmissionMetadata = (metadata: unknown) =>
   isRecord(metadata) && metadata[INTERNAL_INITIATOR_METADATA_KEY] === true;
+
+export const CONTINUE_WAKE = 'oh-my-opencode-slim.continueAfter';
+
+// A synthetic wake is durable history, but never part of the model's prompt.
+export function stripContinuationWakes({
+  messages,
+}: Pick<V2SessionContextEvent, 'messages'>) {
+  let latest: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    const id = message.metadata?.[CONTINUE_WAKE];
+    if (
+      typeof id === 'string' &&
+      hasInternalAdmissionMetadata(message.metadata) &&
+      message.role === 'user' &&
+      message.content.length === 1 &&
+      message.content[0]?.type === 'text' &&
+      message.content[0]?.text === ''
+    ) {
+      latest ??= id;
+      messages.splice(i, 1);
+    }
+  }
+  return latest;
+}
 
 function key(sessionID: string, messageID: string): string {
   return `${sessionID}:${messageID}`;
@@ -80,7 +105,7 @@ export function observeSyntheticHistory(
 
 type SyntheticInput = Omit<
   Parameters<NonNullable<V2Session['synthetic']>>[0],
-  'id' | 'metadata'
+  'id'
 >;
 
 // OpenCode compares message IDs lexically on revert. Only the host can
@@ -95,7 +120,7 @@ export async function admitInternalSynthetic(
   try {
     const result = await session.synthetic({
       ...input,
-      metadata: { [INTERNAL_INITIATOR_METADATA_KEY]: true },
+      metadata: { ...input.metadata, [INTERNAL_INITIATOR_METADATA_KEY]: true },
     });
     // A reconciled inbox item may describe a previous admission.
     if (

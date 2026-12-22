@@ -114,6 +114,7 @@ import {
   observeSyntheticHistory,
   recordInternalAdmission,
   sameAdmission,
+  stripContinuationWakes,
   type V2Admission,
 } from './internal-admissions';
 import type { V2InterviewBridge } from './interview-bridge';
@@ -889,6 +890,7 @@ export function createSessionCompactionBridge(
     try {
       if (!event || typeof event !== 'object') return;
       if (!Array.isArray(event.messages)) return;
+      stripContinuationWakes(event);
       // Same v1-view bridging as the context handler's messages
       // transform: `parts` shares the `content` array reference so
       // in-place part edits propagate, and `event.messages` is rebuilt
@@ -3167,11 +3169,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           log('[v2] chat.headers bridge registered (session.model.request)');
         }
 
-        // v2 native compaction hook: strip the plugin's tagged
-        // synthetic injections from the host's summarization request so
-        // the compacted transcript never bakes volatile board/status
-        // content. Install only alongside a tagged injector.
-        if (v1Hooks['v2.hasPromptTags'] === true) {
+        // Keep tagged injections and empty continuation wakes out of summaries.
+        if (v1Hooks['v2.hasPromptTags'] === true || fallback) {
           const reg = await ctx.session.hook(
             'compaction',
             createSessionCompactionBridge(),

@@ -403,7 +403,7 @@ export interface V2Context {
       id?: string;
       text: string;
       description?: string;
-      metadata?: Record<string, boolean>;
+      metadata?: Record<string, boolean | string>;
       delivery?: 'steer' | 'queue';
       resume?: boolean;
     }): Promise<unknown>;
