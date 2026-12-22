@@ -188,7 +188,7 @@ Sonra:
 4. **Her ajan için istediğiniz modelleri güncelleyin**
 
 > [!TIP]
-> Arka plan orkestrasyonunun nasıl çalıştığını anlamanız **önerilir**. **[Orchestrator prompt'u](https://github.com/alvinunreal/oh-my-opencode-slim/blob/master/src/agents/orchestrator.ts#L28)** zamanlama kurallarını, uzman yönlendirme mantığını ve işin ne zaman arka plan ajanlarına verilmesi gerektiğine dair eşikleri içerir. İstediğiniz zaman bir alt ajanı şöyle çağırarak elle devredebilirsiniz: `@agentName <task>`
+> Arka plan orkestrasyonunun nasıl çalıştığını anlamanız **önerilir**. **[Orchestrator prompt'u](https://github.com/alvinunreal/oh-my-opencode-slim/blob/master/src/agents/orchestrator.ts#L39)** zamanlama kurallarını, uzman yönlendirme mantığını ve işin ne zaman arka plan ajanlarına verilmesi gerektiğine dair eşikleri içerir. İstediğiniz zaman bir alt ajanı şöyle çağırarak elle devredebilirsiniz: `@agentName <task>`
 
 > [!TIP]
 > Arka plan ajanları artık varsayılan iş akışı olduğu için **[Multiplexer Integration](docs/multiplexer-integration.md)** özelliğini etkinleştirip yapılandırmanız **şiddetle önerilir**. Ajan görünümlerini tmux, Zellij, Herdr, Superlogical Rex, kitty, WezTerm ya da Orca bölmelerinde veya cmux-tui komşu sekmelerinde otomatik açar; böylece Orchestrator oturumu koordine etmeye devam ederken uzmanların çalışmasını canlı izleyebilirsiniz. OpenCode v2 host'larında bölmeler paylaşılan arka plan servisi ya da açık bir `--server` ile çalışır; `--standalone` host'lar bölme barındıramaz (süreç başına bir tanılama; bunun yerine v2'nin yerleşik alt ajan arayüzlerini kullanın). Rex'in [platform ve kimlik doğrulama sınırları](docs/multiplexer-integration.md#rex) vardır.
@@ -650,7 +650,7 @@ Tam CLI, ön ayar etkinleştirme ve güncelleme akışı için
 ### Observer: Sessiz Tanık
 
 > [!NOTE]
-> **Neden ayrı bir ajan?** Orchestrator modeliniz çok modlu değilse, görselleri, ekran görüntülerini ve diğer görsel dosyaları işlemesi için Observer'ı etkinleştirin. Observer varsayılan olarak devre dışıdır ve ana muhakeme modelinizi değiştirmeye zorlamadan Orchestrator'a adanmış çok modlu bir okuyucu kazandırır. Yapılandırmanızda `disabled_agents: []` ve bir `observer` modeli ayarlayın. Paketle gelen `opencode-go` kurulum ön ayarı bunu otomatik yapar, çünkü GLM Orchestrator modeli çok modlu değildir. `image_routing` alanını atlamak mevcut koşullu Observer davranışını korur. `"auto"` yetenek farkındalığına sahiptir: görüntü girdisini kabul eden modeller ekleri kendi görüntü yetenekleriyle satır içinde tutar; görüntü desteklemeyen zincirlerde ekler `.opencode/images/<session>/` altına kaydedilir ve yol üzerinden devretme yönlendirmesi verilir. `"direct"` görüntü parçalarını her zaman satır içinde tutar. Kaydedilen çalışma alanı görselleri otomatik olarak silinmez. Artık gerekmediklerinde tüm `.opencode/images/` dizinini ya da tek bir oturum alt dizinini elle kaldırın (eski konuşmalardaki başvurular o zaman çözülmeyi bırakır); oturumsuz mesajlardan gelen görseller en üst düzeyde kaydedilir.
+> **Neden ayrı bir ajan?** Orchestrator modeliniz çok modlu değilse, görselleri, ekran görüntülerini ve diğer görsel dosyaları işlemesi için Observer'ı etkinleştirin. Observer varsayılan olarak devre dışıdır ve ana muhakeme modelinizi değiştirmeye zorlamadan Orchestrator'a adanmış çok modlu bir okuyucu kazandırır. Yapılandırmanızda `disabled_agents: []` ve bir `observer` modeli ayarlayın. Paketle gelen `opencode-go` kurulum ön ayarı bunu otomatik yapar, çünkü Orchestrator modeli (`opencode-go/minimax-m3`) çok modlu değildir. `image_routing` alanını atlamak mevcut koşullu Observer davranışını korur. `"auto"` yetenek farkındalığına sahiptir: görüntü girdisini kabul eden modeller ekleri kendi görüntü yetenekleriyle satır içinde tutar; görüntü desteklemeyen zincirlerde ekler `.opencode/images/<session>/` altına kaydedilir ve yol üzerinden devretme yönlendirmesi verilir. `"direct"` görüntü parçalarını her zaman satır içinde tutar. Kaydedilen çalışma alanı görselleri otomatik olarak silinmez. Artık gerekmediklerinde tüm `.opencode/images/` dizinini ya da tek bir oturum alt dizinini elle kaldırın (eski konuşmalardaki başvurular o zaman çözülmeyi bırakır); oturumsuz mesajlardan gelen görseller en üst düzeyde kaydedilir.
 
 > [!NOTE]
 > **`disabled_agents` yalnızca Slim kaydını atlar.** Aynı kimliğe sahip bir host ajanını (varsayılan: `observer`) silmez. Devre dışı bir ajanı birincil ajan olarak yeniden oluşturmak için host'taki `agent/<id>.md` dosyasında tam kayıtlı kimliği tanımlayın ve `opencode.json[c]` içine `agents.<id>.permissions` ekleyin. Markdown frontmatter aynı dizindeki JSON'dan sonra uygulanır ve son yerleşik tanım kazanır; onu bastırmak için son tanıma `disabled: true` koyun. `/reload` çalıştırın ve `/api/agent` ile doğrulayın.
@@ -681,7 +681,7 @@ Tam CLI, ön ayar etkinleştirme ve güncelleme akışı için
   </tr>
   <tr>
     <td colspan="2">
-      <b>Varsayılan Model:</b> <code>openai/gpt-6-luna</code> - <i>etkinleştirmek için görüntü yeteneği olan bir model ayarlayın</i>
+      <b>Varsayılan Model:</b> <i>Yok</i> - <i>etkinleştirmek için görüntü yeteneği olan bir model ayarlayın; <code>opencode-go</code> ön ayarı <code>opencode-go/mimo-v2.5</code> değerini ayarlar</i>
     </td>
   </tr>
   <tr>
@@ -789,7 +789,7 @@ Bu bölümü bir harita olarak kullanın: kurulumla başlayın, sonra ihtiyacın
 | **[Worktrees](docs/skills.md#worktrees)** | Yalıtılmış paralel ya da riskli kodlama işleri için `.slim/worktrees/` şeritlerini kullanın |
 | **[Preset Switching](docs/presets/preset-switching.md)** | Çalışma zamanında `/preset` ile ajan modeli ön ayarlarını değiştirin |
 | **[Interview](docs/interview.md)** | Kaba fikirleri tarayıcı tabanlı bir soru-cevap akışıyla yapılandırılmış bir markdown belirtimine dönüştürün, sonra `/implement` ile uygulayın |
-| **[Companion](docs/companion.md)** | Ayrıştırma, yardım ve tip bilgisi için yüzen pencere yardımcısı |
+| **[Companion](docs/companion.md)** | Çalışan ve etkin ajanları gösteren yüzen durum katmanı |
 
 ### ⚙️ Yapılandırma ve Referans
 
