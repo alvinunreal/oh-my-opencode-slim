@@ -230,8 +230,6 @@ export type V2ProfileRefreshResult =
       profiles: AgentRuntimeProfiles;
       projection: AgentModelProjection;
       bundle: SessionTeamBundle;
-      /** Resolved from the loader's fallback config, not a strict load. */
-      fallback: boolean;
     }
   | { ok: false; reason: string };
 
@@ -1651,9 +1649,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         chains,
         inheritance,
       };
-      const fallback = blockingWarnings.length > 0;
-      if (options?.detached)
-        return { ok: true, profiles, projection, bundle, fallback };
+      if (options?.detached) return { ok: true, profiles, projection, bundle };
       // Sidebar projection must land before the profiles are reported as
       // refreshed (the caller swaps only on an ok result).
       //
@@ -1701,7 +1697,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       publishChainGeneration(chains, freshRuntime, (name) =>
         runtime.hasModelSwitched(name),
       );
-      return { ok: true, profiles, projection, bundle, fallback };
+      return { ok: true, profiles, projection, bundle };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       log('[plugin] runtime profile refresh from disk failed', reason);

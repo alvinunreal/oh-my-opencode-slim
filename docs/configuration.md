@@ -261,8 +261,10 @@ Existing names outside that syntax remain selectable.
 The configured `preset` selects startup agent settings. With session routing
 enabled, `/preset <name>` applies resolved subagent inference settings to the
 current session, not the global default. The TUI manager also offers **Global
-default**, which writes configuration. Named session bindings survive restarts
-and remain pinned until reapplied; default-bound roots refresh on admission.
+default**, which writes configuration for sessions that have not yet bound.
+Root sessions save the effective default before their first prompt unless you
+already applied a preset. Those bindings survive configuration edits and
+restarts. To adopt an edited definition, run `/preset <name>` again.
 See [Preset Switching](presets/preset-switching.md) for scope and failure rules.
 
 `sessionPresetRouting: false` skips the binding store, session RPC and native

@@ -2293,7 +2293,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // Dropped on every profile refresh so a retired/added model is re-read.
       const modelCatalogCache: ModelImageCapabilityCache = {};
       let currentBundle: SessionTeamBundle | undefined;
-      let currentBundleFallback = false;
       let profilesRegistry: typeof finalizedRegistry;
       const runtimeProfilesNeeded =
         presetRoutingEnabled ||
@@ -2311,7 +2310,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 ok: true;
                 profiles: V2AgentRuntimeProfiles;
                 bundle: SessionTeamBundle;
-                fallback: boolean;
               }
             | { ok: false; reason: string }
           >)
@@ -2331,12 +2329,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             result.profiles,
           );
           currentBundle = { ...result.bundle, profiles };
-          currentBundleFallback = result.fallback;
           profilesRegistry = registryAtResolution;
-        } else {
-          // A rejected refresh keeps the last-good bundle; default roots must
-          // not adopt it while the live config is invalid.
-          currentBundleFallback = true;
         }
         return result;
       };
@@ -2356,7 +2349,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               throw new Error('Session team snapshot unavailable');
             return currentBundle;
           },
-          currentIsFallback: () => currentBundleFallback,
           named: async (presetName) => {
             await withTimeout(
               permissionSnapshotReadiness,
@@ -3235,9 +3227,13 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   // identity before classifying its owner; named native
                   // targets keep the no-read passthrough below.
                   if (!agentType && typeof args.task_id === 'string') {
-                    agentType =
-                      (await presets.ensureAdmission(args.task_id))?.identity
-                        .agent ?? '';
+                    const target = await presets.ensureAdmission(
+                      args.task_id,
+                      undefined,
+                      undefined,
+                      parentSessionID,
+                    );
+                    agentType = target?.identity.agent ?? '';
                   }
                   // Legacy configuration aliases do not own native agents.
                   // Even passthrough calls need a handoff to the wrapper.

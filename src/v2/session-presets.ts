@@ -119,7 +119,8 @@ export interface SessionPresetAdmissionIdentity {
  * internal cache map stays the single owner; there is no second cached
  * copy. `undefined` when the service is unavailable (reduced host without
  * storage/identity) or when the host reports the id as not found — the
- * advisory absence case; a historical unbound child yields
+ * advisory absence case. A continuation outside the expected parent also
+ * yields `undefined`; a historical unbound child yields
  * `{ record: undefined, identity }`.
  */
 export type SessionPresetAdmission = {
@@ -161,8 +162,6 @@ export function createSessionPresets(options: {
   session: V2Context['session'];
   directory: string;
   current: () => SessionTeamBundle;
-  /** True while `current` is not a valid live config (fallback or failed refresh); roots keep their snapshot. */
-  currentIsFallback?: () => boolean;
   named: (name: string) => Promise<SessionTeamBundle>;
 }) {
   const cache = new Map<string, SessionPresetRecord>();
@@ -338,39 +337,26 @@ export function createSessionPresets(options: {
     if (existing) {
       if (existing.parentID !== parentID)
         throw new Error('Session preset parent identity mismatch');
-      // A root on the live default follows strict config refreshes; a team
-      // applied by name, or a root during a fallback config, keeps its snapshot.
-      let bundle = existing.bundle;
-      if (
-        !parentID &&
-        existing.selection === 'default' &&
-        !options.currentIsFallback?.()
-      ) {
-        const live = options.current();
-        assertJSON(live);
-        bundle = JSON.parse(JSON.stringify(live));
-      }
-      const current = isDeepStrictEqual(existing.bundle, bundle)
-        ? existing
-        : { ...existing, bundle };
+      // 'default' records how the root was bound, not a live subscription.
+      // Only Apply replaces a bound root's team.
       if (
         explicitModel === true &&
-        (!current.explicitModel || !current.preserveModel)
+        (!existing.explicitModel || !existing.preserveModel)
       ) {
         return write(
           id,
-          { ...current, explicitModel: true, preserveModel: true },
+          { ...existing, explicitModel: true, preserveModel: true },
           signal,
         );
       }
       if (
         explicitModel === false &&
-        (current.explicitModel || current.preserveModel)
+        (existing.explicitModel || existing.preserveModel)
       ) {
-        const { preserveModel: _preserve, ...rest } = current;
+        const { preserveModel: _preserve, ...rest } = existing;
         return write(id, { ...rest, explicitModel: false }, signal);
       }
-      return current === existing ? existing : write(id, current, signal);
+      return existing;
     }
     if (parentID) {
       // Historical/host-created children have no proven launch snapshot.
@@ -415,6 +401,7 @@ export function createSessionPresets(options: {
     id: string,
     signal?: AbortSignal,
     explicitModel?: boolean,
+    expectedParentID?: string,
   ): Promise<SessionPresetAdmission | undefined> {
     check(signal);
     if (!available) return undefined;
@@ -422,6 +409,10 @@ export function createSessionPresets(options: {
       const info = await absentWhenUnknown(id);
       if (!info) return undefined;
       check(signal);
+      // A continuation probe is not a first turn or model selection for an
+      // unrelated session. Leave the refusal to the native executor.
+      if (expectedParentID !== undefined && info.parentID !== expectedParentID)
+        return undefined;
       const record = await ensureTransaction(id, signal, explicitModel, info);
       return { record, identity: admissionIdentity(info) };
     });
@@ -664,9 +655,14 @@ export function wrapSessionPresetSubagent(options: {
     const args = input as Record<string, unknown>;
     const existingID =
       typeof args.sessionID === 'string' ? args.sessionID : undefined;
-    const previous = existingID
-      ? await options.presets.ensureAdmission(existingID, context.signal)
-      : undefined;
+    const resume = (id: string, explicitModel?: boolean) =>
+      options.presets.ensureAdmission(
+        id,
+        context.signal,
+        explicitModel,
+        context.sessionID,
+      );
+    const previous = existingID ? await resume(existingID) : undefined;
     const retained = existingID
       ? options.effectiveBinding?.(existingID)
       : undefined;
@@ -691,12 +687,13 @@ export function wrapSessionPresetSubagent(options: {
     );
     // Unchanged teams retain manual model/fallback selections. Legacy and
     // different-agent continuations keep their existing admission behavior.
-    if (existingID && !changed && (admission.explicitModel || !sameAgent))
-      await options.presets.ensure(
-        existingID,
-        context.signal,
-        admission.explicitModel,
-      );
+    if (
+      existingID &&
+      previous &&
+      !changed &&
+      (admission.explicitModel || !sameAgent)
+    )
+      await resume(existingID, admission.explicitModel);
     options.presets.checkActive(context.signal);
     let adopted: SessionPresetRecord | undefined;
     let finishProfile: ((committed: boolean) => void) | undefined;
@@ -715,10 +712,7 @@ export function wrapSessionPresetSubagent(options: {
               if (existingID) {
                 if (update.sessionID !== existingID)
                   throw new Error('Subagent resume identity changed');
-                const current = await options.presets.ensureAdmission(
-                  existingID,
-                  context.signal,
-                );
+                const current = await resume(existingID);
                 if (changed && current?.record && !adopted) {
                   if (
                     current.identity.parentID !== context.sessionID ||
