@@ -147,8 +147,10 @@ the enhanced tool.
 
 ### Permissions
 
-The `webfetch` permission can be configured in the plugin's permission rules.
-See [Configuration](configuration.md) for details.
+Control `webfetch` per agent with a native `webfetch` action in
+`agents.<id>.permissions` in `opencode.json[c]`, for example
+`{ "action": "webfetch", "resource": "*", "effect": "deny" }`. See
+[Configuration](configuration.md#agent-permissions) for details.
 
 ## Registration
 

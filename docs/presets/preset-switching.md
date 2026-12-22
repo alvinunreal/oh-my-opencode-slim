@@ -121,8 +121,8 @@ pretending a global selection changed that project's effective default.
 The next same-agent continuation adopts the direct parent's changed team:
 model, variant, temperature, provider options and fallback chains. The child
 keeps its session ID and history. Apply alone sends no prompt and does not
-broadcast changes to children. Prompts, tools, permissions, skills and MCPs
-keep their existing configuration.
+broadcast changes to children. Prompts, tools and permissions keep their
+existing configuration.
 
 An explicit model or variant supplied to the continuation takes precedence
 over the preset default; an explicit model selection disables that child's
@@ -243,9 +243,9 @@ changed models.
 The `extends` field is resolved when the preset is applied. Presets support
 one parent only; multi-parent inheritance is not supported.
 
-Session selection does not apply `prompt`, `tools`, `permission`, `skills`,
-`mcps`, `description`, `displayName`, or marketplace activation. Those remain
-subject to the normal host configuration and agent-registry lifecycle.
+Session selection does not apply `prompt`, `tools`, native `permissions`,
+`description`, `displayName`, or marketplace activation. Those remain subject
+to the normal host configuration and agent-registry lifecycle.
 Choose the main session's model with OpenCode's native model controls.
 
 ## Startup Preset vs Runtime Switching

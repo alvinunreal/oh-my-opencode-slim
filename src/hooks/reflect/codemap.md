@@ -28,8 +28,8 @@ Implements a reflection hook that enables OpenCode to analyze repeated workflow 
 ### Command Execution Flow
 1. User invokes `/reflect` command with optional arguments
 2. `handleCommandExecuteBefore()` hook intercepts the execution
-3. Clears existing output parts
-4. Generates activation prompt using `activationPrompt()` helper:
+3. Checks the native Skill inventory; if `reflect` is absent, replaces the command with a missing-dependency notice and preserves attachments
+4. Clears text parts and generates activation prompt using `activationPrompt()` helper:
    - If focus argument provided: uses it as primary focus
    - If no focus: provides default focus about reviewing work broadly
    - Includes reflection requirements and evidence-based recommendations

@@ -10,14 +10,14 @@ The config system follows a layered architecture:
 
 - **Schema Layer**: Defines Zod schemas for all configuration objects (PluginConfig, AgentOverrideConfig, CouncilConfig, etc.) ensuring runtime validation and type safety
 - **Loader Layer**: Implements configuration discovery, merging, and environment variable interpolation across user and project scopes
-- **Utility Layer**: Provides helper functions for agent-specific configuration lookup and MCP permission resolution
+- **Utility Layer**: Provides helper functions for agent-specific configuration lookup and alias merging
 - **Runtime State**: Manages active preset state and derived runtime configuration across plugin re-initializations
 
 ### Design Patterns
 
 - **Factory Pattern**: `loadPluginConfig()` creates the merged configuration object
 - **Strategy Pattern**: Presets allow swapping entire agent configurations via `preset` field
-- **Decorator Pattern**: Agent overrides decorate default agent behavior with per-model, skill, and MCP restrictions
+- **Decorator Pattern**: Agent overrides decorate default agent behavior with per-model settings and display fields; native permissions apply from host config
 - **Singleton Pattern**: Runtime config and active preset state persist per project directory via the `RuntimeConfig` registry (`runtime.ts`)
 
 ### Key Abstractions
@@ -26,14 +26,13 @@ The config system follows a layered architecture:
 |-------------|---------|----------|
 | `PluginConfig` | Root configuration object with agents, presets, and feature flags | schema.ts |
 | `FeatureGates` | Frozen optional-subsystem projection; defaults to native and rejects a direct managed-mode seed | feature-gates.ts |
-| `AgentOverrideConfig` | Per-agent configuration (model, temperature, skills, MCPs) | schema.ts |
+| `AgentOverrideConfig` | Per-agent configuration (model, temperature, prompt, display settings) | schema.ts |
 | `CouncilConfig` | Multi-LLM council configuration with councillor presets and a default preset | council-schema.ts |
 | `MultiplexerConfig` | Unified pane management configuration (tmux/zellij) | schema.ts |
-| `AgentMcpPolicy` | Per-agent default MCP lists and wildcard/exclusion parsing | agent-mcps.ts |
-| `ListFilter` | Shared `"*"` / `"!name"` list splitter and predicate (agent skills/MCPs, multiplexer pane filter) | list-filter.ts |
+| `DEFAULT_AGENT_MCPS` | Built-in role default MCP access, projected as native `<mcp>_*` permission actions | agent-mcps.ts |
+| `ListFilter` | Shared `"*"` / `"!name"` list splitter and predicate (`autoinvoke_skills`, role MCP defaults, multiplexer pane filter) | list-filter.ts |
 | `ProviderModelIdSchema` | Zod schema enforcing `provider/model` ID format (provider segment excludes slashes/whitespace) | model-id-schema.ts |
 | Preset resolver | Preset normalization, layered merge (`mergePresetMaps`), and depth-first named-preset resolution (`resolvePresets` atomic, `PresetResolutionError` on unresolvable refs) | presets.ts |
-| `discoverProjectLocalSkillNames` | Current and ancestor `.opencode/skills` discovery from `SKILL.md` frontmatter names, symlink-confined to each location | project-skills.ts |
 | `getProjectConfigDirectories` | Shared `.opencode` walk from the filesystem root to the current directory, disabled by the host's project-config flag | loader.ts |
 | `isProjectConfigDisabled` | Shared host flag parsing for discovery and project preset actions | loader.ts |
 | `loadRawPluginConfigFromPath` | Shared layer validation for runtime and preset management, preserving editable preset syntax | loader.ts |
@@ -86,10 +85,10 @@ Agent-specific configuration lookup:
 2. Check config.agents[legacyAlias] (e.g., "explore" → "explorer")
 3. Return undefined if not found (use defaults)
 
-MCP permission resolution:
-1. Check agent override: config.agents[agentName]?.mcps
-2. Fall back to DEFAULT_AGENT_MCPS[agentName]
-3. Parse wildcard/exclusion syntax: ["*", "!context7"] → ["context7", "gh_grep"]
+Role MCP defaults:
+1. Resolve DEFAULT_AGENT_MCPS[canonical agent name] (councillor-<seat> uses councillor)
+2. Project each configured MCP server to a native `<mcp>_*` permission action
+3. Keep native `agents.<id>.permissions` rules; native `mcp.use` policies stay final
 ```
 
 ### Preset Resolution
@@ -159,12 +158,11 @@ This allows consumers to import directly from `src/config` rather than individua
 - `RuntimeConfig.reset(directory)`: Clear the singleton for a directory
 - `RuntimeConfig.captureHostConfig(opencodeConfig)`: Capture host-side config before the config hook mutates it
 - `setRuntimePreset(name)` / `getRuntimePreset()`: Runtime preset override (stale names clear it)
-- Derived getters: `plugin`, `preset`, `featureGates`, `agents()`, `agent(name)`, `disabledAgents`, `disabledTools`, `disabledSkills`, `disabledHooks`, `disabledCommands`, `customAgentNames`, `disabledMcps`, `imageRouting`, `multiplexer`, `backgroundJobs` (incl. `orchestratorWake`), `fallback`, `acpAgents`, `companion`, `council`, `updateCheckerEnabled`, `stripOrchestratorModel`, `setDefaultAgent`, `compactSidebar`, `modelArrays` (incl. councillor chains), `runtimeChains`, `primaryModel`, `smallModel()`, `hostAgent(name)`
+- Derived getters: `plugin`, `preset`, `featureGates`, `agents()`, `agent(name)`, `disabledAgents`, `disabledTools`, `disabledHooks`, `disabledCommands`, `customAgentNames`, `imageRouting`, `multiplexer`, `backgroundJobs` (incl. `orchestratorWake`), `fallback`, `acpAgents`, `companion`, `council`, `updateCheckerEnabled`, `stripOrchestratorModel`, `setDefaultAgent`, `compactSidebar`, `modelArrays` (incl. councillor chains), `runtimeChains`, `primaryModel`, `smallModel()`, `hostAgent(name)`
 
-### MCP Management
+### Role MCP Defaults
 
-- `DEFAULT_AGENT_MCPS` + `parseList` (agent-mcps.ts): Per-agent default MCP lists and wildcard/exclusion parsing
-- `getAgentMcpList(agentName, config?)`: Resolve effective MCP permissions for an agent
+- `DEFAULT_AGENT_MCPS` (agent-mcps.ts): Built-in role default MCP lists. The agent registry projects them as native `<mcp>_*` permission actions for configured servers; removed per-agent `mcps` selectors leave native `agents.<id>.permissions` rules and OpenCode `mcp.use` policies as the user controls
 
 ## Configuration Schema Overview
 
@@ -180,9 +178,7 @@ This allows consumers to import directly from `src/config` rather than individua
 - `presets`: Named preset groupings (map of presetName → AgentOverrideConfig)
 - `agents`: Per-agent overrides (map of agentName → AgentOverrideConfig)
 - `disabled_agents`: List of agents to disable
-- `disabled_mcps`: List of MCPs to disable
 - `disabled_tools`: Tool-level cold gate, including enhanced `webfetch`; its former root `webfetch.enabled` switch is removed
-- `disabled_skills`: List of skills to disable
 - `autoinvoke_skills`: Bundled skill `autoinvoke` control (`boolean`, `"*"` / `"!name"` list filter, or per-skill boolean map)
 - `disabled_hooks`: Optional interception, injection and observation switches. See [configuration](../../docs/configuration.md#hooks) for names and implications.
 - `disabled_commands`: List of slash commands to disable (`interview`, `implement`, `deepwork`, `reflect`, `loop`, `preset`)
@@ -201,8 +197,7 @@ This allows consumers to import directly from `src/config` rather than individua
 - `inheritModelFrom`: Explicitly inherit the current `session` model or the configured `orchestrator` model when `model` is omitted; supported for built-in and custom agents
 - `temperature`: Sampling temperature (0-2)
 - `variant`: Model variant identifier
-- `skills`: Skill allow/deny list ("*" = all, "!item" = exclude)
-- `mcps`: MCP allow/deny list ("*" = all, "!item" = exclude)
+- Per-agent `permission` removed: native `agents.<id>.permissions` rules in `opencode.json[c]` are the user controls (`skill` actions select Skill IDs, `<mcp>_*` actions select MCP namespaces); the old key refuses startup. Removed `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps` selectors are stripped with warnings; native `skill.use`/`mcp.use` policies remain global controls
 - `prompt`: Custom agent prompt override
 - `orchestratorPrompt`: Custom orchestrator prompt override
 - `options`: Provider-specific model options
@@ -227,8 +222,7 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ## Backward Compatibility
 
-- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning; the schema itself still rejects them
-- `legacy-preset-defaults.ts` removes only the empty Explorer MCP override matching the historical Librarian/Explorer preset pair before alias merging. Loader, doctor, and the effective preset catalog share the rule; files, root overrides, and other fields remain unchanged.
+- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `disabled_skills`, `disabled_mcps`, per-agent `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning. The removed per-agent `permission` field instead refuses startup. Native `skill.use`/`mcp.use` policies and `agents.<id>.permissions` rules replace the removed Skill/MCP controls; built-in role defaults, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings are retained.
 - Invalid `multiplexer` values disable pane management (`type: "none"`) with one diagnostic
 
 ## Error Handling
@@ -245,7 +239,6 @@ Configuration loading is tested via:
 - `src/config/loader.test.ts`: Config file discovery, parsing, merging, and validation
 - `src/config/schema.test.ts`: Schema validation and type inference
 - `src/config/utils.test.ts`: Agent configuration utilities
-- `src/config/agent-mcps.test.ts`: MCP permission resolution
 - `src/config/list-filter.test.ts`: Shared `"*"` / `"!name"` list predicate
 - `src/config/council-schema.test.ts`: Council configuration validation
 - `src/config/runtime.test.ts`: RuntimeConfig seeding, derived getters, preset state, and host capture

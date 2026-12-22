@@ -60,7 +60,7 @@ oh-my-opencode-slim은 OpenCode에서 여러 전문 에이전트의 작업을 �
 - **[폭넓은 사용자 지정](docs/configuration.md)** - 사용자 지정 에이전트,
   프롬프트 재정의, 에이전트별 스킬/MCP 권한 및
   [프로젝트 로컬 사용자 지정](docs/configuration.md)을 지원합니다.
-  도구, MCP, 에이전트, 스킬, 훅, 슬래시 명령을 전역 설정으로 비활성화할 수도 있습니다.
+  도구, 에이전트, 훅, 슬래시 명령을 전역 설정으로 비활성화할 수도 있으며, 스킬/MCP 전역 정책은 OpenCode 정책으로 설정합니다.
 - **[마켓플레이스 패키지](docs/marketplace.md)** - 커뮤니티 에이전트를 설치하고
   관리합니다. 패키지 변경은 OpenCode를 다시 로드한 뒤 적용됩니다.
 
@@ -93,11 +93,9 @@ oh-my-opencode-slim은 OpenCode에서 여러 전문 에이전트의 작업을 �
 
 다음 프롬프트를 복사해 대규모 언어 모델(LLM) 에이전트(Claude Code, AmpCode, Cursor 등)에 붙여 넣으세요:
 
-
 ```
 Install and configure oh-my-opencode-slim: https://raw.githubusercontent.com/alvinunreal/oh-my-opencode-slim/refs/heads/master/README.md
 ```
-
 
 ### 수동 설치
 
@@ -152,11 +150,13 @@ bun run build
    ```bash
    opencode auth login
    ```
+
 2. **OpenCode에서 사용할 수 있는 모델 목록을 새로고침하고 확인하세요**:
 
    ```bash
    opencode models
    ```
+
 3. **플러그인 설정 파일**인 `~/.config/opencode/oh-my-opencode-slim.json`을 여세요.
 
 4. **각 에이전트가 사용할 모델을 설정하세요.**
@@ -177,13 +177,13 @@ bun run build
   "preset": "openai",
   "presets": {
     "openai": {
-      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium", "skills": ["*"] },
-      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high", "skills": ["simplify"] },
-      "explorer": { "model": "openai/gpt-6-luna", "variant": "low", "skills": [] },
-      "designer": { "model": "openai/gpt-6-luna", "variant": "medium", "skills": [] },
-      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low", "skills": [] }
-    }
-  }
+      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium" },
+      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high" },
+      "explorer": { "model": "openai/gpt-6-luna", "variant": "low" },
+      "designer": { "model": "openai/gpt-6-luna", "variant": "medium" },
+      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low" },
+    },
+  },
 }
 ```
 
@@ -546,6 +546,7 @@ ping all agents
       <b>모델 가이드:</b> 에이전트가 스크린샷, 이미지, PDF 및 기타 시각 파일을 읽게 하려면 비전 지원 모델을 선택하세요.
     </td>
   </tr>
+
 </table>
 
 ---
@@ -574,10 +575,10 @@ ping all agents
 | <img src="img/skills/reflect.webp" width="120" alt="Reflect artifact"><br>[`reflect`](src/skills/reflect/SKILL.md) | 작업 과정에서 반복되는 불편을 재사용 가능한 스킬, 에이전트 또는 설정으로 해결 | `orchestrator` | `/reflect` |
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | 플러그인 설정 자체를 안전하게 구성하고 개선 | `orchestrator` | 설정 조정을 요청 |
 
-에이전트는 사용 권한을 부여받은 스킬만 활성화할 수 있습니다.
-`~/.config/opencode/oh-my-opencode-slim.json`의 에이전트별 `skills` 배열에서
-허용할 스킬을 지정하세요. 스킬 이름을 나열하거나, `"*"`로 전체를 허용하고
-`"!skill-name"`으로 특정 스킬을 제외할 수 있습니다.
+에이전트는 사용 권한을 부여받은 스킬만 활성화할 수 있습니다. 각 에이전트에는 기본
+역할 권한이 있으며, `opencode.json[c]`의 네이티브 `agents.<id>.permissions` 규칙(`action`은 `skill`)으로 조정하세요. 특정
+스킬을 전역으로 차단하려면 `opencode.json[c]`의 OpenCode `skill.use` 정책을
+사용하세요.
 
 자세한 내용은 **[스킬 문서](docs/skills.md)**를 참고하세요. 그림이 포함된 개요는
 **[ohmyopencodeslim.com/skills](https://ohmyopencodeslim.com/skills)**에서 볼 수 있습니다.
@@ -643,7 +644,7 @@ bunx oh-my-opencode-slim@latest companion install
 | **[백그라운드 오케스트레이션](docs/background-orchestration.md)** | 기본 백그라운드 서브에이전트 기능을 활용하는 작업 배정 중심의 Orchestrator 운영 방식 |
 | **[유지보수 가이드](docs/maintainers.md)** | 이슈 분류 규칙, 라벨 의미, 지원 요청 전달 경로, 저장소 유지보수 워크플로 |
 | **[스킬](docs/skills.md)** | `simplify`, `codemap`, `clonedeps`, `deepwork`, `verification-planning`, `reflect`, `worktrees`, `oh-my-opencode-slim` 등 번들 스킬 |
-| **[MCPs](docs/mcps.md)** | `context7`, `gh_grep` 및 에이전트별 MCP 권한 동작 방식 |
+| **[MCPs](docs/mcps.md)** | `context7`, `gh_grep` 및 네이티브 권한과 정책으로 에이전트별 MCP 접근을 제어하는 방법 |
 | **[도구](docs/tools.md)** | `webfetch`, LSP 도구, 코드 검색, 포매터 등 내장 도구 기능 |
 
 ---
@@ -655,6 +656,7 @@ bunx oh-my-opencode-slim@latest companion install
   <p><sub>병합된 모든 기여는 이 영역에 흔적을 남깁니다.</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+
 [![All Contributors](https://img.shields.io/badge/all_contributors-85-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>

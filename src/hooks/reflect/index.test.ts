@@ -4,7 +4,7 @@ import { createReflectCommandHook } from './index';
 
 describe('reflect command hook', () => {
   test('registers /reflect command when absent', () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     const config: Record<string, unknown> = {};
 
     hook.registerCommand(config);
@@ -19,7 +19,7 @@ describe('reflect command hook', () => {
   });
 
   test('does not overwrite existing /reflect command', () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     const existing = { template: 'custom', description: 'custom command' };
     const config: Record<string, unknown> = { command: { reflect: existing } };
 
@@ -29,7 +29,7 @@ describe('reflect command hook', () => {
   });
 
   test('does not handle an existing custom /reflect command', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     const existing = { template: 'custom', description: 'custom command' };
     hook.registerCommand({ command: { reflect: existing } });
     const output = { parts: [{ type: 'text', text: 'template' }] };
@@ -43,7 +43,7 @@ describe('reflect command hook', () => {
   });
 
   test('expands empty arguments into broad reflect activation prompt', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -60,7 +60,7 @@ describe('reflect command hook', () => {
   });
 
   test('expands arguments into focused reflect activation prompt', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const file = {
       type: 'file',
@@ -88,7 +88,7 @@ describe('reflect command hook', () => {
   });
 
   test('detects --sessions flag and activates session mode', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -122,7 +122,7 @@ describe('reflect command hook', () => {
   });
 
   test('parses --last N flag in session mode', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -140,7 +140,7 @@ describe('reflect command hook', () => {
   });
 
   test('caps --last at 100 in session mode', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -158,7 +158,7 @@ describe('reflect command hook', () => {
   });
 
   test('--sessions with focus text includes both session mode and custom focus', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -177,7 +177,7 @@ describe('reflect command hook', () => {
   });
 
   test('defaults to 50 sessions when --last is not provided', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -190,7 +190,7 @@ describe('reflect command hook', () => {
   });
 
   test('does not treat flag-like substrings inside words as flags', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -210,7 +210,7 @@ describe('reflect command hook', () => {
   });
 
   test('clamps --last 0 to at least one session', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -229,7 +229,7 @@ describe('reflect command hook', () => {
   test.each(['notes--last 20', '--last 20notes'])(
     'keeps non-token --last text in focus: %s',
     async (focus) => {
-      const hook = createReflectCommandHook();
+      const hook = createReflectCommandHook(async () => true);
       hook.registerCommand({});
       const output = { parts: [{ type: 'text', text: 'template' }] };
 
@@ -247,8 +247,25 @@ describe('reflect command hook', () => {
     },
   );
 
+  test('reports a missing native Skill without generating activation instructions', async () => {
+    const hook = createReflectCommandHook(async () => false);
+    hook.registerCommand({});
+    const attachment = { type: 'file', url: 'file:///fixture.txt' };
+    const output = { parts: [{ type: 'text', text: 'template' }, attachment] };
+
+    await hook.handleCommandExecuteBefore(
+      { command: 'reflect', sessionID: 's1', arguments: '--sessions' },
+      output,
+    );
+
+    expect(output.parts[0].text).toContain('no reflect Skill is available');
+    expect(output.parts[0].text).not.toContain('Use the reflect skill');
+    expect(output.parts[0].text).not.toContain('Session Reflection Mode:');
+    expect(output.parts[1]).toBe(attachment);
+  });
+
   test('ignores other commands', async () => {
-    const hook = createReflectCommandHook();
+    const hook = createReflectCommandHook(async () => true);
     hook.registerCommand({});
     const output = { parts: [{ type: 'text', text: 'template' }] };
 

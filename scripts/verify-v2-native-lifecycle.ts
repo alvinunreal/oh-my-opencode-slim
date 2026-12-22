@@ -442,7 +442,6 @@ function pluginConfig(mode: Mode) {
         ]),
       ),
     },
-    agents: { explorer: { permission: { read: 'ask' } } },
     ...(mode === 'default' ? {} : { backgroundJobs: { mode } }),
     tui: false,
     sidebar: false,
@@ -453,7 +452,6 @@ function pluginConfig(mode: Mode) {
     companion: { enabled: false },
     fallback: { enabled: false },
     multiplexer: { type: 'none' },
-    disabled_mcps: ['context7', 'gh_grep'],
     disabled_tools: [
       'webfetch',
       'acp_run',
@@ -492,7 +490,16 @@ function hostConfig(installed: string, model: Model) {
   return {
     model: 'capture/parent',
     default_agent: 'orchestrator',
+    agents: {
+      explorer: {
+        permissions: [{ action: 'read', resource: '*', effect: 'ask' }],
+      },
+    },
     plugins: [pathToFileURL(installed).href],
+    policies: [
+      { action: 'mcp.use', resource: 'context7', effect: 'deny' },
+      { action: 'mcp.use', resource: 'gh_grep', effect: 'deny' },
+    ],
     update: 'disable',
     share: 'disabled',
     snapshots: false,
@@ -908,6 +915,118 @@ function control(
   extra: RecordValue = {},
 ): Action {
   return { tool, input: { sessionID, ...extra } };
+}
+
+async function nativeAgentOwnership(
+  root: string,
+  installed: string,
+  model: Model,
+  results: Evidence[],
+) {
+  const disabled = ['observer', 'designer'];
+  const host = new Host(root, model);
+  await host.configure(installed, 'off', {
+    ...pluginConfig('off'),
+    disabled_agents: disabled,
+  });
+  const home = host.env.OPENCODE_CONFIG_DIR as string;
+  const directory = path.join(home, 'agent');
+  await mkdir(directory, { recursive: true });
+  const native = hostConfig(installed, model);
+  for (const suppress of [false, true]) {
+    await writeFile(
+      path.join(home, 'opencode.json'),
+      JSON.stringify({
+        ...native,
+        agents: {
+          ...native.agents,
+          ...Object.fromEntries(
+            disabled.map((name) => [
+              name,
+              {
+                disabled: suppress,
+                permissions: [
+                  { action: 'edit', resource: '*', effect: 'deny' },
+                ],
+              },
+            ]),
+          ),
+        },
+      }),
+    );
+    for (const name of disabled) {
+      await writeFile(
+        path.join(directory, `${name}.md`),
+        `---\ndescription: Native ${name}\n${suppress ? 'disabled: true\n' : ''}---\nNative prompt.\n`,
+      );
+    }
+    try {
+      await host.start();
+      await checkCase(
+        results,
+        suppress
+          ? 'off: last native definition suppresses both omitted Slim agents'
+          : 'off: same-name native definitions recreate omitted Slim agents as primary',
+        async () => {
+          await poll('native ownership plugin activation', async () => {
+            const plugins = await host.request<PluginInfo[]>('/api/plugin');
+            await writeFile(
+              path.join(host.root, 'plugins.json'),
+              JSON.stringify(plugins, null, 2),
+            );
+            const slim = plugins.find(({ id }) => id === 'oh-my-opencode-slim');
+            assert(slim?.state.status !== 'failed', JSON.stringify(slim));
+            return slim?.state.status === 'active' ? true : undefined;
+          });
+          const agents = await poll(
+            'native config and Slim roster',
+            async () => {
+              const list =
+                await host.request<
+                  Array<{
+                    id: string;
+                    mode: string;
+                    model?: unknown;
+                    permissions?: Array<{
+                      action: string;
+                      resource: string;
+                      effect: string;
+                    }>;
+                  }>
+                >('/api/agent');
+              await writeFile(
+                path.join(host.root, 'agents.json'),
+                JSON.stringify(list, null, 2),
+              );
+              // Do not accept a partially activated host as negative evidence.
+              return list.some(
+                (a) =>
+                  a.id === 'explorer' &&
+                  a.mode === 'subagent' &&
+                  a.permissions?.findLast(
+                    (rule) => rule.action === 'read' && rule.resource === '*',
+                  )?.effect === 'ask',
+              )
+                ? list
+                : undefined;
+            },
+          );
+          for (const name of disabled) {
+            const entry = agents.find((a) => a.id === name);
+            if (suppress) assert.equal(entry, undefined);
+            else {
+              assert.equal(entry?.mode, 'primary');
+              assert.equal(entry?.model, undefined);
+            }
+          }
+          assert.equal(agents.find((a) => a.id === 'fixer')?.mode, 'subagent');
+          return { agents: agents.map(({ id }) => id) };
+        },
+      );
+    } finally {
+      await host.stop();
+    }
+  }
 }
 
 async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
@@ -1665,8 +1784,8 @@ async function nativePromptFidelity(
   await host.configure(installed, 'off', {
     ...base,
     agents: {
-      orchestrator: { skills: [] },
-      explorer: { displayName: research, skills: [] },
+      orchestrator: { model: 'test/orchestrator' },
+      explorer: { displayName: research },
     },
   });
   const agentDir = path.join(root, 'config', 'opencode', 'agent');
@@ -1772,9 +1891,9 @@ async function councilAndObserver(
     ),
     image_routing: 'auto',
     agents: {
-      observer: { skills: [] },
-      council: { displayName: 'judge', skills: [] },
-      councillor: { skills: [] },
+      observer: {},
+      council: { displayName: 'judge' },
+      councillor: {},
     },
     council: {
       presets: {
@@ -2826,7 +2945,6 @@ async function retainedNativeExplore(
     ),
     agents: {
       explorer: {
-        ...base.agents.explorer,
         model: slimModels,
         temperature: slimTemperature,
       },
@@ -3481,6 +3599,14 @@ async function main() {
         2,
       ),
     );
+    if (options.modes.includes('off')) {
+      await nativeAgentOwnership(
+        path.join(root, 'native-agents'),
+        installed,
+        model,
+        results,
+      );
+    }
     for (const mode of options.modes) {
       const host = new Host(path.join(root, mode), model);
       hosts.push(host);

@@ -340,8 +340,8 @@ inside that pane).
 }
 ```
 
-Filter which subagents get a pane with `agents`, using the same `"*"` /
-`"!name"` list syntax as agent `skills` and `mcps`:
+Filter which subagents get a pane with `agents`, using `"*"` / `"!name"` list
+syntax:
 
 ```jsonc
 {
@@ -363,7 +363,7 @@ child session; only its pane is skipped. Restart the OpenCode TUI after changing
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `type` | string | `"none"` | `"auto"`, `"tmux"`, `"zellij"`, `"herdr"`, `"rex"`, `"cmux-tui"`, `"kitty"`, `"wezterm"`, `"orca"`, or `"none"` |
-| `agents` | string[] | `["*"]` | Which subagents get a pane, using the same `"*"` / `"!name"` list syntax as agent `skills` and `mcps`: `["*"]` opens a pane for every child, `["*", "!explorer"]` opens one for every child except the excluded names, and `["oracle", "fixer"]` opens one only for the listed names. A filtered-out subagent still runs normally — only its pane is skipped |
+| `agents` | string[] | `["*"]` | Which subagents get a pane, using `"*"` / `"!name"` list syntax: `["*"]` opens a pane for every child, `["*", "!explorer"]` opens one for every child except the excluded names, and `["oracle", "fixer"]` opens one only for the listed names. A filtered-out subagent still runs normally — only its pane is skipped |
 | `layout` | string | `"main-vertical"` | Layout preset: `main-vertical`, `main-horizontal`, `tiled`, `even-horizontal`, `even-vertical`. Each adapter maps it to its nearest native expression; cmux-tui ignores it, Orca uses split direction only, and Rex uses split direction and percentage (see [Layouts](#layouts)). Legacy Herdr builds an agent area for both `main-*` layouts and re-equalizes only its agent panes after each spawn/close; Herdr Desktop ignores it |
 | `main_pane_size` | number | `60` | Main pane size percentage (`20`–`80`). Applied by tmux for the `main-*` layouts, and by Zellij 0.45.0+ (first `main-vertical` split, approximate), legacy Herdr (first agent-area split; subsequent agent panes are re-equalized), WezTerm (first agent split), and Rex (each parent split uses `100 - main_pane_size` as the new-pane percentage); ignored by Herdr Desktop, kitty, cmux-tui, and Orca |
 | `equalize_panes` | boolean | `true` | Herdr only: after each spawn and agent-pane close, equalize the `main-*` agent panes and re-assert the main pane's `main_pane_size` share through Herdr's socket API. Set `false` to keep manual pane sizes |

@@ -23,6 +23,7 @@ import { retryMarketplaceLeases } from './lease.js';
 import type { MarketplaceRegistryDownload } from './registry-client.js';
 import { MarketplaceRegistryClient } from './registry-client.js';
 import type { MarketplacePackageBundle } from './schemas.js';
+import type { MarketplaceNativeInventory } from './skills.js';
 import {
   type MarketplaceReloadRequest,
   type MarketplaceRuntimeStatus,
@@ -47,7 +48,7 @@ export interface MarketplaceServiceOptions
   getLivePackages?: () => readonly MarketplaceLivePackage[] | undefined;
   getDesiredState?: (
     inspection: MarketplaceStoreInspection,
-    availableSkillNames?: readonly string[],
+    inventory?: MarketplaceNativeInventory,
   ) => MarketplaceDesiredState;
   getPresetOverride?: () => string | undefined;
 }
@@ -216,22 +217,22 @@ export class MarketplaceService {
       : this.store.verifyAll();
   }
 
-  status(availableSkillNames?: readonly string[]): MarketplaceRuntimeStatus {
-    return readMarketplaceRuntimeStatus(this.statusInput(availableSkillNames));
+  status(inventory?: MarketplaceNativeInventory): MarketplaceRuntimeStatus {
+    return readMarketplaceRuntimeStatus(this.statusInput(inventory));
   }
 
   requestReload(
-    availableSkillNames?: readonly string[],
+    inventory?: MarketplaceNativeInventory,
   ): MarketplaceReloadRequest {
-    return requestMarketplaceReload(this.statusInput(availableSkillNames));
+    return requestMarketplaceReload(this.statusInput(inventory));
   }
 
   private statusInput(
-    availableSkillNames?: readonly string[],
+    inventory?: MarketplaceNativeInventory,
   ): Parameters<typeof readMarketplaceRuntimeStatus>[0] {
     const livePackages = this.getLivePackages?.();
     const inspection = this.store.inspectAll();
-    const desired = this.readDesiredPackages(inspection, availableSkillNames);
+    const desired = this.readDesiredPackages(inspection, inventory);
     const presetOverride = this.getPresetOverride?.();
     return {
       directory: this.projectDir,
@@ -253,11 +254,11 @@ export class MarketplaceService {
 
   private readDesiredPackages(
     inspection: MarketplaceStoreInspection,
-    availableSkillNames?: readonly string[],
+    inventory?: MarketplaceNativeInventory,
   ): MarketplaceDesiredState | undefined {
     if (!this.getDesiredState) return undefined;
     try {
-      return this.getDesiredState(inspection, availableSkillNames);
+      return this.getDesiredState(inspection, inventory);
     } catch (error) {
       return {
         packageIds: [],

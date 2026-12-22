@@ -11,7 +11,11 @@
  * alive for a live per-session enable; the latter removes the hook entirely).
  */
 import { isRecord } from '../utils/guards';
-import { AgentOverrideConfigSchema, type BackgroundJobsMode } from './schema';
+import {
+  AgentOverrideConfigSchema,
+  type BackgroundJobsMode,
+  PresetAgentsSchema,
+} from './schema';
 
 /** Structural slice of the plugin config the gates depend on. */
 export interface FeatureGateConfig {
@@ -74,11 +78,28 @@ export function validateExplicitHostConfig(
       `${source}${path}.subagents was removed. Use native subagent rules in agents.<id>.permissions in opencode.json[c], remove the old key, then run /reload.`,
     );
   };
+  const rejectPermission = (agents: unknown, path: string) => {
+    if (!isRecord(agents)) return;
+    for (const [name, override] of Object.entries(agents)) {
+      if (isRecord(override) && Object.hasOwn(override, 'permission')) {
+        throw new UnsupportedHostConfigError(
+          `${source}${path}.${name}.permission was removed. Use native agents.<id>.permissions in opencode.json[c], remove the old key, then run /reload.`,
+        );
+      }
+    }
+  };
+  rejectPermission(config.agents, 'agents');
   const root = retiredSubagentScope(config.agents);
   if (root !== undefined) rejectScope(`agents.${root}`);
   if (isRecord(config.presets)) {
     for (const [name, preset] of Object.entries(config.presets)) {
       if (!isRecord(preset)) continue;
+      if (!PresetAgentsSchema.safeParse(preset.agents).success) {
+        rejectPermission(preset, `presets.${name}`);
+      }
+      if (!AgentOverrideConfigSchema.safeParse(preset.agents).success) {
+        rejectPermission(preset.agents, `presets.${name}.agents`);
+      }
       const flat = retiredSubagentScope(preset);
       if (flat !== undefined) rejectScope(`presets.${name}.${flat}`);
       const wrapped = retiredSubagentScope(preset.agents);
