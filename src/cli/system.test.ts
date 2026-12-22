@@ -68,3 +68,37 @@ test('prefers an unknown preview on PATH over another supported host', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform !== 'win32')(
+  'finds an npm shim under a user folder whose name contains a space',
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opencode system test-'));
+    try {
+      const appData = join(dir, 'AppData', 'Roaming');
+      const npm = join(appData, 'npm');
+      const opencode = join(npm, 'opencode.cmd');
+      mkdirSync(npm, { recursive: true });
+      writeFileSync(opencode, '@echo opencode v2.6.0\r\n');
+      // Not spread from process.env, where PATH can be spelled `Path`.
+      const { SystemRoot } = process.env;
+      const environment = { SystemRoot, HOME: dir, LOCALAPPDATA: dir };
+      const system32 = `${SystemRoot}\\System32`;
+      const found = { path: opencode, version: 'opencode v2.6.0' };
+
+      // On PATH.
+      expect(
+        findOpenCode({
+          ...environment,
+          APPDATA: dir,
+          PATH: `${npm};${system32}`,
+        }),
+      ).toEqual(found);
+      // Not on PATH, only in npm's default folder.
+      expect(
+        findOpenCode({ ...environment, APPDATA: appData, PATH: system32 }),
+      ).toEqual(found);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

@@ -33,12 +33,10 @@ function resolvePathCommand(
       return null;
     }
 
-    // On Windows, prefer executable shims (.cmd, .exe, .ps1) over the
+    // On Windows, prefer executable shims (.cmd, .exe, .bat) over the
     // extensionless npm wrapper that Node cannot spawn directly.
     if (isWindows) {
-      const executable = lines.find((line) =>
-        /\.(cmd|exe|ps1|bat)$/i.test(line),
-      );
+      const executable = lines.find((line) => /\.(cmd|exe|bat)$/i.test(line));
       return executable ?? lines[0];
     }
 
@@ -60,7 +58,6 @@ function getOpenCodePaths(
     ? [
         // npm global shims (created as .cmd on Windows)
         `${appData}\\npm\\opencode.cmd`,
-        `${appData}\\npm\\opencode.ps1`,
         // pnpm global
         `${localAppData}\\pnpm\\opencode.cmd`,
         // Yarn global
@@ -125,12 +122,15 @@ export function findOpenCode(
   let unsupported: { path: string; version: string } | undefined;
   for (const path of new Set(paths)) {
     if (!path) continue;
+    const shell = process.platform === 'win32' && !/\.exe$/i.test(path);
     try {
-      const result = spawnSync(path, ['--version'], {
+      // cmd.exe cuts an unquoted command at its first space, as in
+      // C:\Users\First Last\AppData\Roaming\npm\opencode.cmd.
+      const result = spawnSync(shell ? `"${path}"` : path, ['--version'], {
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'ignore'],
         env: environment,
-        shell: process.platform === 'win32' && !/\.exe$/i.test(path),
+        shell,
         timeout: VERSION_COMMAND_TIMEOUT_MS,
       });
       if (result.status === 0) {
