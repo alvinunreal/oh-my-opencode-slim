@@ -1110,44 +1110,55 @@ export class ForegroundFallbackManager {
     }
   }
 
-  private async scheduleContinue(
+  private primaryFor(
     sessionID: string,
-    primary: PrimaryAttempt | undefined,
     epoch: TurnEpoch,
+    agent: string | undefined,
+    model: ChainEntry | undefined,
+  ) {
+    const primary = this.primaryAttempts.get(sessionID);
+    if (
+      primary?.epoch === epoch &&
+      this.sameAgentOwner(primary.agent, agent) &&
+      sameEntry(primary.model, model)
+    )
+      return primary;
+  }
+
+  private async preparePrimaryFailure(
+    sessionID: string,
+    primary: PrimaryAttempt,
+    failure: Failure,
     attempt: number | undefined,
     terminal?: string,
   ): Promise<'retry' | 'leave' | undefined> {
     const native = this.nativeContinue;
     if (!native) return;
+    const filtered = failure.type === 'provider.content-filter';
     try {
       const [previous, history] = await Promise.all([
-        this.continueBalance(sessionID),
+        filtered ? this.continueBalance(sessionID) : undefined,
         native.session.context({ sessionID }),
       ]);
+      // Summaries share the retry hook, and selection events can lag storage.
       if (
-        !this.isCurrentTurn(sessionID, epoch) ||
         compacting(history) ||
+        !(await this.verifyContinueSelection(sessionID, primary)) ||
+        !this.isCurrentTurn(sessionID, primary.epoch) ||
+        primary.selectionChanged ||
+        this.primaryAttempts.get(sessionID) !== primary ||
+        this.pendingContinues.get(sessionID)?.primary === primary ||
         (terminal &&
           previous?.messageID === terminal &&
-          previous.attempt === attempt) ||
-        primary?.selectionChanged ||
-        (primary && this.primaryAttempts.get(sessionID) !== primary)
+          previous.attempt === attempt)
       )
         return 'leave';
-      if (previous?.used === 2) return;
+      if (!terminal) primary.retryOffered = true;
+      if (!filtered || previous?.used === 2) return;
       if (
-        !primary ||
         typeof attempt !== 'number' ||
         !Number.isSafeInteger(attempt) ||
         attempt < 1 ||
-        this.pendingContinues.get(sessionID)?.primary === primary ||
-        !this.canContinue(sessionID, primary)
-      )
-        return 'leave';
-      if (
-        !(await this.verifyContinueSelection(sessionID, primary)) ||
-        this.primaryAttempts.get(sessionID) !== primary ||
-        this.pendingContinues.get(sessionID)?.primary === primary ||
         !this.canContinue(sessionID, primary)
       )
         return 'leave';
@@ -1194,7 +1205,7 @@ export class ForegroundFallbackManager {
       )
         this.pendingContinues.delete(sessionID);
       log(
-        '[foreground-fallback] could not prepare content-filter retry',
+        '[foreground-fallback] could not confirm primary failure',
         stringifyError(error),
       );
       return 'leave';
@@ -2499,7 +2510,8 @@ export class ForegroundFallbackManager {
       void this.refusalOutcome(sessionID, step, failure);
       return;
     }
-    const primary = this.primaryAttempts.get(sessionID);
+    const primary =
+      step && this.primaryFor(sessionID, step.epoch, step.agent, step.model);
     const mode = this.interventionMode(sessionID);
     if (
       mode &&
@@ -2509,9 +2521,6 @@ export class ForegroundFallbackManager {
       primary?.attempt !== undefined &&
       !primary.retryOffered &&
       !primary.selectionChanged &&
-      primary.epoch === step.epoch &&
-      this.sameAgentOwner(primary.agent, step.agent) &&
-      sameEntry(primary.model, step.model) &&
       this.isCurrentTurn(sessionID, step.epoch) &&
       failure.scope &&
       (mode !== 'explicit' || failure.explicitAdvance)
@@ -2992,28 +3001,22 @@ export class ForegroundFallbackManager {
     const effective = fromNativeModel(event.model);
     const epoch = this.epochFor(sessionID);
     const hint = normalizeAgentHint(event.agent);
-    const observed = this.primaryAttempts.get(sessionID);
-    const primary =
-      observed?.epoch === epoch &&
-      this.sameAgentOwner(observed.agent, hint) &&
-      sameEntry(observed.model, effective)
-        ? observed
-        : undefined;
+    const primary = this.primaryFor(sessionID, epoch, hint, effective);
+    if (this.nativeContinue && !primary) return;
     // A concurrent summary has its own counter, not the next primary retry.
     if (primary?.attempt !== undefined && event.attempt !== primary.attempt + 1)
       return;
     let failover = false;
     try {
-      if (primary) primary.retryOffered = true;
       if (hint) this.acceptAgent(sessionID, hint);
       const policy = this.hydratePolicy(sessionID);
       if (policy && (!(await policy) || !this.isCurrentTurn(sessionID, epoch)))
         return;
-      if (failure.type === 'provider.content-filter') {
-        const continuation = await this.scheduleContinue(
+      if (primary) {
+        const continuation = await this.preparePrimaryFailure(
           sessionID,
           primary,
-          epoch,
+          failure,
           event.attempt,
         );
         if (continuation === 'retry')
@@ -3023,17 +3026,6 @@ export class ForegroundFallbackManager {
       const mode = this.interventionMode(sessionID);
       if (!mode || this.inProgress.has(sessionID)) return;
       const selection = primary?.selection ?? effective;
-      if (
-        primary &&
-        !sameEntry(selection, effective) &&
-        (primary.selectionChanged ||
-          !(await this.verifyContinueSelection(sessionID, primary)) ||
-          primary.selectionChanged ||
-          this.primaryAttempts.get(sessionID) !== primary ||
-          this.inProgress.has(sessionID) ||
-          !this.isCurrentTurn(sessionID, epoch))
-      )
-        return;
       const { id: from, variant } = selection;
       const operational = mode === 'explicit';
       const restored = this.restoredFrom.get(sessionID);
@@ -3465,31 +3457,23 @@ export class ForegroundFallbackManager {
     failure: Failure,
   ): Promise<string | undefined> {
     const epoch = step.epoch;
+    const primary = this.primaryFor(sessionID, epoch, step.agent, step.model);
     const policy = this.hydratePolicy(sessionID);
     if ((policy && !(await policy)) || !this.isCurrentTurn(sessionID, epoch))
       return;
-    const observed = this.primaryAttempts.get(sessionID);
-    const primary =
-      observed?.epoch === epoch &&
-      this.sameAgentOwner(observed.agent, step.agent) &&
-      sameEntry(observed.model, step.model)
-        ? observed
-        : undefined;
-    if (
-      this.nativeContinue &&
-      step.model &&
-      failure.type === 'provider.content-filter'
-    ) {
-      const continuation = await this.scheduleContinue(
+    // No-route is anchored to the execution before a primary request exists.
+    if (this.nativeContinue && failure.type !== 'provider.no-route') {
+      if (!primary) return;
+      const continuation = await this.preparePrimaryFailure(
         sessionID,
         primary,
-        epoch,
-        (primary?.attempt ?? 0) + 1,
+        failure,
+        (primary.attempt ?? 0) + 1,
         step.assistantMessageID,
       );
       if (!this.isCurrentTurn(sessionID, epoch) || continuation === 'leave')
         return;
-      if (continuation === 'retry') return step.model.id;
+      if (continuation === 'retry') return primary.model.id;
     }
     const mode = this.interventionMode(sessionID);
     if (!mode) return;

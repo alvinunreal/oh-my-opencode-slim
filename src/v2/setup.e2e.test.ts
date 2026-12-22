@@ -1355,14 +1355,26 @@ describe('createV2Setup e2e', () => {
         ),
       ).rejects.toThrow('location mismatch');
       expect(calls.retryHookCb).toBeFunction();
-      const retry = async (sessionID: string, providerID: string, id: string) =>
-        calls.retryHookCb?.({
-          sessionID,
-          agent: 'explorer',
-          model: { providerID, id },
+      const retry = async (
+        sessionID: string,
+        providerID: string,
+        id: string,
+      ) => {
+        const model = identities.get(sessionID).model;
+        expect(model).toMatchObject({ providerID, id });
+        const request = { sessionID, agent: 'explorer', model };
+        await calls.contextHookCb?.({
+          ...request,
+          messages: [],
+          system: [],
+          tools: {},
+        });
+        await calls.retryHookCb?.({
+          ...request,
           error: { message: 'quota exceeded' },
           decision: { retry: true },
         });
+      };
       const launch = async (
         callID: string,
         parentID: string,
@@ -2531,6 +2543,7 @@ describe('createV2Setup e2e', () => {
       );
       await harness.recreate();
       await harness.exhaust();
+      await harness.primary(harness.childID);
       await harness.retry({
         error: { type: 'provider.content-filter', message: 'content filter' },
         decision: { retry: false },
@@ -2552,6 +2565,7 @@ describe('createV2Setup e2e', () => {
       'q/backup',
     ]);
     try {
+      await harness.primary(harness.childID);
       for (const body of [
         '{"error":{"message":"401 Unauthorized"}}',
         'HTTP/1.1 401 Unauthorized',
@@ -2576,6 +2590,7 @@ describe('createV2Setup e2e', () => {
         decision: { retry: true },
       });
       await harness.expectAdvance({ providerID: 'p', id: 'paid' }, 2);
+      await harness.primary(harness.childID);
       const incomplete = {
         type: 'provider.invalid-output',
         message: 'OpenAI Chat stream ended without finish_reason',
@@ -2614,6 +2629,7 @@ describe('createV2Setup e2e', () => {
           sessionID: 'root',
           error: { type: 'provider.transport', message: 'socket hang up' },
         };
+        await harness.primary('root');
         await harness.retry({ ...rootError, decision: { retry: true } });
         expect(harness.switches).toEqual([]);
         await harness.writeConfig(false);
@@ -2645,6 +2661,7 @@ describe('createV2Setup e2e', () => {
         });
         await harness.admit(sessionID);
         await harness.exhaust(sessionID);
+        await harness.primary(sessionID);
         await harness.retry({
           sessionID,
           error: { type: 'provider.content-filter', message: 'blocked' },
@@ -2792,6 +2809,7 @@ describe('createV2Setup e2e', () => {
       // Recreate the plugin with the same storage and native identities, and
       // fail again before any prompt admission reloads per-session state.
       await harness.recreate();
+      await harness.primary(childID);
       harness.history.set(childID, [{ type: 'compaction', status: 'running' }]);
       const summary = await harness.retry({ error: http, attempt: 2 });
       expect(harness.switches).toHaveLength(1);
@@ -3107,6 +3125,8 @@ describe('createV2Setup e2e', () => {
         id: 'model',
         variant: 'low',
       };
+      await harness.exhaust();
+      await harness.primary(harness.childID);
       await harness.retry({
         error: { type: 'provider.content-filter', message: 'content filter' },
         decision: { retry: true },
@@ -3121,19 +3141,20 @@ describe('createV2Setup e2e', () => {
       const manual = { providerID: 'p', id: 'manual' };
       harness.identities.get('root').model = manual;
       // The retry hook can run before the event pump delivers the selection.
-      await harness.retry({
+      const decision = await harness.retry({
         sessionID: 'root',
         model,
         attempt: 2,
         error: { type: 'provider.content-filter', message: 'blocked' },
       });
-      expect(harness.identities.get('root').model).toEqual(manual);
-      expect(harness.switches).toEqual([]);
       harness.events.push({
         type: 'session.model.selected',
         data: { sessionID: 'root', model: manual },
       });
       await harness.events.drained();
+      expect(decision).toEqual({ retry: false });
+      expect(harness.identities.get('root').model).toEqual(manual);
+      expect(harness.switches).toEqual([]);
     } finally {
       await harness.dispose();
     }
@@ -7481,33 +7502,27 @@ describe('createV2Setup e2e', () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
 
     const switchCalls: unknown[] = [];
-    let switchHoldPromise: Promise<void> | undefined;
+    const switching = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    ctx.session.context = async () => [];
     ctx.session.switchModel = async (input) => {
       switchCalls.push(input);
-      if (switchHoldPromise) {
-        await switchHoldPromise;
-      }
+      switching.resolve();
+      await hold.promise;
     };
 
     const sid = 'ses_intent_race';
-    let admissionAwaitingResolve: () => void = () => {};
-    const admissionAwaiting = new Promise<void>((resolve) => {
-      admissionAwaitingResolve = resolve;
-    });
-    const { promise: admissionRelease, reject: rejectAdmission } =
-      Promise.withResolvers<void>();
-
-    const originalSessionGet = ctx.session.get;
-    ctx.session.get = async (input: { sessionID: string }) => {
-      if (input.sessionID === sid) {
-        admissionAwaitingResolve();
-        await admissionRelease;
-      }
-      return originalSessionGet(input);
+    const route = {
+      sessionID: sid,
+      agent: 'orchestrator',
+      model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
     };
+    const request = { ...route, error: { message: 'rate limit' } };
+    const primary = () =>
+      calls.contextHookCb?.({ ...route, messages: [], system: [], tools: {} });
+    const admission = Promise.withResolvers<void>();
 
     const cleanup = await createV2Setup()(ctx);
-    let releaseSwitch: () => void = () => {};
     try {
       const retryHook = calls.retryHookCb;
       if (!retryHook) throw new Error('retry hook not registered');
@@ -7515,36 +7530,19 @@ describe('createV2Setup e2e', () => {
       if (!promptHook) throw new Error('prompt hook not registered');
 
       // 1. First failure on non-head model: absorbs 1 host retry per maxRetries: 1
-      const absorbDecision = { retry: true, delay: 500 };
-      const absorbEvent = {
-        sessionID: sid,
-        agent: 'orchestrator',
-        model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
-        error: { message: 'rate limit' },
-        decision: absorbDecision,
-      };
+      await primary();
+      const absorbEvent = { ...request, decision: { retry: true, delay: 500 } };
       await retryHook(absorbEvent);
       expect(switchCalls).toHaveLength(0);
-      expect(absorbDecision).toEqual({ retry: true, delay: 500 });
+      expect(absorbEvent.decision).toEqual({ retry: true, delay: 500 });
 
-      // 2. Second failure: budget absorbed, selects fallback model (openai/gpt-4o) and calls switchModel
-      const { promise: holdPromise, resolve: resolver } =
-        Promise.withResolvers<void>();
-      releaseSwitch = resolver;
-      switchHoldPromise = holdPromise;
-
-      const oldSwitchDecision = { retry: false };
-      const oldSwitchEvent = {
-        sessionID: sid,
-        agent: 'orchestrator',
-        model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
-        error: { message: 'rate limit' },
-        decision: oldSwitchDecision,
-      };
+      // 2. Second failure: budget absorbed, calls switchModel.
+      await primary();
+      const oldSwitchEvent = { ...request, decision: { retry: false } };
       const retryPromise = retryHook(oldSwitchEvent);
 
       // Verify switchModel was called and is currently in flight
-      for (let i = 0; i < 5; i++) await Promise.resolve();
+      await switching.promise;
       expect(switchCalls).toHaveLength(1);
       expect(switchCalls[0]).toEqual({
         sessionID: sid,
@@ -7552,6 +7550,13 @@ describe('createV2Setup e2e', () => {
       });
 
       // 3. A native prompt hook arrives with UNKNOWN agent/model before context
+      const entered = Promise.withResolvers<void>();
+      const originalSessionGet = ctx.session.get;
+      ctx.session.get = async (input) => {
+        entered.resolve();
+        await admission.promise;
+        return originalSessionGet(input);
+      };
       const promptPromise = promptHook({
         sessionID: sid,
         messageID: 'msg_prompt_user_1',
@@ -7561,32 +7566,27 @@ describe('createV2Setup e2e', () => {
       // Wait until the prompt hook enters sessionPresets.ensureAdmission -> session.get,
       // proving that the first-line bridge.observePromptIntent has ALREADY executed
       // synchronously before the permission/profile/admission await.
-      await admissionAwaiting;
+      await entered.promise;
 
       // 4. Now release the OLD host switch while prompt hook is still held in admission await
-      releaseSwitch();
+      hold.resolve();
       await retryPromise;
 
       // The old switch must be suppressed: decision is NOT mutated to retry
-      expect(oldSwitchDecision).toEqual({ retry: false });
+      expect(oldSwitchEvent.decision).toEqual({ retry: false });
 
       // 5. Fail the prompt admission (e.g. permission check or profile failure)
-      rejectAdmission(new Error('admission refused: permission denied'));
+      admission.reject(new Error('admission refused: permission denied'));
       await expect(promptPromise).rejects.toThrow(
         'admission refused: permission denied',
       );
+      ctx.session.get = originalSessionGet;
 
       // 6. Because admission failed, message.updated was never emitted and retry budget was NOT reset.
       // Subsequent actual retry must SWITCH to fallback model rather than re-absorbing a fresh budget.
-      switchHoldPromise = undefined;
+      await primary();
       const subsequentDecision = { retry: true, delay: 500 };
-      const subsequentEvent = {
-        sessionID: sid,
-        agent: 'orchestrator',
-        model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
-        error: { message: 'rate limit' },
-        decision: subsequentDecision,
-      };
+      const subsequentEvent = { ...request, decision: subsequentDecision };
       await retryHook(subsequentEvent);
 
       expect(switchCalls).toHaveLength(2);
@@ -7594,12 +7594,10 @@ describe('createV2Setup e2e', () => {
         sessionID: sid,
         model: { providerID: 'openai', id: 'gpt-4o' },
       });
-      expect(subsequentDecision).toEqual({ retry: true, delay: 500 });
+      expect(subsequentEvent.decision).toEqual({ retry: true, delay: 500 });
     } finally {
-      releaseSwitch();
-      try {
-        rejectAdmission(new Error('cleanup'));
-      } catch {}
+      hold.resolve();
+      admission.resolve();
       await cleanup();
     }
   });
