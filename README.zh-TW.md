@@ -178,8 +178,6 @@ bun run build
    opencode models
    ```
 
-   在 OpenCode v2 上請改用 `opencode models`。
-
 3. **開啟你的外掛設定檔** `~/.config/opencode/oh-my-opencode-slim.json`
 
 4. **更新你想為每個代理使用的模型**

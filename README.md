@@ -184,8 +184,6 @@ Then:
    opencode models
    ```
 
-   On OpenCode v2, use `opencode models` instead.
-
 3. **Open your plugin config** at `~/.config/opencode/oh-my-opencode-slim.json`
 
 4. **Update the models you want for each agent**
