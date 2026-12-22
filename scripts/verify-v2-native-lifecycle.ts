@@ -52,6 +52,11 @@ type ModelRequest = {
 type Action =
   | { text: string; hold?: string; finish?: string }
   | { tool: string; input: RecordValue; hold?: string };
+type PermissionRule = {
+  action: string;
+  resource: string;
+  effect: 'allow' | 'ask' | 'deny';
+};
 type Plan = { id: string; actions: Action[]; index: number };
 type Evidence = {
   name: string;
@@ -235,6 +240,32 @@ function toolText(messages: Message[], tool: string) {
   return toolParts(messages, tool)
     .map((part) => JSON.stringify(part.state))
     .join('\n');
+}
+
+function assertVisionImageRead(model: Model, plan: string, label: string) {
+  const id = plan.slice(9, -1);
+  const requests = model.requests.filter((entry) => entry.plan === id);
+  const initial = requests.find(({ index }) => index === 0);
+  assert(initial, `${label} did not start`);
+  const tools = (initial.body.tools ?? []).map((tool) => tool.function?.name);
+  assert(tools.includes('read'), `${label} did not receive the read tool`);
+  assert(
+    !tools.some(
+      (name) =>
+        ['edit', 'write', 'shell', 'execute', 'subagent'].includes(
+          name ?? '',
+        ) || name?.startsWith('task_'),
+    ),
+    `${label} must read images without mutation or nested dispatch`,
+  );
+  const followUp = requests.find(({ index }) => index === 1);
+  assert(followUp, `${label} did not continue after its read`);
+  assert.match(
+    JSON.stringify(followUp.body.messages),
+    /data:image\/png;base64,/,
+    `${label} read did not attach the PNG to its model request`,
+  );
+  return tools;
 }
 
 function createModel() {
@@ -1975,15 +2006,10 @@ async function nativePromptFidelity(
   }
 }
 
-async function councilAndObserver(
-  root: string,
-  installed: string,
-  model: Model,
-  results: Evidence[],
-) {
-  const host = new Host(root, model);
-  const config: RecordValue = {
-    ...pluginConfig('off'),
+function councilObserverPluginConfig(): RecordValue {
+  const base = pluginConfig('off');
+  return {
+    ...base,
     disabled_agents: [
       'orchestrator',
       'oracle',
@@ -1992,12 +2018,12 @@ async function councilAndObserver(
       'councillor',
     ],
     replaceBuiltinSubagents: false,
-    disabled_hooks: pluginConfig('off').disabled_hooks.filter(
+    disabled_hooks: base.disabled_hooks.filter(
       (name) => name !== 'council-inject',
     ),
     image_routing: 'auto',
     agents: {
-      observer: {},
+      observer: { displayName: 'vision' },
       council: { displayName: 'judge' },
       councillor: {},
     },
@@ -2011,9 +2037,25 @@ async function councilAndObserver(
       },
     },
   };
-  const createParent = (title: string) => host.create(title, undefined, null);
-  await host.configure(installed, 'off', config);
-  const nativeConfig = {
+}
+
+function councilObserverNativeConfig(
+  installed: string,
+  model: Model,
+  options: {
+    explorerPermissions?: PermissionRule[];
+    buildResources?: string[];
+  } = {},
+) {
+  const resources = options.buildResources ?? [
+    'judge',
+    'vision',
+    'explorer',
+    'councillor-alpha',
+    'councillor-beta',
+    'councillor-gamma',
+  ];
+  return {
     ...hostConfig(installed, model),
     default_agent: 'build',
     agents: {
@@ -2021,22 +2063,31 @@ async function councilAndObserver(
         system: 'Native Build fixture system.',
         permissions: [
           { action: 'subagent', resource: '*', effect: 'deny' },
-          ...[
-            'judge',
-            'observer',
-            'explorer',
-            'councillor-alpha',
-            'councillor-beta',
-            'councillor-gamma',
-          ].map((resource) => ({
+          ...resources.map((resource) => ({
             action: 'subagent',
             resource,
             effect: 'allow',
           })),
         ],
       },
+      ...(options.explorerPermissions
+        ? { explorer: { permissions: options.explorerPermissions } }
+        : {}),
     },
   };
+}
+
+async function councilAndObserver(
+  root: string,
+  installed: string,
+  model: Model,
+  results: Evidence[],
+) {
+  const host = new Host(root, model);
+  const config = councilObserverPluginConfig();
+  const createParent = (title: string) => host.create(title, undefined, null);
+  await host.configure(installed, 'off', config);
+  const nativeConfig = councilObserverNativeConfig(installed, model);
   const models = nativeConfig.providers.capture.models as Record<
     string,
     { capabilities: Record<string, unknown> }
@@ -2053,13 +2104,17 @@ async function councilAndObserver(
       results,
       'off: native Build owns the default, system and delegation permissions',
       async () => {
-        const agents = await poll('Council and Observer catalog', async () => {
-          const list = await host.request<Array<{ id: string }>>('/api/agent');
-          return list.some(({ id }) => id === 'judge') &&
-            list.some(({ id }) => id === 'observer')
-            ? list
-            : undefined;
-        });
+        const agents = await poll(
+          'Council and renamed Observer catalog',
+          async () => {
+            const list =
+              await host.request<Array<{ id: string }>>('/api/agent');
+            return list.some(({ id }) => id === 'judge') &&
+              list.some(({ id }) => id === 'vision')
+              ? list
+              : undefined;
+          },
+        );
         assert(
           !agents.some(({ id }) => id === 'orchestrator'),
           'Disabled Slim primary is still registered',
@@ -2098,11 +2153,11 @@ async function councilAndObserver(
         )?.function?.description;
         assert(description);
         assert.match(description, /Available subagents:/);
-        assert.match(description, /\n- observer: .*full file path/);
+        assert.match(description, /\n- vision: .*full file path/);
         assert.match(description, /\n- judge: /);
         assert.doesNotMatch(
           description,
-          /\n- (general|explore|councillor-[^:]+): /,
+          /\n- (general|explore|observer|councillor-[^:]+): /,
         );
         const system = JSON.stringify(
           request.messages.filter(({ role }) => role === 'system'),
@@ -2480,7 +2535,8 @@ async function councilAndObserver(
       results,
       'off: Council all seats terminal without usable evidence',
       async () => {
-        const parent = await createParent('Council all failed empty');
+        const parent = await createParent('Council all failed');
+        // Non-empty content-filter failures avoid host empty-reply recovery.
         const alphaFail = model.plan('child', [
           {
             text: 'ALPHA_FAILED',
@@ -2488,24 +2544,32 @@ async function councilAndObserver(
             hold: 'council-failed-alpha',
           },
         ]);
-        const betaEmpty = model.plan('child', [
-          { text: '   ', finish: 'stop', hold: 'council-empty-beta' },
+        const betaFail = model.plan('child', [
+          {
+            text: 'BETA_FAILED',
+            finish: 'content_filter',
+            hold: 'council-failed-beta',
+          },
         ]);
-        const gammaEmpty = model.plan('child', [
-          { text: '', finish: 'stop', hold: 'council-empty-gamma' },
+        const gammaFail = model.plan('child', [
+          {
+            text: 'GAMMA_FAILED',
+            finish: 'content_filter',
+            hold: 'council-failed-gamma',
+          },
         ]);
         const review = model.plan('parent', [
           subagent(alphaFail, { agent: 'councillor-alpha' }),
-          subagent(betaEmpty, { agent: 'councillor-beta' }),
-          subagent(gammaEmpty, { agent: 'councillor-gamma' }),
+          subagent(betaFail, { agent: 'councillor-beta' }),
+          subagent(gammaFail, { agent: 'councillor-gamma' }),
           { text: 'COUNCIL_ALL_FAILED_LAUNCHED' },
         ]);
         await host.prompt(parent.id, review);
         await host.contains(parent.id, 'COUNCIL_ALL_FAILED_LAUNCHED');
         await host.idle(parent.id);
         await model.wait('council-failed-alpha');
-        await model.wait('council-empty-beta');
-        await model.wait('council-empty-gamma');
+        await model.wait('council-failed-beta');
+        await model.wait('council-failed-gamma');
         const seats = host.children(parent.id);
         assert.deepEqual(seats.map((seat) => seat.agent).sort(), [
           'councillor-alpha',
@@ -2513,13 +2577,13 @@ async function councilAndObserver(
           'councillor-gamma',
         ]);
         model.release('council-failed-alpha');
-        model.release('council-empty-beta');
-        model.release('council-empty-gamma');
+        model.release('council-failed-beta');
+        model.release('council-failed-gamma');
         for (const seat of seats) {
           await host.idle(String(seat.id));
           assert.equal(
             (await host.request<Session>(`/api/session/${seat.id}`)).outcome,
-            seat.agent === 'councillor-alpha' ? 'failed' : 'succeeded',
+            'failed',
             `Unexpected terminal outcome for ${seat.agent}`,
           );
           await poll(`unusable seat ${seat.id} completion notice`, async () =>
@@ -2558,7 +2622,7 @@ async function councilAndObserver(
           host.children(parent.id).filter((child) => child.agent === 'judge')
             .length,
           0,
-          'Judge child was created despite all seats failing or being empty',
+          'Judge child was created despite every seat failing',
         );
         assert.equal(
           model.requests
@@ -2568,12 +2632,12 @@ async function councilAndObserver(
                 body.model === 'child' && plan === synthesis.slice(9, -1),
             ).length,
           0,
-          'Synthesis model request was sent despite empty seat results',
+          'Synthesis model request was sent despite failed seat results',
         );
         return {
           seats: seats.length,
-          failedSeats: 1,
-          emptySeats: 2,
+          failedSeats: 3,
+          emptySeats: 0,
           judgeChildren: 0,
           synthesisCalls: 0,
         };
@@ -2854,27 +2918,28 @@ async function councilAndObserver(
     );
     await checkCase(
       results,
-      'off: auto attachment relay and Observer native image read',
+      'off: auto attachment relay and renamed Observer native image read',
       async () => {
-        const parent = await createParent('Observer without task tools');
+        const parent = await createParent('Vision without task tools');
         // Valid 64x64 PNG, independent of any cloned source checkout.
         const image =
           'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATUlEQVR42u3PQQkAAAgAseuf0TBG8C0MVmBNvZaAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAwGUBYffAxH86nSMAAAAASUVORK5CYII=';
         const marker = model.plan('parent', [
-          { text: 'OBSERVER_ATTACHMENT_ADMITTED' },
+          { text: 'VISION_ATTACHMENT_ADMITTED' },
         ]);
         const offset = model.requests.length;
         await host.prompt(parent.id, marker, {
           files: [{ name: 'relay.png', uri: `data:image/png;base64,${image}` }],
         });
-        await host.contains(parent.id, 'OBSERVER_ATTACHMENT_ADMITTED');
+        await host.contains(parent.id, 'VISION_ATTACHMENT_ADMITTED');
         await host.idle(parent.id);
         const parentRequest = model.requests
           .slice(offset)
           .find((entry) => entry.body.model === 'parent')?.body;
         assert(parentRequest);
         const text = JSON.stringify(parentRequest.messages);
-        assert(text.includes('Delegate to @observer'));
+        assert(text.includes('Delegate to @vision'));
+        assert(!text.includes('Delegate to @observer'));
         assert(!text.includes('data:image/'));
         assert(
           !(parentRequest.tools ?? []).some((tool) =>
@@ -2890,142 +2955,277 @@ async function councilAndObserver(
         const files = await readdir(directory);
         assert.equal(files.length, 1);
         const file = path.join(directory, files[0]);
-        const observe = model.plan('child', [
+        const vision = model.plan('child', [
           { tool: 'read', input: { path: file } },
-          { text: 'OBSERVER_IMAGE_READ_EVIDENCE' },
+          { text: 'VISION_IMAGE_READ_EVIDENCE' },
         ]);
-        const childOffset = model.requests.length;
         await host.runTools(
           parent.id,
-          [subagent(`${observe}\nRead ${file}`, { agent: 'observer' })],
-          'OBSERVER_LAUNCHED',
+          [subagent(`${vision}\nRead ${file}`, { agent: 'vision' })],
+          'VISION_LAUNCHED',
         );
-        await host.contains(parent.id, 'OBSERVER_IMAGE_READ_EVIDENCE');
+        await host.contains(parent.id, 'VISION_IMAGE_READ_EVIDENCE');
         await host.idle(parent.id);
-        const requests = model.requests
-          .slice(childOffset)
-          .filter((entry) => entry.body.model === 'child');
-        assert(requests.length >= 2);
-        const tools = (requests[0].body.tools ?? []).map(
-          (tool) => tool.function?.name,
-        );
-        assert(tools.includes('read'));
-        assert(
-          !tools.some(
-            (name) =>
-              ['edit', 'write', 'shell', 'execute'].includes(name ?? '') ||
-              name?.startsWith('task_'),
-          ),
-        );
-        assert.match(
-          JSON.stringify(requests[1].body.messages),
-          /data:image\/png;base64,/,
-        );
+        const tools = assertVisionImageRead(model, vision, 'Vision');
         const child = host
           .children(parent.id)
-          .find((entry) => entry.agent === 'observer');
+          .find((entry) => entry.agent === 'vision');
         assert(child);
         assert.equal(host.notices(parent.id, String(child.id)).length, 1);
-        return { attachmentRelayed: true, imageInObserverRequest: true, tools };
+        return {
+          attachmentRelayed: true,
+          childAgent: 'vision',
+          imageReadAfterMockScript: true,
+          imageInVisionRequest: true,
+          imageRequestIndex: 1,
+          singleCompletionNotice: true,
+          tools,
+        };
       },
     );
     const [major, minor] = HOST_VERSION.split('.').map(Number);
     if (major > 2 || (major === 2 && minor >= 6)) {
-      await checkCase(
-        results,
-        'off: OpenCode 2.6 default depth allows native Explorer to delegate Observer',
-        async () => {
-          const parent = await createParent('Observer at native depth two');
-          const file = path.join(host.workspace, 'observer-depth.png');
-          await writeFile(
-            file,
-            await Bun.file(path.join(REPO, 'img/ping.png')).bytes(),
-          );
-          const observerPlan = model.plan('child', [
-            { tool: 'read', input: { path: file } },
-            { text: 'NESTED_OBSERVER_READ_COMPLETE' },
-          ]);
-          const explorerPlan = model.plan('child', [
-            {
-              tool: 'subagent',
-              input: {
-                agent: 'observer',
+      for (const caller of ['explorer', 'councillor-alpha']) {
+        await checkCase(
+          results,
+          caller === 'explorer'
+            ? 'off: OpenCode 2.6 default depth allows native Explorer to delegate vision'
+            : 'off: OpenCode 2.6 hidden councillor-alpha default grant delegates vision',
+          async () => {
+            const parent = await createParent(
+              `${caller} vision at native depth two`,
+            );
+            const file = path.join(
+              host.workspace,
+              `${caller}-vision-depth.png`,
+            );
+            await writeFile(
+              file,
+              await Bun.file(path.join(REPO, 'img/ping.png')).bytes(),
+            );
+            const tag = caller.toUpperCase().replaceAll('-', '_');
+            const visionDone = `NESTED_${tag}_VISION_READ_COMPLETE`;
+            const callerDone = `NESTED_${tag}_COMPLETE`;
+            const visionPlan = model.plan('child', [
+              { tool: 'read', input: { path: file } },
+              { text: visionDone },
+            ]);
+            const callerPlan = model.plan('child', [
+              subagent(`${visionPlan}\nRead ${file} and report visible text.`, {
+                agent: 'vision',
                 description: 'Read image evidence',
-                prompt: `${observerPlan}\nRead ${file} and report visible text.`,
-              },
-            },
-            { text: 'NESTED_EXPLORER_COMPLETE' },
-          ]);
-          assert(
-            !Object.hasOwn(nativeConfig, 'experimental'),
-            'The 2.6 depth case must use host defaults, not a depth override',
-          );
-          const requestOffset = model.requests.length;
-          await host.runTools(
-            parent.id,
-            [
-              subagent(
-                `${explorerPlan}\nDelegate reading ${file} to Observer.`,
-                { agent: 'explorer' },
-              ),
-            ],
-            'NESTED_OBSERVER_DELIVERY_COMPLETE',
-          );
-          const explorer = await poll('native Explorer child', async () =>
-            host
-              .children(parent.id)
-              .find((entry) => entry.agent === 'explorer'),
-          );
-          const observer = await poll('nested Observer child', async () =>
-            host
-              .children(String(explorer.id))
-              .find((entry) => entry.agent === 'observer'),
-          );
-          await host.contains(
-            String(observer.id),
-            'NESTED_OBSERVER_READ_COMPLETE',
-          );
-          await host.idle(String(observer.id));
-          await host.contains(String(explorer.id), 'NESTED_EXPLORER_COMPLETE');
-          await host.idle(String(explorer.id));
-          const requests = model.requests.slice(requestOffset);
-          const observerRequest = requests.find(
-            ({ plan, index }) =>
-              plan === observerPlan.slice(9, -1) && index === 1,
-          );
-          assert(observerRequest, 'Observer did not continue after its read');
-          assert.match(
-            JSON.stringify(observerRequest.body.messages),
-            /data:image\/png;base64,/,
-            'Native Observer read did not attach the PNG to its model request',
-          );
-          const explorerTools = requests.find(
-            ({ plan, index }) =>
-              plan === explorerPlan.slice(9, -1) && index === 0,
-          )?.body.tools;
-          assert(
-            explorerTools?.some((tool) => tool.function?.name === 'subagent'),
-            'Explorer did not receive the native subagent tool',
-          );
-          const observerTools = requests.find(
-            ({ plan, index }) =>
-              plan === observerPlan.slice(9, -1) && index === 0,
-          )?.body.tools;
-          assert(
-            observerTools?.some((tool) => tool.function?.name === 'read') &&
-              !observerTools.some((tool) => tool.function?.name === 'subagent'),
-            'Observer must read images without gaining nested dispatch',
-          );
-          return {
-            parentAgent: 'build',
-            childAgents: ['explorer', 'observer'],
-            depthOverride: false,
-            observerReadsImage: true,
-            observerCanDelegate: false,
-          };
-        },
-      );
+              }),
+              { text: callerDone },
+            ]);
+            assert(
+              !Object.hasOwn(nativeConfig, 'experimental'),
+              'The 2.6 depth case must use host defaults, not a depth override',
+            );
+            const requestOffset = model.requests.length;
+            await host.runTools(
+              parent.id,
+              [
+                subagent(`${callerPlan}\nDelegate reading ${file} to vision.`, {
+                  agent: caller,
+                }),
+              ],
+              `NESTED_${tag}_DELIVERY_COMPLETE`,
+            );
+            const advisory = await poll(`native ${caller} child`, async () =>
+              host.children(parent.id).find((entry) => entry.agent === caller),
+            );
+            const vision = await poll(
+              `nested ${caller} vision child`,
+              async () =>
+                host
+                  .children(String(advisory.id))
+                  .find((entry) => entry.agent === 'vision'),
+            );
+            await host.contains(String(vision.id), visionDone);
+            await host.idle(String(vision.id));
+            await host.contains(String(advisory.id), callerDone);
+            await host.idle(String(advisory.id));
+            assertVisionImageRead(model, visionPlan, 'Vision');
+            const requests = model.requests.slice(requestOffset);
+            const callerTools = requests.find(
+              ({ plan, index }) =>
+                plan === callerPlan.slice(9, -1) && index === 0,
+            )?.body.tools;
+            assert(
+              callerTools?.some((tool) => tool.function?.name === 'subagent'),
+              `${caller} did not receive the native subagent tool`,
+            );
+            return {
+              parentAgent: 'build',
+              childAgents: [caller, 'vision'],
+              depthOverride: false,
+              advisoryDefaultGrantUsed: true,
+              visionReadsImage: true,
+              visionCanDelegate: false,
+              imageRequestIndex: 1,
+            };
+          },
+        );
+      }
     }
+  } finally {
+    await host.stop();
+  }
+}
+
+async function nativeObserverDenial(
+  root: string,
+  installed: string,
+  model: Model,
+  results: Evidence[],
+) {
+  const host = new Host(root, model);
+  await host.configure(installed, 'off', councilObserverPluginConfig());
+  const nativeConfig = councilObserverNativeConfig(installed, model, {
+    explorerPermissions: [
+      { action: 'subagent', resource: 'vision', effect: 'deny' },
+    ],
+    buildResources: ['explorer', 'vision'],
+  });
+  await writeFile(
+    path.join(host.env.OPENCODE_CONFIG_DIR as string, 'opencode.json'),
+    JSON.stringify(nativeConfig),
+  );
+  try {
+    await host.start();
+    await checkCase(
+      results,
+      'off: native exact vision deny overrides generated advisory defaults',
+      async () => {
+        const agents = await poll('exact denial agent catalog', async () => {
+          const list =
+            await host.request<
+              Array<{ id: string; permissions?: PermissionRule[] }>
+            >('/api/agent');
+          return list.some(({ id }) => id === 'explorer') &&
+            list.some(({ id }) => id === 'vision')
+            ? list
+            : undefined;
+        });
+        const rules = (
+          agents.find(({ id }) => id === 'explorer')?.permissions ?? []
+        ).filter(({ action }) => action === 'subagent');
+        const wildcardDeny = rules.findIndex(
+          ({ resource, effect }) => resource === '*' && effect === 'deny',
+        );
+        const generatedAllow = rules.findIndex(
+          ({ resource, effect }) => resource === 'vision' && effect === 'allow',
+        );
+        const nativeDeny = rules.findLastIndex(
+          ({ resource, effect }) => resource === 'vision' && effect === 'deny',
+        );
+        assert(
+          wildcardDeny >= 0 &&
+            generatedAllow > wildcardDeny &&
+            nativeDeny > generatedAllow,
+          `Unexpected explorer subagent rule order: ${JSON.stringify(rules)}`,
+        );
+        assert(
+          !rules.some(
+            ({ resource, effect }) => resource === '*' && effect === 'allow',
+          ),
+          'The denial fixture must not add a wildcard allow override',
+        );
+        const parent = await host.create('Exact vision deny', undefined, null);
+        const deniedTargets = [
+          {
+            agent: 'vision',
+            marker: model.plan('child', [
+              { text: 'VISION_DENIED_MUST_NOT_RUN' },
+            ]),
+          },
+          {
+            agent: 'observer',
+            marker: model.plan('child', [
+              { text: 'CANONICAL_OBSERVER_DENIED_MUST_NOT_RUN' },
+            ]),
+          },
+          {
+            agent: 'general',
+            marker: model.plan('child', [
+              { text: 'UNRELATED_DENIED_MUST_NOT_RUN' },
+            ]),
+          },
+        ];
+        const explorerPlan = model.plan('child', [
+          ...deniedTargets.map(({ agent, marker }) => ({
+            tool: 'subagent',
+            input: {
+              agent,
+              description: `Denied ${agent}`,
+              prompt: `${marker}\nMust not execute.`,
+            },
+          })),
+          { text: 'EXPLORER_DENIALS_FINISHED' },
+        ]);
+        const offset = model.requests.length;
+        await host.runTools(
+          parent.id,
+          [
+            subagent(`${explorerPlan}\nAttempt each denied delegation.`, {
+              agent: 'explorer',
+            }),
+          ],
+          'DENIAL_PARENT_FINISHED',
+        );
+        const explorer = await poll('denial Explorer child', async () =>
+          host.children(parent.id).find((entry) => entry.agent === 'explorer'),
+        );
+        await host.contains(String(explorer.id), 'EXPLORER_DENIALS_FINISHED');
+        await host.idle(String(explorer.id));
+        const calls = toolParts(
+          await host.messages(String(explorer.id)),
+          'subagent',
+        );
+        assert.deepEqual(
+          calls.map((call) => ({
+            agent: call.state?.input?.agent,
+            status: call.state?.status,
+            error: object(call.state?.error).type,
+          })),
+          deniedTargets.map(({ agent }) => ({
+            agent,
+            status: 'error',
+            error: 'permission.rejected',
+          })),
+        );
+        assert.equal(host.children(parent.id).length, 1);
+        assert.equal(host.children(String(explorer.id)).length, 0);
+        assert.equal(
+          host.children(parent.id).filter((child) => child.agent === 'vision')
+            .length,
+          0,
+        );
+        for (const { marker } of deniedTargets) {
+          assert.equal(
+            model.requests
+              .slice(offset)
+              .filter(({ plan }) => plan === marker.slice(9, -1)).length,
+            0,
+            `Denied target still reached the provider: ${marker}`,
+          );
+        }
+        return {
+          exactVisionDeny: true,
+          canonicalObserverGeneratedDefaultDeny: true,
+          unrelatedGeneratedDefaultDeny: true,
+          wildcardAllowOverride: false,
+          ruleOrder: [
+            'generated-wildcard-deny',
+            'generated-vision-allow',
+            'native-vision-deny',
+          ],
+          explorerChildren: 0,
+          visionChildren: 0,
+          deniedProviderRequests: 0,
+        };
+      },
+    );
   } finally {
     await host.stop();
   }
@@ -3610,6 +3810,29 @@ async function selfCheck() {
     assert.equal(pluginConfig('off').backgroundJobs?.mode, 'off');
     assert('plugins' in hostConfig('/tmp/opencode/local-only', model));
     assert(!('plugin' in hostConfig('/tmp/opencode/local-only', model)));
+    const renamedObserver = councilObserverPluginConfig();
+    assert.equal(
+      object(object(renamedObserver.agents).observer).displayName,
+      'vision',
+    );
+    const denialNative = councilObserverNativeConfig(
+      '/tmp/opencode/local-only',
+      model,
+      {
+        explorerPermissions: [
+          { action: 'subagent', resource: 'vision', effect: 'deny' },
+        ],
+        buildResources: ['explorer', 'vision'],
+      },
+    );
+    assert.deepEqual(object(object(denialNative.agents).explorer).permissions, [
+      { action: 'subagent', resource: 'vision', effect: 'deny' },
+    ]);
+    assert.deepEqual(object(object(denialNative.agents).build).permissions, [
+      { action: 'subagent', resource: '*', effect: 'deny' },
+      { action: 'subagent', resource: 'explorer', effect: 'allow' },
+      { action: 'subagent', resource: 'vision', effect: 'allow' },
+    ]);
     assert.match(HOST_VERSION, /^\d+\.\d+\.\d+$/);
     assert.deepEqual(subagent('Local', { sessionID: 'ses_local' }).input, {
       agent: 'explorer',
@@ -3730,6 +3953,12 @@ async function main() {
         model,
         results,
       );
+      await nativeObserverDenial(
+        path.join(root, 'native-observer-denial'),
+        installed,
+        model,
+        results,
+      );
       await nativePromptFidelity(
         path.join(root, 'native-prompt-fidelity'),
         installed,
@@ -3778,8 +4007,9 @@ async function main() {
     const limitations = [
       'No external provider or user session; deterministic loopback OpenAI-compatible mock only.',
       'The harness assumes dist is already built; it packs with npm --ignore-scripts and installs the tarball into a throwaway Bun app.',
-      'Module cold-loading, cancel transport timeout, stop-versus-prompt races, native continuation while permission/form-waiting, and preset/cache projections require focused source/unit validation. Off mode additionally covers Observer attachment relay with a real PNG request.',
-      'Off-mode Council coverage uses provider gates and native completion admissions: no judge child/request at zero, one, or two terminal seats; one initial judge request with all three bodies, then a real read tool call whose result feeds the follow-up request; refusal when every seat is failed or empty; mixed successful/failed seats; and parent interruption while joining a held seat that then succeeds. No crash/restart or external-provider Council guarantee is claimed.',
+      'Module cold-loading, cancel transport timeout, stop-versus-prompt races, native continuation while permission/form-waiting, and preset/cache projections require focused source/unit validation. Off mode additionally covers renamed Observer attachment relay, image read after the scripted read step, and a single host completion notice.',
+      'Off-mode renamed Observer coverage renames observer to vision with no Slim task tools and no Orchestrator. It verifies the native Build description, parent image relay, vision child image read, native Explorer to vision depth-two read, and hidden councillor-alpha to vision depth-two read using the generated default task map. A separate native host proves an exact subagent vision deny overrides the generated advisory default without a wildcard allow and rejects vision, canonical observer, and unrelated delegation with zero children or provider requests.',
+      'Off-mode Council coverage uses provider gates and native completion admissions: no judge child/request at zero, one, or two terminal seats; one initial judge request with all three bodies, then a real read tool call whose result feeds the follow-up request; refusal when every seat fails with content_filter; mixed successful/failed seats; and parent interruption while joining a held seat that then succeeds. Terminal empty results remain focused-unit coverage because the host can continue empty replies. No crash/restart or external-provider Council guarantee is claimed.',
       'Off mode with preset routing enabled also covers native Explore versus Slim explorer selection, settings and preset binding, including same-ID continuation and an agent switch. Foreign model errors are not induced in this case.',
       'Rendered catalogs cover orchestrator/explorer with this local test preset, across requested default/native/off modes. Other caller roles/presets, disabled-tool matrices, and before/after prompt byte comparisons require parent focused validation.',
       'Omitted background, explicit same-ID follow-ups, and direct child prompts are exercised in every requested mode; the host always returns a running background child.',

@@ -657,7 +657,7 @@ activation, and update flow.
 > **`disabled_agents` only skips Slim registration.** It does not delete a host agent with the same ID (default: `observer`). To recreate a disabled agent as a primary, define the exact registered ID in a host `agent/<id>.md` and add `agents.<id>.permissions` in `opencode.json[c]`. Markdown frontmatter is applied after JSON in the same directory, and the last native definition wins; put `disabled: true` in the last definition to suppress it. Run `/reload` and verify with `/api/agent`.
 
 > [!TIP]
-> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) can read images directly or delegate only to `@observer` when enabled. OpenCode 2.6.0+ defaults to two levels of subagents; no depth override is needed. Fixer, Observer and the Council synthesizer cannot spawn subagents.
+> **Subagents reading images.** Advisory subagents (explorer, oracle, designer, councillors) can read images directly or delegate only to Slim's enabled Observer by default. Generated dispatch grants and new image-relay nudges use its resolved `displayName` (for example, `@vision`), including a host override. Authored permission rules and already-rendered relay text are not rewritten. Disabling Slim's Observer grants no default access to a same-name host agent. OpenCode 2.6.0+ defaults to two levels of subagents; no depth override is needed. Fixer, Observer and the Council synthesizer cannot spawn subagents by default.
 
 <table>
   <tr>

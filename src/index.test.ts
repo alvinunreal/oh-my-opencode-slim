@@ -3288,6 +3288,10 @@ describe('plugin config model inheritance', () => {
               hints: { isCouncilCaller: (agent: string) => boolean },
             ) => Promise<void>)
           | undefined;
+        const registryBridge = (
+          hooks as unknown as { registryBridge: RegistryFactoryBridge }
+        ).registryBridge;
+        registryBridge.finalize({}, {});
         await transform?.({}, transcript, {
           isCouncilCaller: (agent) => agent === 'orchestrator',
         });

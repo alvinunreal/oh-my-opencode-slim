@@ -36,6 +36,7 @@ import {
   resolveAgentInference,
 } from './index';
 import { type AgentDefinition, resolvePrompt } from './orchestrator';
+import { TASK_OBSERVER_DISPATCH_ONLY } from './permissions';
 
 export interface ResolvedAgentRegistry {
   readonly agentNames: readonly string[];
@@ -105,6 +106,7 @@ export interface RegistryBuildOptions {
   readonly hostSnapshot: RegistryHostSnapshot;
   readonly projectDirectory?: string;
 
+  /** Pre-host createAgents output; authored host permissions merge below. */
   readonly definitions?: readonly AgentDefinition[];
   readonly pluginMcps?: Readonly<Record<string, unknown>>;
   readonly nativePermissionsByAgent?: Readonly<
@@ -866,6 +868,35 @@ export function buildResolvedAgentRegistry(
       ...marketplaceAgents,
     ];
   }
+  const identities: Record<string, string> = {};
+  for (const definition of definitions) {
+    identities[definition.name] = definition.displayName
+      ? normalizeAgentName(definition.displayName)
+      : definition.name;
+  }
+  // Definitions are pre-host factory output. Resolve only the exact generated
+  // Observer grant on these owned copies; authored legacy maps replace it in
+  // the host merge below, and native rules keep their final precedence.
+  const observerTaskEntries = Object.entries(TASK_OBSERVER_DISPATCH_ONLY);
+  for (const definition of definitions) {
+    const permission = definition.config.permission;
+    if (!permission || typeof permission !== 'object') continue;
+    const task = permission.task;
+    if (!task || typeof task !== 'object') continue;
+    const entries = Object.entries(task);
+    if (
+      entries.length === observerTaskEntries.length &&
+      entries.every(
+        ([key, effect], index) =>
+          key === observerTaskEntries[index][0] &&
+          effect === observerTaskEntries[index][1],
+      )
+    ) {
+      permission.task = identities.observer
+        ? { '*': 'deny', [identities.observer]: 'allow' }
+        : { '*': 'deny' };
+    }
+  }
   const baseline = getAgentConfigsFromDefinitions(definitions);
   const sdk = clone(baseline) as Record<
     string,
@@ -875,7 +906,6 @@ export function buildResolvedAgentRegistry(
   const effective: Record<string, { model?: string; variant?: string }> = {};
   const tuiModels: Record<string, string> = {};
   const tuiVariants: Record<string, string> = {};
-  const identities: Record<string, string> = {};
   const policyMap: Record<
     string,
     ReturnType<typeof compilePermissionPolicy>
@@ -1063,9 +1093,6 @@ export function buildResolvedAgentRegistry(
 
   for (const definition of definitions) {
     const name = definition.name;
-    const displayName = definition.displayName
-      ? normalizeAgentName(definition.displayName)
-      : name;
     const entry = ownValue(finalAgentConfig, name) as Record<string, unknown>;
     const modelOverride = overrideFor(name);
     const followsSession = followsSessionWithoutScalar(modelOverride);
@@ -1085,7 +1112,6 @@ export function buildResolvedAgentRegistry(
           : undefined));
     tuiModels[name] = displayModel ?? 'default';
     if (scalars.variant) tuiVariants[name] = scalars.variant;
-    identities[name] = displayName;
   }
 
   applyOrchestratorModelConfig({
