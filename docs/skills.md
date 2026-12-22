@@ -119,9 +119,10 @@ script or per-request dependency scanner.
   paths and purposes.
 - Prefer 0–3 recommendations and at most 3–5 core dependencies, HTTPS and pinned
   tags/commits. Never run install/build/test/lifecycle scripts from a clone.
-- Ignore-file edits touch only owned marker blocks and ignore the repositories,
-  not the manifest. Skip trivial utilities, transitive inventories and ordinary
-  docs lookups.
+- Ignore-file edits touch only owned marker blocks in
+  `$GIT_COMMON_DIR/info/exclude` (leaving tracked `.gitignore` untouched) and
+  ignore the repositories, not the manifest. Skip trivial utilities, transitive
+  inventories and ordinary docs lookups.
 
 Source: [Clonedeps skill](../src/skills/clonedeps/SKILL.md).
 
@@ -139,7 +140,8 @@ chooses another pattern. Specialists write and test only within their lane.
 Mutating Git operations require confirmation. Cleanup refuses dirty worktrees
 or unmerged branches without explicit approval. `reset --hard`, `clean`,
 force-push and branch deletion are never automatic. Ignore updates touch owned
-`.gitignore` markers only; there is no `.ignore` allowlist. Avoid this workflow
+`$GIT_COMMON_DIR/info/exclude` markers only (leaving tracked `.gitignore`
+untouched); there is no `.ignore` allowlist. Avoid this workflow
 for tiny edits, non-Git projects or constrained disk space.
 
 Source: [Worktrees skill](../src/skills/worktrees/SKILL.md). Native OpenCode
@@ -164,8 +166,9 @@ Resume state stays small:
   lanes, ranked issues and project references; no activity log.
 - Durable research/verdicts belong in existing tracked project documentation;
   generated or pinned assets stay at their producing paths.
-- `.slim/deepwork/` is ignored. Obsolete receipt artifacts can be removed after
-  review; do not bulk-migrate transient process notes into new archives.
+- `.slim/deepwork/` is ignored via `$GIT_COMMON_DIR/info/exclude` (leaving
+  tracked `.gitignore` untouched). Obsolete receipt artifacts can be removed
+  after review; do not bulk-migrate transient process notes into new archives.
 
 Source: [Deepwork skill](../src/skills/deepwork/SKILL.md).
 
