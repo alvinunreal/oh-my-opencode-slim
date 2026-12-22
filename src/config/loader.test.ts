@@ -49,6 +49,57 @@ describe('loadPluginConfig', () => {
     expect(config).toEqual({});
   });
 
+  test('keeps the layer and its valid model candidates when a chain has malformed IDs', () => {
+    const projectDir = path.join(tempDir, 'project');
+    writeProjectConfig(projectDir, {
+      preset: 'team',
+      agents: { oracle: { model: 'historical-scalar', temperature: 0.4 } },
+      presets: {
+        flat: {
+          agents: { model: ['broken', 'valid/backup'], temperature: 0.4 },
+        },
+        emptyFlat: { agents: { model: ['broken'] } },
+        team: {
+          agents: {
+            oracle: { model: [{ id: 'broken/' }], temperature: 0.8 },
+            fixer: {
+              model: [
+                'broken',
+                { id: 'test/nested/model', variant: 'high' },
+                'backup/model',
+              ],
+            },
+          },
+        },
+      },
+    });
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      silent: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+    expect(config.agents?.oracle).toEqual({
+      model: 'historical-scalar',
+      temperature: 0.4,
+    });
+    expect(config.presets?.team).toEqual({
+      oracle: { temperature: 0.8 },
+      fixer: {
+        model: [{ id: 'test/nested/model', variant: 'high' }, 'backup/model'],
+      },
+    });
+    expect(config.presets?.flat).toEqual({
+      agents: { model: ['valid/backup'], temperature: 0.4 },
+    });
+    expect(config.presets?.emptyFlat).toEqual({});
+    expect(warnings.map(({ kind }) => kind)).toEqual([
+      'normalized',
+      'normalized',
+      'normalized',
+      'normalized',
+    ]);
+  });
+
   test('a nearer layer cannot silently discard an inherited delegation restriction', () => {
     const ancestor = path.join(tempDir, 'ancestor');
     const projectDir = path.join(ancestor, 'repo');

@@ -128,6 +128,15 @@ export interface V2SessionPromptEvent {
   metadata?: Record<string, unknown>;
   readonly delivery?: unknown;
 }
+export interface V2SessionRetryEvent {
+  readonly sessionID: string;
+  readonly agent: string;
+  readonly model: { providerID: string; id: string; variant?: string };
+  readonly error: unknown;
+  readonly attempt: number;
+  decision: { retry: false } | { retry: true; delay: number };
+}
+
 /**
  * v2 `session.model.request` hook payload: fires once per provider request
  * (primary loop, compaction, title, generate) with a MUTABLE `headers`
@@ -302,6 +311,10 @@ export interface V2Context {
     ): Promise<V2Registration>;
   };
   session: {
+    hook(
+      name: 'retry',
+      cb: (event: V2SessionRetryEvent) => Promise<void>,
+    ): Promise<V2Registration>;
     hook(
       name: 'context',
       cb: (event: V2SessionContextEvent) => Promise<void>,

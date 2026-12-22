@@ -13,10 +13,6 @@ from its owning module, that returns the hook points OpenCode invokes.
 
 - **Factory leaves**: Optional implementations load inside the feature gate that
   uses them. `src/index.ts` imports leaves directly; there is no hooks barrel.
-- **SessionLifecycle** (`session-lifecycle.ts`): Coordinator that owns
-  `session.deleted` cleanup-callback registration. Stateful hooks register
-  cleanup callbacks instead of implementing their own `session.deleted`
-  handlers.
 - **Cache-safe injection** (`cache-safe-injection.ts`): The single supported
   way to add content to the outgoing prompt payload:
   - `appendTaggedSyntheticPart` — deterministic content appended to the tail of
@@ -72,8 +68,7 @@ harness mirrors this wiring.
    handler objects
 3. src/index.ts wires them directly into the plugin's hook object
    (no central registry; factories are composed at the call site)
-4. Stateful hooks register session.deleted cleanup with SessionLifecycle
-5. OpenCode invokes hooks during the message/tool/event lifecycle
+4. OpenCode invokes hooks during the message/tool/event lifecycle
 ```
 
 ### Event Observation (event hook)

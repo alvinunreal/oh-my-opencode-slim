@@ -24,6 +24,8 @@ import {
 } from './removed-keys';
 import {
   AcpAgentsConfigSchema,
+  AgentModelCandidateSchema,
+  AgentOverrideConfigSchema,
   BackgroundJobsConfigSchema,
   DISABLED_COMMANDS_VALUES,
   DISABLED_HOOKS_VALUES,
@@ -391,6 +393,59 @@ export function reportUnknownCouncilKeys(
   }
 }
 
+export function normalizeAgentModelChains(
+  rawConfig: unknown,
+  warn: (message: string) => void,
+): void {
+  if (!isPlainRecord(rawConfig)) return;
+  const normalizeModel = (agent: Record<string, unknown>): boolean => {
+    if (!Array.isArray(agent.model)) return false;
+    const kept = agent.model.filter(
+      (entry) => AgentModelCandidateSchema.safeParse(entry).success,
+    );
+    if (kept.length === agent.model.length && kept.length > 0) return false;
+    if (kept.length > 0) agent.model = kept;
+    else delete agent.model;
+    return true;
+  };
+  const normalize = (agents: unknown, prefix: string) => {
+    if (!isPlainRecord(agents)) return;
+    for (const [name, agent] of Object.entries(agents)) {
+      if (!isPlainRecord(agent) || !normalizeModel(agent)) continue;
+      warn(
+        `Config key "${prefix}.${name}.model": ignored invalid or empty model chain entries.`,
+      );
+    }
+  };
+  normalize(rawConfig.agents, 'agents');
+  if (!isPlainRecord(rawConfig.presets)) return;
+  for (const [name, preset] of Object.entries(rawConfig.presets)) {
+    if (!isPlainRecord(preset)) continue;
+    const flatAgents = isPlainRecord(preset.agents)
+      ? { ...preset.agents }
+      : undefined;
+    const removedFlatModel = flatAgents && normalizeModel(flatAgents);
+    if (
+      flatAgents &&
+      Object.keys(preset).every((key) =>
+        ['agents', 'extends', 'marketplace'].includes(key),
+      ) &&
+      !AgentOverrideConfigSchema.safeParse(flatAgents).success
+    ) {
+      normalize(preset.agents, `presets.${name}.agents`);
+    } else {
+      normalize(preset, `presets.${name}`);
+      // An empty flat override named "agents" would also parse as a wrapper.
+      if (
+        removedFlatModel &&
+        flatAgents &&
+        Object.keys(flatAgents).length === 0
+      )
+        delete preset.agents;
+    }
+  }
+}
+
 /** Validate a layer without changing its editable preset declaration syntax. */
 export function loadRawPluginConfigFromPath(
   configPath: string,
@@ -450,6 +505,9 @@ export function loadRawPluginConfigFromPath(
     // silently discard every other user setting). Reported with the
     // 'normalized' kind so TUI/doctor do not treat a fixed config as invalid.
     normalizeDisabledArrayKeys(rawConfig, (message) =>
+      emitWarning('normalized', message),
+    );
+    normalizeAgentModelChains(rawConfig, (message) =>
       emitWarning('normalized', message),
     );
 

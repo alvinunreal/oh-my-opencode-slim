@@ -79,6 +79,26 @@ function storageKey(id: string) {
   return `session-preset/v1/${id}`;
 }
 
+test('deletion evicts the cached preset before a failing storage removal settles', async () => {
+  const h = makeHarness();
+  h.setGetResponse({ id: 'deleted', location: { directory: DIRECTORY } });
+  await h.presets.ensureAdmission('deleted');
+  expect(h.presets.peek('deleted')).toBeDefined();
+
+  const entered = Promise.withResolvers<void>();
+  const removal = Promise.withResolvers<void>();
+  h.backend.remove = async () => {
+    entered.resolve();
+    await removal.promise;
+  };
+  const deleting = h.presets.remove('deleted');
+  await entered.promise;
+  const cached = h.presets.peek('deleted');
+  removal.reject(new Error('storage unavailable'));
+  await expect(deleting).rejects.toThrow('storage unavailable');
+  expect(cached).toBeUndefined();
+});
+
 /** The OpenCode 2.6 promise adapter's public SessionNotFoundError shape. */
 function publicSessionNotFound(sessionID: string) {
   return Object.assign(new Error(`Session not found: ${sessionID}`), {

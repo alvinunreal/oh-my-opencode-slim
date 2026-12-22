@@ -132,7 +132,7 @@ describe('v2 profile refresh hook', () => {
       expect(extensions[name]).toBeUndefined();
     }
     // The native step/no-route observation path is retained.
-    expect(extensions['v2.pendingRefusalOutcome']).toBeFunction();
+    expect(hooks.fallbackService?.pendingRefusalOutcome).toBeFunction();
   }, 20_000);
 
   test('re-reads the config, resolves profiles, and rewrites the sidebar model entries', async () => {
@@ -686,7 +686,7 @@ describe('v2 chain refresh', () => {
     await withFactory(async ({ hooks, refresh }) => {
       // Registration pin — the same call the v2 profile bridge makes when a
       // child's profile freezes.
-      (hooks as HooksWithV2)['v2.pinSessionChains']?.('child-pinned');
+      hooks.fallbackService?.pinSessionChains('child-pinned');
 
       env.writeUserConfig(chainConfig(['test/x', 'test/y']));
       expect((await refresh()).ok).toBe(true);
@@ -701,7 +701,7 @@ describe('v2 chain refresh', () => {
         ),
       ).toBe('test/b');
       // ...while a child registered after the refresh gets the new chain.
-      (hooks as HooksWithV2)['v2.pinSessionChains']?.('child-new');
+      hooks.fallbackService?.pinSessionChains('child-new');
       expect(
         await retryOnce(
           hooks as HooksWithV2,

@@ -72,6 +72,9 @@ describe('buildV2EventSubscriptionTypes', () => {
       fallback: true,
     });
     for (const name of STEPS) expect(fallback).toContain(name);
+    expect(fallback).toContain('session.inbox.enqueued');
+    expect(fallback).toContain('session.inbox.delivered');
+    expect(fallback).toContain('session.inbox.cancelled');
 
     const cache = buildV2EventSubscriptionTypes({
       ...off,

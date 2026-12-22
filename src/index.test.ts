@@ -44,9 +44,13 @@ import {
   updateSnapshot,
 } from './tui-state';
 import * as compat from './utils/compat';
-import { createInternalAgentTextPart } from './utils/internal-initiator';
+import {
+  createInternalAgentTextPart,
+  SLIM_INTERNAL_INITIATOR_MARKER,
+} from './utils/internal-initiator';
 import * as loggerModule from './utils/logger';
 import * as zip from './utils/zip-extractor';
+import { createSessionPromptBridge } from './v2/setup';
 
 async function requireMarketplaceService(bridge: RegistryFactoryBridge) {
   const service = await bridge.getMarketplaceService?.();
@@ -2923,7 +2927,7 @@ describe('plugin config model inheritance', () => {
         );
       }
       const savedChain = [{ id: 'test/slim' }, { id: 'backup/slim' }];
-      hooks['v2.pinSessionChains']('switched', {
+      hooks.fallbackService?.pinSessionChains('switched', {
         explorer: savedChain,
         explore: savedChain,
       });
@@ -2961,7 +2965,7 @@ describe('plugin config model inheritance', () => {
         (hooks as any)['v2.resolveDelegatedModel']({
           agentType: 'operator',
           parentSessionID: 'parent',
-        }),
+        })(),
       ).toBeUndefined();
       const switchModel = mock(async () => ({}));
       await hooks['v2.session.retry']?.(
@@ -2982,7 +2986,7 @@ describe('plugin config model inheritance', () => {
         (hooks as any)['v2.resolveDelegatedModel']({
           agentType: 'operator',
           parentSessionID: 'parent',
-        }),
+        })(),
       ).toBe('backup/child#max');
 
       // v2's model-discovery update can contain no parts. With timed probes
@@ -3009,7 +3013,7 @@ describe('plugin config model inheritance', () => {
         (hooks as any)['v2.resolveDelegatedModel']({
           agentType: 'operator',
           parentSessionID: 'parent',
-        }),
+        })(),
       ).toBeUndefined();
     } finally {
       await hooks.dispose?.();
@@ -3726,7 +3730,8 @@ describe('plugin foreground fallback host gating', () => {
           reprobe: { afterHours: 5 },
         },
         agents: {
-          orchestrator: { model: ['openai/gpt-b', 'openai/gpt-c'] },
+          orchestrator: { model: ['openai/gpt-b', 'backup/gpt-c'] },
+          explorer: { model: ['openai/child', 'backup/child'] },
         },
       }),
     );
@@ -3756,23 +3761,57 @@ describe('plugin foreground fallback host gating', () => {
 
     try {
       await hooks.config?.({ agent: {} });
-      const sessionID = 'configured-reprobe';
-      await hooks['v2.session.retry']?.(
-        {
-          sessionID,
-          agent: 'orchestrator',
-          model: { providerID: 'openai', id: 'gpt-b' },
-          error: { type: 'provider.rate-limit', message: 'rate limit' },
-          decision: { retry: true, delay: 10_000 },
-        } as never,
-        switchModel as never,
-      );
+      let sessionID = 'configured-reprobe';
+      const fallback = () =>
+        hooks['v2.session.retry']?.(
+          {
+            sessionID,
+            agent: 'orchestrator',
+            model: { providerID: 'openai', id: 'gpt-b' },
+            error: { type: 'provider.rate-limit', message: 'rate limit' },
+            decision: { retry: true, delay: 10_000 },
+          } as never,
+          switchModel as never,
+        );
+      await fallback();
       expect(currentModel.id).toBe('gpt-c');
       expect(switchModel).toHaveBeenCalledTimes(1);
 
       const { recordInternalAdmission } = await import(
         './v2/internal-admissions'
       );
+      const bridge = createSessionPromptBridge(
+        async (input) =>
+          hooks['chat.message']?.(input as never, undefined as never),
+        hooks.fallbackService?.observeExternalPromptIntent.bind(
+          hooks.fallbackService,
+        ),
+        hooks.fallbackService?.noteV2ExternalSelection.bind(
+          hooks.fallbackService,
+        ),
+        hooks.fallbackService?.stampV2ExternalPrompt.bind(
+          hooks.fallbackService,
+        ),
+      );
+      const context = (
+        messageID: string,
+        id: string,
+        providerID = 'openai',
+        metadata?: Record<string, unknown>,
+        synthetic = false,
+      ) =>
+        bridge.observeContext({
+          sessionID,
+          agent: 'orchestrator',
+          model: { providerID, id },
+          messages: [
+            { id: messageID, role: 'user', content: [], metadata },
+            ...(synthetic
+              ? [{ id: 'native-synthetic', role: 'user', content: [] }]
+              : []),
+          ],
+        } as never);
+      await context('older-user', 'gpt-b');
       const internalAdmission = async (
         messageID: string,
         modelID: string,
@@ -3804,6 +3843,21 @@ describe('plugin foreground fallback host gating', () => {
       expect(currentModel.id).toBe('gpt-c');
       expect(switchModel).toHaveBeenCalledTimes(1);
 
+      const prompt = {
+        sessionID,
+        messageID: 'new-user',
+        prompt: { text: 'continue with the selected model' },
+        metadata: {},
+      };
+      const finish = bridge.observePromptIntent(prompt);
+      await bridge.handlePrompt(prompt);
+      finish?.();
+      await context(prompt.messageID, 'gpt-c', 'backup', prompt.metadata);
+      now += 4 * 60 * 60 * 1000;
+      await context(prompt.messageID, 'gpt-c', 'backup', prompt.metadata);
+      await internalAdmission('before-reprobe', 'gpt-c');
+      expect(switchModel).toHaveBeenCalledTimes(1);
+
       now += 60 * 60 * 1000;
       await internalAdmission('at-reprobe', 'gpt-c');
       expect(currentModel.id).toBe('gpt-b');
@@ -3811,6 +3865,72 @@ describe('plugin foreground fallback host gating', () => {
         providerID: 'openai',
         id: 'gpt-b',
       });
+
+      sessionID = 'queued-manual-selection';
+      await fallback();
+      await context('old-context', 'gpt-c', 'backup');
+      const result = await hooks['v2.refreshProfiles']({ detached: true });
+      if (!result.ok) throw new Error(result.reason);
+      const delegate = () =>
+        hooks['v2.resolveDelegatedModel']({
+          agentType: 'explorer',
+          parentSessionID: sessionID,
+          bundle: result.bundle,
+        })();
+      expect(delegate()).toBe('backup/child');
+      const manual = {
+        sessionID,
+        messageID: 'manual',
+        delivery: 'queue',
+        prompt: { text: `use another model ${SLIM_INTERNAL_INITIATOR_MARKER}` },
+        metadata: {},
+      };
+      const later = {
+        ...manual,
+        messageID: 'later',
+        prompt: { text: 'queued next' },
+      };
+      for (const admitted of [manual, later]) {
+        const finishIntent = bridge.observePromptIntent(admitted);
+        await bridge.handlePrompt(admitted);
+        finishIntent?.();
+      }
+      expect(delegate()).toBe('backup/child');
+      await context(
+        manual.messageID,
+        'manual-model',
+        'openai',
+        manual.metadata,
+        true,
+      );
+      expect(delegate()).toBe('openai/child');
+      const inbox = (
+        type: 'enqueued' | 'delivered',
+        admission: typeof manual,
+      ) =>
+        hooks.fallbackService?.handleEvent({
+          type: `session.inbox.${type}`,
+          data: {
+            sessionID,
+            inboxID: admission.messageID,
+            item: { type: 'user', payload: { metadata: admission.metadata } },
+          },
+        });
+      await inbox('enqueued', manual);
+      await inbox('delivered', manual);
+      await inbox('enqueued', later);
+      await inbox('delivered', later);
+      await context(later.messageID, 'gpt-b', 'openai', later.metadata);
+      await fallback();
+      expect(delegate()).toBe('backup/child');
+      await context(
+        manual.messageID,
+        'manual-model',
+        'openai',
+        manual.metadata,
+        true,
+      );
+      expect(delegate()).toBe('backup/child');
     } finally {
       await hooks.dispose?.();
       nowSpy.mockRestore();
@@ -4124,7 +4244,7 @@ describe('plugin foreground fallback host gating', () => {
       } as never);
       // The refusal outcome is created by the failed step event itself; the
       // pending-outcome read only observes it.
-      const pending = hooks['v2.pendingRefusalOutcome']?.(
+      const pending = hooks.fallbackService?.pendingRefusalOutcome(
         data.sessionID,
         data.assistantMessageID,
       );
@@ -4256,6 +4376,7 @@ describe('plugin foreground fallback host gating', () => {
         fallback: { enabled: true },
         agents: {
           orchestrator: { model: ['openai/gpt-b', 'openai/gpt-c'] },
+          explorer: { model: ['retired/primary', 'live/backup'] },
         },
       }),
     );
@@ -4285,6 +4406,17 @@ describe('plugin foreground fallback host gating', () => {
       );
       expect(switchModel).not.toHaveBeenCalled();
       expect(retryEvent.decision).toEqual({ retry: true, delay: 2_000 });
+      await hooks.config?.({ agent: {} });
+      const result = await hooks['v2.refreshProfiles']({ detached: true });
+      if (!result.ok) throw new Error(result.reason);
+      const delegate = (isAvailable: (model: { id: string }) => boolean) =>
+        hooks['v2.resolveDelegatedModel']({
+          agentType: 'explorer',
+          parentSessionID: retryEvent.sessionID,
+          bundle: result.bundle,
+        })(isAvailable);
+      expect(delegate(() => true)).toBe('retired/primary');
+      expect(delegate(({ id }) => id === 'backup')).toBeUndefined();
       await hooks.dispose?.();
     } finally {
       capture.mockRestore();

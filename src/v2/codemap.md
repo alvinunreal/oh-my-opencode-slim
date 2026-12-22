@@ -96,9 +96,10 @@ shares native command-marker submission between command and Interview paths.
   its normal report format. When tagged content is present, the context bridge
   copies the last eligible part for one ephemeral cache hint, skipping volatile
   messages. See [Cache Verification](../../docs/cache-verification.md).
-- `retry` steers native decisions when foreground fallback is available. Refusal
-  and no-route continuations use the latest user, synthetic or completed
-  compaction anchor. They reuse the same session; child completion stays native.
+- `retry` steers native decisions when foreground fallback is available,
+  including content-filter refusals. Terminal refusal recovery correlates the
+  failed step; no-route recovery correlates the execution with its anchor.
+  Both reuse the session, and child completion stays native.
 
 ## Delegation and events
 

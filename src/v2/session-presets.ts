@@ -2,6 +2,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { log } from '../utils/logger';
+import { fromNativeModel, sameEntry } from './model-selection';
 import { SessionPresetLocationMismatch } from './preset-rpc';
 import type { V2AgentRuntimeProfiles } from './runtime-profiles';
 import type { V2Context } from './types';
@@ -54,6 +55,15 @@ const recordSchema = z
     execution: bundleSchema.optional(),
     preserveModel: z.boolean().optional(),
     explicitModel: z.boolean().optional(),
+    // Only a confirmed Slim switch moves this head; false revokes it.
+    explicitLaunch: z
+      .union([
+        z.literal(false),
+        z
+          .object({ agent: z.string(), start: z.number().int().nonnegative() })
+          .strict(),
+      ])
+      .optional(),
     inheritedProviderID: z.string().min(1).optional(),
   })
   .strict();
@@ -64,6 +74,34 @@ export type SessionTeamBundle = Omit<
 > & {
   profiles: V2AgentRuntimeProfiles;
 };
+
+function modelPosition(
+  chain: SessionTeamBundle['chains'][string] | undefined,
+  selection: unknown,
+): number {
+  const parsed = model.safeParse(selection);
+  if (!parsed.success || !chain) return -1;
+  const selected = fromNativeModel(parsed.data);
+  // Native selection cannot distinguish identical entries. Use the last
+  // occurrence so a retry never revisits the segment between duplicates.
+  return chain.findLastIndex((entry) => sameEntry(entry, selected));
+}
+
+async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal) {
+  let abort = () => {};
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        abort = () => reject(signal.reason);
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
 export type SessionPresetRecord = Omit<
   z.infer<typeof recordSchema>,
   'bundle' | 'execution'
@@ -89,9 +127,13 @@ export type SessionTeamAdmission = {
   /** Null explicitly leaves execution to the host, never a missing capture. */
   bundle: SessionTeamBundle | null;
   explicitModel: boolean;
-  inheritedProviderID?: string;
-  /** Native continuation selection, captured from the direct parent's team. */
+  /** Preset model choice kept for override logging when explicitModel is true. */
   model?: string;
+  inheritedProviderID?: string;
+  /** Uses captured routing, checking the catalog only if adopting a team. */
+  resolveResumeModel?: () => Promise<string | undefined>;
+  /** No catalog-compatible override: keep the host's choice for a new child. */
+  preserveNativeModel?: true;
   /** Parent binding provenance; absent legacy bindings are explicit. */
   selection?: 'explicit' | 'default';
 };
@@ -165,7 +207,7 @@ export function createSessionPresets(options: {
   current: () => SessionTeamBundle;
   named: (name: string) => Promise<SessionTeamBundle>;
 }) {
-  const cache = new Map<string, SessionPresetRecord>();
+  const cache = new Map<string, SessionPresetRecord | undefined>();
   const pending = new Map<string, Promise<unknown>>();
   const available =
     typeof options.storage?.get === 'function' &&
@@ -206,11 +248,15 @@ export function createSessionPresets(options: {
       if (pending.get(id) === task) pending.delete(id);
     }
   }
-  async function read(id: string): Promise<SessionPresetRecord | undefined> {
-    check();
+  async function read(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<SessionPresetRecord | undefined> {
+    check(signal);
     try {
-      const value = await storage().get(key(id));
-      check();
+      const pending = storage().get(key(id));
+      const value = await (signal ? untilAborted(pending, signal) : pending);
+      check(signal);
       if (value === undefined) {
         cache.delete(id);
         return undefined;
@@ -340,24 +386,28 @@ export function createSessionPresets(options: {
         throw new Error('Session preset parent identity mismatch');
       // 'default' records how the root was bound, not a live subscription.
       // Only Apply replaces a bound root's team.
+      const current =
+        existing.explicitLaunch && explicitModel !== undefined
+          ? { ...existing, explicitLaunch: false as const }
+          : existing;
       if (
         explicitModel === true &&
-        (!existing.explicitModel || !existing.preserveModel)
+        (!current.explicitModel || !current.preserveModel)
       ) {
         return write(
           id,
-          { ...existing, explicitModel: true, preserveModel: true },
+          { ...current, explicitModel: true, preserveModel: true },
           signal,
         );
       }
       if (
         explicitModel === false &&
-        (existing.explicitModel || existing.preserveModel)
+        (current.explicitModel || current.preserveModel)
       ) {
-        const { preserveModel: _preserve, ...rest } = existing;
+        const { preserveModel: _preserve, ...rest } = current;
         return write(id, { ...rest, explicitModel: false }, signal);
       }
-      return existing;
+      return current === existing ? existing : write(id, current, signal);
     }
     if (parentID) {
       // Historical/host-created children have no proven launch snapshot.
@@ -402,7 +452,7 @@ export function createSessionPresets(options: {
     id: string,
     signal?: AbortSignal,
     explicitModel?: boolean,
-    expectedParentID?: string,
+    expected?: string | { parentID: string; agent?: string },
   ): Promise<SessionPresetAdmission | undefined> {
     check(signal);
     if (!available) return undefined;
@@ -410,10 +460,16 @@ export function createSessionPresets(options: {
       const info = await absentWhenUnknown(id);
       if (!info) return undefined;
       check(signal);
-      // A continuation probe is not a first turn or model selection for an
-      // unrelated session. Leave the refusal to the native executor.
-      if (expectedParentID !== undefined && info.parentID !== expectedParentID)
-        return undefined;
+      if (typeof expected === 'string') {
+        // A continuation probe is not a first turn or model selection for an
+        // unrelated session. Leave the refusal to the native executor.
+        if (info.parentID !== expected) return undefined;
+      } else if (
+        expected &&
+        (info.parentID !== expected.parentID || info.agent !== expected.agent)
+      ) {
+        throw new Error('Subagent resume identity changed');
+      }
       const record = await ensureTransaction(id, signal, explicitModel, info);
       return { record, identity: admissionIdentity(info) };
     });
@@ -466,6 +522,10 @@ export function createSessionPresets(options: {
         check(signal);
         return existing;
       }
+      const agent = typeof info.agent === 'string' ? info.agent : '';
+      const start = selection?.explicitModel
+        ? modelPosition(bundle.chains[agent], info.model)
+        : -1;
       return write(
         id,
         {
@@ -474,6 +534,7 @@ export function createSessionPresets(options: {
           bundle,
           ...(selection?.preserveModel ? { preserveModel: true } : {}),
           explicitModel: selection?.explicitModel === true,
+          ...(start >= 0 ? { explicitLaunch: { agent, start } } : {}),
           selection: selection?.selection ?? 'explicit',
           ...(selection?.inheritedProviderID
             ? { inheritedProviderID: selection.inheritedProviderID }
@@ -559,6 +620,68 @@ export function createSessionPresets(options: {
     },
     checkActive: check,
     peek: (id: string) => cache.get(id),
+    async switchLaunchModel(
+      id: string,
+      from: unknown,
+      to: unknown,
+      switchModel: () => Promise<unknown>,
+      canAdvance: () => boolean,
+      signal: AbortSignal,
+    ) {
+      return serial(id, async () => {
+        check(signal);
+        const record = cache.has(id) ? cache.get(id) : await read(id, signal);
+        const launch = record?.explicitLaunch;
+        if (!record || !launch)
+          throw new Error('Session fallback launch revoked');
+        const chain = (record.execution ?? record.bundle).chains[launch.agent];
+        const checkSelection = async (position: number) => {
+          const info = await untilAborted(readSession(id), signal);
+          check(signal);
+          if (
+            !canAdvance() ||
+            info?.id !== id ||
+            info.parentID !== record.parentID ||
+            info.agent !== launch.agent ||
+            modelPosition(chain, info.model) !== position
+          )
+            throw new Error('Session fallback selection changed');
+        };
+        const next = modelPosition(chain, to);
+        if (next <= launch.start || modelPosition(chain, from) !== launch.start)
+          throw new Error('Session fallback selection changed');
+        await checkSelection(launch.start);
+        check(signal);
+        if (!canAdvance()) throw new Error('Session fallback turn changed');
+        await untilAborted(switchModel(), signal);
+        await checkSelection(next);
+        if (!canAdvance()) throw new Error('Session fallback turn changed');
+        await write(
+          id,
+          { ...record, explicitLaunch: { ...launch, start: next } },
+          signal,
+        );
+      });
+    },
+    loadFallbackBinding(id: string, signal: AbortSignal) {
+      check(signal);
+      if (cache.has(id)) return;
+      return serial(id, async () => {
+        check(signal);
+        if (cache.has(id)) return;
+        try {
+          const record = await read(id, signal);
+          check(signal);
+          cache.set(id, record);
+        } catch (error) {
+          // Only native identity can exclude a child binding after a failed KV read.
+          check(signal);
+          const info = await untilAborted(readSessionQuiet(id), signal);
+          check(signal);
+          if (info?.id !== id || info.parentID !== undefined) throw error;
+        }
+      });
+    },
     async readState(id: string) {
       requireAvailable();
       return serial(id, async () => {
@@ -593,6 +716,9 @@ export function createSessionPresets(options: {
             ...(previous?.explicitModel !== undefined
               ? { explicitModel: previous.explicitModel }
               : {}),
+            ...(previous?.explicitLaunch !== undefined
+              ? { explicitLaunch: previous.explicitLaunch }
+              : {}),
             ...(previous?.inheritedProviderID
               ? { inheritedProviderID: previous.inheritedProviderID }
               : {}),
@@ -612,8 +738,8 @@ export function createSessionPresets(options: {
       if (!available) return;
       await serial(id, async () => {
         check();
-        await storage().remove(key(id));
         cache.delete(id);
+        await storage().remove(key(id));
       });
     },
     async dispose() {
@@ -688,23 +814,21 @@ export function wrapSessionPresetSubagent(options: {
     );
     // Unchanged teams retain manual model/fallback selections. Legacy and
     // different-agent continuations keep their existing admission behavior.
-    if (
-      existingID &&
-      previous &&
-      !changed &&
-      (admission.explicitModel || !sameAgent)
-    )
-      await resume(existingID, admission.explicitModel);
+    const updateSelection =
+      !changed && previous?.record && (admission.explicitModel || !sameAgent);
     options.presets.checkActive(context.signal);
+    let resumeModel: string | undefined;
+    if (changed && !admission.explicitModel && admission.resolveResumeModel) {
+      resumeModel = await admission.resolveResumeModel();
+      options.presets.checkActive(context.signal);
+    }
     let adopted: SessionPresetRecord | undefined;
     let finishProfile: ((committed: boolean) => void) | undefined;
     let submitted = false;
     let committed = false;
     try {
       const result = await options.execute(
-        changed && !admission.explicitModel && admission.model
-          ? { ...args, model: admission.model }
-          : input,
+        resumeModel ? { ...args, model: resumeModel } : input,
         {
           ...context,
           progress: async (update: Record<string, unknown>) => {
@@ -713,13 +837,19 @@ export function wrapSessionPresetSubagent(options: {
               if (existingID) {
                 if (update.sessionID !== existingID)
                   throw new Error('Subagent resume identity changed');
-                const current = await resume(existingID);
+                const current = await options.presets.ensureAdmission(
+                  existingID,
+                  context.signal,
+                  updateSelection ? admission.explicitModel : undefined,
+                  updateSelection || changed
+                    ? {
+                        parentID: context.sessionID,
+                        agent:
+                          typeof args.agent === 'string' ? args.agent : agent,
+                      }
+                    : context.sessionID,
+                );
                 if (changed && current?.record && !adopted) {
-                  if (
-                    current.identity.parentID !== context.sessionID ||
-                    current.identity.agent !== previous?.identity.agent
-                  )
-                    throw new Error('Subagent resume identity changed');
                   // Native selection is already applied. Options retain their
                   // captured inheritance origin, not an explicit override's
                   // provider (the same source used when binding a new child).
@@ -732,6 +862,9 @@ export function wrapSessionPresetSubagent(options: {
                     ...(current.record.execution ? { execution: bundle } : {}),
                     preserveModel: true,
                     explicitModel: admission.explicitModel,
+                    ...(current.record.explicitLaunch !== undefined
+                      ? { explicitLaunch: false as const }
+                      : {}),
                     selection: current.record.selection ?? 'explicit',
                     ...(admission.inheritedProviderID
                       ? { inheritedProviderID: admission.inheritedProviderID }
@@ -750,7 +883,9 @@ export function wrapSessionPresetSubagent(options: {
                   bundle,
                   context.signal,
                   {
-                    preserveModel: typeof args.model === 'string',
+                    preserveModel:
+                      typeof args.model === 'string' ||
+                      admission.preserveNativeModel,
                     explicitModel: admission.explicitModel,
                     ...(admission.selection
                       ? { selection: admission.selection }

@@ -38,6 +38,7 @@ import type { RpcDomain, RpcHandlers } from '@opencode/plugin/promise/rpc';
 import type {
   SessionDomain,
   SessionHooks,
+  SessionRetry,
 } from '@opencode/plugin/promise/session';
 import type { Rpc } from '@opencode/plugin/rpc';
 import type { V2EventSubscriptionType } from './event-subscription';
@@ -47,6 +48,7 @@ import type {
   V2Context,
   V2PermissionRule,
   V2SessionPresetRpcHandlers,
+  V2SessionRetryEvent,
 } from './types';
 
 type Expect<T extends true> = T;
@@ -142,7 +144,8 @@ type MirrorSessionHookNames =
   | 'prompt'
   | 'model.request'
   | 'compaction'
-  | 'generate';
+  | 'generate'
+  | 'retry';
 
 /** The official names the mirror's `session.hook` signature accepts.
  * `cb: never` neutralizes callback contravariance so only the name
@@ -169,6 +172,12 @@ type _mirrorListExact = Expect<
 >;
 
 /** Layer 3: official payload fields the bridges rely on. */
+type _sessionRetry = Expect<
+  SessionRetry extends V2SessionRetryEvent ? true : false
+>;
+type _sessionRetryDecision = Expect<
+  Equal<SessionRetry['decision'], V2SessionRetryEvent['decision']>
+>;
 type _promptMessageId = Expect<
   SessionHooks['prompt'] extends { readonly messageID: string } ? true : false
 >;

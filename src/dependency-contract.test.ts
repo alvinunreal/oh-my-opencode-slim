@@ -256,7 +256,9 @@ describe('server entry dependency graph (pane process boundary)', () => {
       true,
     );
     expect(
-      reachableSet.has(path.join(SRC_DIR, 'hooks', 'session-lifecycle.ts')),
+      reachableSet.has(
+        path.join(SRC_DIR, 'hooks', 'foreground-fallback', 'index.ts'),
+      ),
     ).toBe(true);
     expect(reachable.length).toBeGreaterThan(50);
   });

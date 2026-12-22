@@ -53,10 +53,7 @@ function v2Usage(overrides: {
 /**
  * Plugin ctx for task-session-manager hooks built in this file. The
  * `client.session` stub (no `get`/`messages`) keeps the terminal gate's
- * reads inert by construction instead of relying on `{}` — a ctx without
- * `client` throws once another file's `mock.module` of
- * `utils/opencode-client` leaks into this one and dereferences
- * `ctx.client.session`.
+ * reads inert.
  */
 function _createHookCtx(): never {
   return { client: { session: {} }, directory: '/tmp/proj' } as never;

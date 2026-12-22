@@ -28,6 +28,7 @@ export interface V2GenerateModelRef {
 /** Optional v2 capabilities threaded into the v1 PluginInput. Absent
  * capabilities must leave the input object unchanged (v1 parity). */
 export interface ExperimentalV2 {
+  readonly resolveDefaultAgent?: () => Promise<string | undefined>;
   switchModel?: (
     sessionID: string,
     model: V2GenerateModelRef,
@@ -374,7 +375,7 @@ export function createSessionListShim(
 export function buildPluginInput(
   ctx: V2Context,
   extras?: ExperimentalV2,
-): Record<string, unknown> {
+): Record<string, unknown> & { experimental_v2?: ExperimentalV2 } {
   // Null-safe: reduced hosts may load the factory without a session domain;
   // every method then degrades honestly instead of crashing construction.
   const s = (ctx.session ?? {}) as V2Context['session'];
@@ -725,7 +726,8 @@ export function buildPluginInput(
   };
 
   const directory = resolveV2Directory(ctx);
-  const switchModel = s.switchModel?.bind(s);
+  const switchModel =
+    typeof s.switchModel === 'function' ? s.switchModel.bind(s) : undefined;
   // Same raw reference, only when the host offers both get and synthetic.
   const nativeReportSession = s.get && s.synthetic ? s : undefined;
   return {
@@ -745,6 +747,7 @@ export function buildPluginInput(
     directory,
     worktree: directory,
     ...(extras?.modelDomain ||
+    extras?.resolveDefaultAgent ||
     switchModel ||
     nativeReportSession ||
     s.wait ||
@@ -752,6 +755,9 @@ export function buildPluginInput(
       ? {
           experimental_v2: {
             ...(extras?.modelDomain ? { modelDomain: extras.modelDomain } : {}),
+            ...(extras?.resolveDefaultAgent
+              ? { resolveDefaultAgent: extras.resolveDefaultAgent }
+              : {}),
             ...(s.list ? { listSessions: s.list.bind(s) } : {}),
             ...(s.wait ? { wait: s.wait.bind(s) } : {}),
             ...(switchModel
