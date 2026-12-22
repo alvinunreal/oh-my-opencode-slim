@@ -705,7 +705,7 @@ activation, and update flow.
 Skills are prompt-based instructions injected into an agent's system prompt to
 guide decisions, workflows, and tool use. Unlike MCPs (which are running
 servers), a skill runs no process — it is a focused playbook an agent activates
-when the task calls for it. The plugin registers its eight bundled skills
+when the task calls for it. The plugin registers its eleven bundled skills
 in-process at load — updates apply on restart, nothing is copied to disk. A
 same-named skill directory under `~/.config/opencode/skills/` overrides the
 bundled version.
