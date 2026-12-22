@@ -1,6 +1,6 @@
 # Background Orchestration
 
-Slim is a specialist operating model over **native OpenCode 2.3+ subagents**.
+Slim is a specialist operating model over **native OpenCode 2.6.0+ subagents**.
 OpenCode owns child execution, continuation, steering, durable Jobs, completion
 admission and restart recovery. Slim supplies routing/coordination policy and
 optional on-demand controls, not another job ledger.
@@ -24,8 +24,8 @@ See [Configuration](configuration.md#minimal-setup) for a minimal setup.
 There is no Slim reusable-session pool, short alias authority, board injection,
 wall-clock watchdog, concurrency queue or periodic idle TODO wake. Removed
 settings do not configure native equivalents. See
-[Upgrading](installation.md#upgrading) before loading this source on an older
-host/configuration.
+[Upgrading](installation.md#upgrading) before loading this source with older
+configuration.
 
 ## Coordination policy
 
@@ -43,11 +43,11 @@ For delegated work:
 3. Make each brief self-contained: goal, constraints, paths/lines, allowed edits,
    validation owner and expected evidence. Preserve a user-directed specialist
    request verbatim, separate from the caller's interpretation.
-4. Keep each returned session ID and continue only independent work. Submission
-   is not completion; use native completion delivery rather than polling.
-5. Inspect results/artifacts against the request. Missing scope and out-of-scope
-   changes are defects. Continue the same child for repairs rather than create a
-   fresh lane to reload its context.
+4. Name each delegation for the work it covers (e.g. `Billing webhook retries`)
+   and keep the returned session ID. Wait for native completion rather than polling.
+5. Check results against the request. For fixes and follow-ups, continue the
+   child that did the work, not just the last child with the same role. If the
+   ID is missing, [look it up by title](tools.md#background-task-control).
 6. Reconcile every writer before final checks. Lanes run focused checks; final
    verification runs once at the settled state, proportionate to risk. Require
    commands, exit statuses, evidence and explicit skips; revalidate after edits.
@@ -82,8 +82,8 @@ produced artifacts. Slim adds no duplicate completion message.
 [Tools](tools.md#background-task-control) owns the argument and result contracts
 for optional controls. Their ownership is narrower than native APIs:
 
-- Status is an exact owned-child read after a missing result, not a poll loop;
-  missing or ambiguous evidence stays `unknown`.
+- A title search lists candidates. Reading status after a missing result requires
+  an exact child ID; missing or ambiguous evidence stays `unknown`.
 - Cancellation asks native interruption while retaining the session. Acceptance
   is not confirmed cleanup, rollback or deletion; an idle interrupt is a no-op.
 - Parent replies answer **permissions**, not V2 question forms. Questions use
@@ -125,8 +125,9 @@ and a host completion event each prove different things; none proves output
 quality by itself.
 
 `scripts/verify-v2-native-lifecycle.ts` exercises the packed plugin against its
-specified real host with a mock provider, including off-mode Council/Observer.
-That validates routing and request construction, not external model quality or
-all restart race windows. Cache properties and optional-loading checks cover the
-separate invariants described in [Runtime Efficiency](runtime-efficiency.md)
-and [Cache Verification](cache-verification.md).
+specified real host with a mock provider, including off-mode Council/Observer
+and host-default Build → Explorer → Observer depth. That validates routing and
+request construction, not external model quality or all restart race windows.
+Cache properties and optional-loading checks cover the separate invariants
+described in [Runtime Efficiency](runtime-efficiency.md) and
+[Cache Verification](cache-verification.md).

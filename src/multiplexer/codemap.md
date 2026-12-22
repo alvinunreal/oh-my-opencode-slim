@@ -23,9 +23,8 @@ multiplexer-specific command translation.
 - **Concrete Implementations** (all client-local):
   - `TmuxMultiplexer`: tmux CLI commands, `-S <socket>` from `TMUX`,
     pane-level anchoring from `TMUX_PANE`
-  - `ZellijMultiplexer`: `new-pane --tab-id <parent tab> --direction <dir>`,
-    always same-tab (no dedicated agents tab), `--session` from
-    `ZELLIJ_SESSION_NAME`
+  - `ZellijMultiplexer`: same-tab placement using the parent pane's session ID
+    or explicit session name, depending on CLI support
   - `HerdrMultiplexer`: Herdr Desktop uses `hc run --parent HC_TERMINAL_ID`
     and closes owned children with `hc kill` or finished records with `hc rm`;
     legacy Herdr uses `pane split`, `pane rename`, `pane run` and requires
@@ -250,11 +249,10 @@ has no cwd flag (the split inherits the anchor's working directory).
 
 ### Zellij Implementation
 
-- Detection `ZELLIJ_PANE_ID`; every invocation is prefixed with
-  `--session <ZELLIJ_SESSION_NAME>`.
-- Single placement behavior: `new-pane --tab-id <parent tab> [--direction
-  <dir>]`, same tab as the parent; a silently dropped directed split is
-  retried once without the direction.
+- Detection `ZELLIJ_PANE_ID`; 0.46.1+ uses `ZELLIJ_SESSION_ID` when present,
+  otherwise `--session <ZELLIJ_SESSION_NAME>`.
+- Resolve the parent tab on each spawn. See [Zellij](zellij/codemap.md) for
+  pane-targeted and tab-targeted placement.
 - Version gate >= 0.44.1 (`new-pane --tab-id` and the stable `tab_id` field of
   `list-panes --json --tab --all`).
 
@@ -372,8 +370,8 @@ has no cwd flag (the split inherits the anchor's working directory).
 
 ### Error Handling
 
-- Fail-closed everywhere: unresolvable anchor → no multiplexer command is
-  issued; embedded host → no pane; readiness timeout → no pane.
+- No viewer is created for an unresolved anchor, an embedded host, or a
+  readiness timeout.
 - Every "no pane" outcome is logged with a distinguishable reason from
   `NO_PANE_REASONS`; failures never abort the remaining lifecycle work.
 - Graceful degradation: an unavailable adapter is skipped rather than failing

@@ -5,7 +5,13 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { URL } from 'node:url';
-import { extractResumeSlug, readJsonBody, sendHtml, sendJson } from './helpers';
+import {
+  extractResumeSlug,
+  readJsonBody,
+  safeDecodePathname,
+  sendHtml,
+  sendJson,
+} from './helpers';
 import type { createInterviewService } from './service';
 import type {
   InterviewAnswer,
@@ -160,6 +166,12 @@ export function createInterviewServer(deps: {
       return;
     }
     const pathname = url.pathname;
+    // Later decodeURIComponent calls on path segments cannot throw once the
+    // whole path is known to decode.
+    if (safeDecodePathname(pathname) === null) {
+      sendJson(response, 400, { error: 'Invalid request URL' });
+      return;
+    }
 
     // Dashboard: root page listing all interviews
     if (request.method === 'GET' && pathname === '/') {

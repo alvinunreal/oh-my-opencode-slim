@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 
+import { buildPluginInput } from '../v2/client-shim';
 import {
   createNativeTaskControlTools,
   type NativePermissionBridge,
@@ -379,11 +380,23 @@ describe('native task controls', () => {
     expect(abort).not.toHaveBeenCalled();
   });
 
-  test('tasks require the host identifier parameter', async () => {
-    const { tools } = createTools();
-    await expect(tools.task_status.execute({}, v2Context)).rejects.toThrow(
-      'task_status requires sessionID',
-    );
+  test('task_status requires an explicit ID or search, never both', async () => {
+    const { tools, get } = createTools();
+    for (const args of [
+      {},
+      { task_id: 'ses_child' },
+      { sessionID: '  ' },
+      { sessionID: 'ses_child', search: '' },
+      { sessionID: '', search: 'fix' },
+    ]) {
+      await expect(tools.task_status.execute(args, v2Context)).rejects.toThrow(
+        'requires sessionID or search',
+      );
+    }
+    await expect(
+      tools.task_status.execute({ search: '' }, {} as never),
+    ).rejects.toThrow('task_status requires a calling session');
+    expect(get).not.toHaveBeenCalled();
     await expect(tools.task_cancel.execute({}, v2Context)).rejects.toThrow(
       'task_cancel requires sessionID',
     );
@@ -396,19 +409,121 @@ describe('native task controls', () => {
     ).rejects.toThrow('no session.get API');
   });
 
-  test('the v2 schema requires sessionID and drops the task_id alias', async () => {
+  test('only task_status accepts search; no control exposes task_id', () => {
     const { tools } = createTools();
-    expect(Object.keys(tools.task_status.args)).toEqual(['sessionID']);
+    expect(Object.keys(tools.task_status.args)).toEqual([
+      'sessionID',
+      'search',
+    ]);
     expect(Object.keys(tools.task_cancel.args)).toEqual(['sessionID']);
     expect(Object.keys(tools.task_reply?.args ?? {})).toEqual([
       'sessionID',
       'request_id',
       'reply',
     ]);
-    // The alias is not accepted as the identifier.
+  });
+
+  test('browsing fits 50 short children or truncates whole UTF-8 rows', async () => {
+    const data = Array.from({ length: 50 }, (_, i) => ({
+      id: `ses_${String(i).padStart(26, '0')}`,
+      parentID: 'ses_parent',
+      agent: 'fixer',
+      title: `Fix issue ${i}`,
+      time: { created: 1, updated: 2 },
+    }));
+    const list = mock(async () => ({ data, cursor: { next: 'opaque' } }));
+    const { task_status } = createNativeTaskControlTools({
+      input: buildPluginInput({ session: { list } } as never) as never,
+    });
+    const browse = async (search = '') =>
+      String(await task_status.execute({ search }, v2Context));
+    data[0].title = `${'a'.repeat(118)}😀x`;
+    data[1].title = `${'a'.repeat(112)}${' '.repeat(15)}follow-up`;
+    const padding = ' \t\n'.repeat(10_000);
+    data[2].title = padding;
+    const exactTitle = `${'a'.repeat(118)}😀`;
+    data[3].agent = `${padding}fixer${padding}`;
+    data[3].title = `${padding}${exactTitle}${padding}`;
+    const short = await browse();
+    expect(list.mock.calls).toEqual([
+      [{ parentID: 'ses_parent', archived: false, search: '', limit: 50 }],
+    ]);
+    expect(short).toContain(`${data[0].id} fixer ${'a'.repeat(118)}…`);
+    expect(short).toContain(`${data[1].id} fixer ${'a'.repeat(112)} follow…`);
+    expect(short).toContain(`${data[2].id} fixer (untitled)`);
+    expect(short.split('\n')[3]).toBe(`${data[3].id} fixer ${exactTitle}`);
+    expect(short).toContain(data[49].id);
+    expect(short).toContain('may');
+    expect(short).not.toContain('truncated');
+    expect(Buffer.byteLength(short)).toBeLessThanOrEqual(4096);
+
+    for (const child of data) child.title = '界'.repeat(10_000);
+    const long = await browse('   ');
+    expect(list.mock.calls[1]).toEqual(list.mock.calls[0]);
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(4096);
+    const rows = long.split('\n');
+    expect(rows.pop()).toMatch(/truncated.*narrow/i);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const [i, row] of rows.entries()) {
+      expect(row).toStartWith(`${data[i].id} fixer 界`);
+      expect(row).toEndWith('…');
+    }
+
+    // The warning must displace a row rather than exceed the byte cap.
+    data[0].agent = 'a'.repeat(40);
+    list.mockResolvedValueOnce({ data: [...data.slice(0, 49), null] });
+    const partial = await browse();
+    expect(partial).toStartWith('Warning: Results incomplete;');
+    expect(partial).toEndWith('… Results truncated; narrow search.');
+    expect(Buffer.byteLength(partial)).toBeLessThanOrEqual(4096);
+  });
+
+  test('search skips invalid sessions only when it can return children', async () => {
+    const child = { id: 'ses_b', parentID: 'ses_parent', time: {} };
+    let data: unknown[] = [
+      null,
+      child,
+      { id: 'ses_bad' },
+      { ...child, id: 'ses_a' },
+    ];
+    const list = async () => ({ data });
+    const { task_status } = createNativeTaskControlTools({
+      input: buildPluginInput({ session: { list } } as never) as never,
+    });
+    const search = () => task_status.execute({ search: '' }, v2Context);
+    expect((await search()).split('\n')).toEqual([
+      'Warning: Results incomplete; invalid sessions skipped.',
+      'ses_b ? (untitled)',
+      'ses_a ? (untitled)',
+    ]);
+
+    const filtered = Array(49).fill({ ...child, parentID: 'ses_other' });
+    for (const bad of [null, { ...child, id: '' }, { ...child, time: [] }]) {
+      data = [bad, ...filtered];
+      await expect(search()).rejects.toThrow(
+        'session.list returned an invalid session',
+      );
+    }
+  });
+
+  test('a missing or failed session.list is not an empty search', async () => {
+    const { tools } = createTools();
     await expect(
-      tools.task_status.execute({ task_id: 'ses_child' } as never, v2Context),
-    ).rejects.toThrow('task_status requires sessionID');
+      tools.task_status.execute({ search: '' }, v2Context),
+    ).rejects.toThrow('session.list');
+    const list = mock(async () => ({ data: [], cursor: {} }))
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockResolvedValueOnce({ data: null });
+    const { task_status } = createNativeTaskControlTools({
+      input: buildPluginInput({ session: { list } } as never) as never,
+    });
+    const search = () => task_status.execute({ search: ' fix ' }, v2Context);
+    await expect(search()).rejects.toThrow('read failed');
+    await expect(search()).rejects.toThrow('session.list');
+    expect(await search()).toContain('No matching');
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ search: 'fix' }),
+    );
   });
 
   test('task_status lists the owned child pending permissions', async () => {

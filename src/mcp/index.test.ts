@@ -2,55 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { createBuiltinMcps, getOverriddenBuiltinMcpKeys } from './index';
 
 describe('createBuiltinMcps', () => {
-  test('returns all MCPs when no disabled list provided', () => {
+  test('returns all built-in MCPs', () => {
     const mcps = createBuiltinMcps();
     const names = Object.keys(mcps);
 
-    expect(names).toContain('context7');
-    expect(names).toContain('gh_grep');
-  });
-
-  test('returns all MCPs with empty disabled list', () => {
-    const mcps = createBuiltinMcps([]);
-    const names = Object.keys(mcps);
-
-    expect(names.length).toBe(2);
-    expect(names).toContain('context7');
-    expect(names).toContain('gh_grep');
-  });
-
-  test('excludes single disabled MCP', () => {
-    const mcps = createBuiltinMcps(['gh_grep']);
-    const names = Object.keys(mcps);
-
-    expect(names).not.toContain('gh_grep');
-    expect(names).toContain('context7');
-  });
-
-  test('excludes multiple disabled MCPs', () => {
-    const mcps = createBuiltinMcps(['gh_grep', 'context7']);
-    const names = Object.keys(mcps);
-
-    expect(names).not.toContain('gh_grep');
-    expect(names).not.toContain('context7');
-    expect(names.length).toBe(0);
-  });
-
-  test('excludes all MCPs when all disabled', () => {
-    const mcps = createBuiltinMcps(['context7', 'gh_grep']);
-    const names = Object.keys(mcps);
-
-    expect(names.length).toBe(0);
-  });
-
-  test('ignores unknown MCP names in disabled list', () => {
-    const mcps = createBuiltinMcps(['unknown_mcp', 'nonexistent']);
-    const names = Object.keys(mcps);
-
-    // All valid MCPs should still be present
-    expect(names.length).toBe(2);
-    expect(names).toContain('context7');
-    expect(names).toContain('gh_grep');
+    expect(names).toEqual(['context7', 'gh_grep']);
   });
 
   test('MCP configs have required properties', () => {
@@ -79,17 +35,6 @@ describe('createBuiltinMcps', () => {
 
     expect(gh_grep).toBeDefined();
     expect('url' in gh_grep).toBe(true);
-  });
-
-  test('never throws when disabledMcps is not an array', () => {
-    // Regression test: a malformed/non-array config.disabled_mcps value
-    // must degrade to "nothing disabled" instead of crashing plugin init.
-    const mcps = createBuiltinMcps('' as any);
-    const names = Object.keys(mcps);
-
-    expect(names.length).toBe(2);
-    expect(names).toContain('context7');
-    expect(names).toContain('gh_grep');
   });
 });
 

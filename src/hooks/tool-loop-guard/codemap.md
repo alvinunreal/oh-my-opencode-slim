@@ -87,8 +87,10 @@ Plugin recreation → resetForTests()
 ```
 
 ### Task Supervision Flow
+Title searches use the ordinary argument/result comparison, not the per-child counter.
+
 ```
-task_status calls
+task_status calls with a sessionID
     ↓
 Track lifecycle state from output
     ↓

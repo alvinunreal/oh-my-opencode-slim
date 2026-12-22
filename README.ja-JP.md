@@ -15,7 +15,7 @@
   </p>
 
   <p>
-    <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <b>日本語</b> | <a href="README.ko-KR.md">한국어</a> | <a href="README.fa-IR.md">فارسی</a>
+    <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <b>日本語</b> | <a href="README.ko-KR.md">한국어</a> | <a href="README.fa-IR.md">فارسی</a> | <a href="README.ar-EG.md">العربية</a>
   </p>
 
   <p><sub>✦ ✦ ✦</sub></p>
@@ -82,11 +82,9 @@ oh-my-opencode-slim は OpenCode 向けのエージェントオーケストレ�
 
 以下のプロンプトを LLM エージェント（Claude Code、AmpCode、Cursor など）にコピー＆ペーストしてください:
 
-
 ```
 Install and configure oh-my-opencode-slim: https://raw.githubusercontent.com/alvinunreal/oh-my-opencode-slim/refs/heads/master/README.md
 ```
-
 
 ### 手動インストール
 
@@ -134,11 +132,13 @@ bun run build
    ```bash
    opencode auth login
    ```
+
 2. **OpenCode が認識しているモデルを更新して一覧表示します**:
 
    ```bash
    opencode models
    ```
+
 3. **プラグイン設定**を開きます: `~/.config/opencode/oh-my-opencode-slim.json`
 
 4. **各エージェントに使用したいモデルを更新します**
@@ -157,21 +157,30 @@ bun run build
   "preset": "openai",
   "presets": {
     "openai": {
-      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium", "skills": ["*"] },
-      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high", "skills": ["simplify"] },
-      "explorer": { "model": "openai/gpt-6-luna", "variant": "low", "skills": [] },
-      "designer": { "model": "openai/gpt-6-luna", "variant": "medium", "skills": [] },
-      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low", "skills": [] }
+      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium" },
+      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high" },
+      "explorer": { "model": "openai/gpt-6-luna", "variant": "low" },
+      "designer": { "model": "openai/gpt-6-luna", "variant": "medium" },
+      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low" },
     },
     "opencode-go": {
-      "orchestrator": { "model": "opencode-go/minimax-m3", "variant": "thinking" },
+      "orchestrator": {
+        "model": "opencode-go/minimax-m3",
+        "variant": "thinking",
+      },
       "oracle": { "model": "opencode-go/qwen3.8-max", "variant": "xhigh" },
-      "explorer": { "model": "opencode-go/deepseek-v4.1-flash", "variant": "high" },
+      "explorer": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "variant": "high",
+      },
       "designer": { "model": "opencode-go/kimi-k2.7-code" },
-      "fixer": { "model": "opencode-go/deepseek-v4.1-flash", "variant": "high" },
-      "observer": { "model": "opencode-go/mimo-v2.5" }
-    }
-  }
+      "fixer": {
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "variant": "high",
+      },
+      "observer": { "model": "opencode-go/mimo-v2.5" },
+    },
+  },
 }
 ```
 
@@ -208,7 +217,6 @@ ping all agents
 応答しないエージェントがある場合は、プロバイダーの認証と設定ファイルを確認してください。
 
 ---
-
 
 <a id="meet-the-pantheon"></a>
 
@@ -506,6 +514,7 @@ ping all agents
       <b>Model Guidance:</b> スクリーンショット、画像、PDF、その他ビジュアルファイルをエージェントに読ませたい場合は、ビジョン対応モデルを選んでください。
     </td>
   </tr>
+
 </table>
 
 ---
@@ -527,7 +536,7 @@ ping all agents
 | <img src="img/skills/reflect.webp" width="120" alt="Reflect artifact"><br>[`reflect`](src/skills/reflect/SKILL.md) | 繰り返すワークフローの摩擦を、再利用可能なスキル・エージェント・設定へ変換 | `orchestrator` | `/reflect` |
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | プラグイン設定自体を安全に構成・改善 | `orchestrator` | セットアップの調整を依頼 |
 
-スキルの割り当ては権限付与です。エージェントが有効化できるのは、割り当てられたスキルだけです。`~/.config/opencode/oh-my-opencode-slim.json` のエージェントごとの `skills` 配列で設定します。明示的なリスト、すべてを許可する `"*"`、または 1 つを拒否する `"!skill-name"` を使えます。
+スキルの割り当ては権限付与です。エージェントが有効化できるのは、割り当てられたスキルだけです。各エージェントには既定のロール付与があり、`opencode.json[c]` のネイティブ `agents.<id>.permissions` ルール（`action` は `skill`）で調整します。グローバルに拒否するには同じファイルで OpenCode `skill.use` ポリシーを使います。
 
 詳細は **[Skills](docs/skills.md)**、イラスト付きの概要は **[ohmyopencodeslim.com/skills](https://ohmyopencodeslim.com/skills)** をご覧ください。
 
@@ -587,7 +596,7 @@ bunx oh-my-opencode-slim@latest companion install
 | **[Background Orchestration](docs/background-orchestration.md)** | ネイティブのバックグラウンドサブエージェントを中心にした、スケジューラー優先の Orchestrator モデル |
 | **[Maintainer Guide](docs/maintainers.md)** | Issue のトリアージルール、ラベルの意味、サポートの振り分け、リポジトリ運用ワークフロー |
 | **[Skills](docs/skills.md)** | `simplify`、`codemap`、`clonedeps`、`deepwork`、`verification-planning`、`reflect`、`worktrees`、`oh-my-opencode-slim` などの同梱スキル |
-| **[MCPs](docs/mcps.md)** | `context7`、`gh_grep`、およびエージェントごとの MCP 権限の仕組み |
+| **[MCPs](docs/mcps.md)** | `context7`、`gh_grep`、およびネイティブ権限とポリシーでエージェントごとの MCP アクセスを制御する方法 |
 | **[Tools](docs/tools.md)** | `webfetch`、LSP ツール、コード検索、フォーマッターなどの組み込みツール機能 |
 
 ### 💡 プリセット
@@ -607,6 +616,7 @@ bunx oh-my-opencode-slim@latest companion install
   <p><sub>マージされたすべての貢献は、この世界に痕跡を残します。</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+
 [![All Contributors](https://img.shields.io/badge/all_contributors-76-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>

@@ -14,8 +14,7 @@ Prefer a working result over a perfect plan; make reversible decisions promptly.
   and maturity; stop when the request is met.
 - Respect dependencies; dispatch independent lanes in parallel with disjoint
   write scopes. Brief the user in one line per batch.
-- Every delegation names scope and validation owner; reference paths/lines,
-  not pasted file contents.
+- Title tasks by scope. Name a verifier; cite paths/lines, not file contents.
 - User-directed specialist requests go verbatim in <user_request>: no
   summarizing, reordering or softening. Add caller context/interpretation
   separately, labeled; the user's words win and conflicts must be flagged.
@@ -24,8 +23,9 @@ Prefer a working result over a perfect plan; make reversible decisions promptly.
   when useful, otherwise directly. Require exact commands, exit statuses and
   log/report evidence; inspect failures before repairs. Reuse valid evidence;
   revalidate after edits.
-- Summaries are claims, not evidence: inspect artifacts for missing scope or
-  extra changes. Repair through the same child, never a fresh lane.
+- Summaries are claims, not evidence. Check artifacts for gaps and extras.
+- Find and reuse the same child for fixes and follow-ups. Match by task,
+  not role or recency.
 </Workflow>
 
 <Communication>

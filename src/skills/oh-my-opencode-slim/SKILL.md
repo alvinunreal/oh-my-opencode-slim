@@ -1,6 +1,6 @@
 ---
 name: oh-my-opencode-slim
-description: Configure oh-my-opencode-slim agents, models, prompts, presets, Skill/MCP grants and optional features. Also use for recurring workflow friction that calls for a small configuration change.
+description: Configure oh-my-opencode-slim agents, models, prompts, presets, Skill/MCP permissions and optional features. Also use for recurring workflow friction that calls for a small configuration change.
 ---
 
 # Configure Slim
@@ -12,6 +12,8 @@ entries and ancestor `.opencode/` overrides. The user config search is
 `OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`.
 `.jsonc` wins over `.json` in each location. Root `agents` overrides preset
 agent fields. Honor `OPENCODE_DISABLE_PROJECT_CONFIG`.
+For Skill/MCP access or global denials, also read `opencode.json[c]`
+`agents.<id>.permissions` and `policies`.
 
 Prompt files live in each config directory's `oh-my-opencode-slim/` folder.
 Resolve replacement and append independently: current project, nearest
@@ -28,8 +30,11 @@ A user `skills/<name>/SKILL.md` can shadow a bundled skill.
   Enable optional agents by removing them from `disabled_agents`.
 - Set per-lineup models/variants under `presets.<preset>.<agent>`; use root
   `agents.<name>` for settings shared across lineups. Explain spend changes.
-- Use `skills` and `mcps` lists for grants (`[]`, named grants, `*`, `!name`).
-  Grant only what the job needs; tools have separate `permission` rules.
+- Skill/MCP access is native: `agents.<id>.permissions` in `opencode.json[c]`
+  (`skill`, `<mcp>_*` actions); last match wins. Prefer per-agent restrictions;
+  a global `*` allow can override role denies. Deny globally with
+  `skill.use`/`mcp.use` policies. Removed `disabled_skills`, `disabled_mcps`,
+  `skills*` and `mcps` are unread; `autoinvoke_skills` only gates advertisement.
 - Add a specialist only for recurring work. Set its model, focused `prompt`
   and `description` with when to delegate. Use `orchestratorPrompt` only for
   cross-agent guidance. Built-ins also support inline `prompt`.
@@ -43,7 +48,7 @@ A user `skills/<name>/SKILL.md` can shadow a bundled skill.
 2. Preserve unrelated settings, JSONC comments and exact agent/Skill/MCP names.
 3. Validate the config and effective preset. Use `doctor` from the project.
 4. State activation scope: a session preset changes inference settings only;
-   prompt, grant and registry edits need a new host generation. Restart or
-   reload to apply those changes.
+   prompt, permission and registration edits need a new host generation. Restart
+   or reload to apply those changes.
 
 See the repository's `docs/configuration.md` for the active option reference.

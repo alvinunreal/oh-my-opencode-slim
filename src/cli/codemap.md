@@ -32,7 +32,7 @@ The CLI follows a command pattern with two primary commands:
 ### Permission and Skill Management
 
 - **custom-skills.ts**: Bundled skill discovery and safe cleanup of legacy copies
-- **skills.ts**: Agent permission management for skills (allow/ask/deny rules; default grants come from the bundled skill registry only)
+- **skills.ts**: Role default Skill grants from the bundled registry; per-agent Skill/MCP access uses native `agents.<id>.permissions` rules and global `skill.use`/`mcp.use` policies
 
 ### Integration Management
 
@@ -54,7 +54,7 @@ The CLI follows a command pattern with two primary commands:
 
 ```
 1. Parse install arguments (preset, background subagents, etc.)
-2. Check OpenCode installation
+2. Check OpenCode 2.6.0+ installation
 3. Add plugin and default LSP setting to OpenCode configuration
 7. Write oh-my-opencode-slim configuration
 ```
@@ -87,7 +87,7 @@ the plugin itself (#1582); the installer no longer writes config entries.
    - explorer → low variant
    - designer → medium variant
    - fixer → low variant
-3. Apply skill permissions based on agent role
+3. Write only model/variant per agent; no Skill/MCP selectors are written
 4. Generate final configuration with schema URL
 ```
 
@@ -105,13 +105,11 @@ the plugin itself (#1582); the installer no longer writes config entries.
 ### Skill Permissions Flow (skills.ts)
 
 ```
-1. Resolve agent skill permissions based on:
-   - Default granted skills per agent type (getDefaultGrantedSkillNames)
-   - User-configured skill lists (skillList parameter)
-   - Disabled skills (disabledSkillNames parameter)
-2. Build effective permissions using skill directives:
-   - Base skills + added skills - removed skills (resolveEffectiveSkills)
-3. Return permission grants as 'allow' | 'ask' | 'deny' for each skill
+1. Resolve bundled default grants per role (getDefaultGrantedSkillNames)
+2. Build native `skill` rules from an `allow`/`deny` wildcard plus named grants
+   (getSkillPermissionsForAgent); an explicit capability list replaces defaults
+3. Native `agents.<id>.permissions` rules and OpenCode `skill.use` policies are the
+   user controls; removed `skills*`/`disabled_skills` selectors are not read
 ```
 
 ## Integration
@@ -139,7 +137,8 @@ the plugin itself (#1582); the installer no longer writes config entries.
 
 - **Orchestrator agent**: Granted all skills by default
 - **Other agents**: Restricted permissions, explicit allow rules from custom skills registry
-- **External skills**: Not granted to specialists by default; add them per agent with `skills` or `skills_add`
+- **External skills**: Not granted to specialists by default; open them per agent with native `agents.<id>.permissions` `skill` rules (deny globally with an OpenCode `skill.use` policy)
+- **MCP access**: Role defaults from `DEFAULT_AGENT_MCPS` become `<mcp>_*` permission actions; override per agent with native `agents.<id>.permissions` rules, or deny globally with an `mcp.use` policy. Removed `mcps`/`disabled_mcps`/`disabled_skills` selectors are not read.
 
 ### Configuration Files
 
@@ -188,4 +187,3 @@ bunx oh-my-opencode-slim doctor [OPTIONS]
 - JSON schema validation
 - File existence and permissions
 - Multiplexer block validation
-- Agent skill permissions

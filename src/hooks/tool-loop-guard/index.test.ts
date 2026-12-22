@@ -127,6 +127,28 @@ describe('tool-loop-guard', () => {
     }
   });
 
+  test('task_status search warns without blocking until results change', async () => {
+    const args = { search: 'login' };
+    const first = 'ses_child1 fixer Fix login';
+    for (let i = 1; i <= 6; i++) {
+      const { output } = await runToolCall('task_status', `s${i}`, args, first);
+      expect(output).toBe(i < 3 ? first : `${first}\n${LOOP_GUARD_WARNING}`);
+    }
+    const changed = `${first}\nses_child2 explorer Check login`;
+    const next = await runToolCall('task_status', 's7', args, changed);
+    expect(next.output).toBe(changed);
+  });
+
+  test('task_status search does not reset exact-ID polling', async () => {
+    const args = { sessionID: 'ses_child1' };
+    const status = makeTaskStatusOutput();
+    await runToolCall('task_status', 's1', args, status);
+    await runToolCall('task_status', 's2', args, status);
+    await runToolCall('task_status', 'q', { search: '' }, 'ses_child1 fixer');
+    const third = await runToolCall('task_status', 's3', args, status);
+    expect(third.output).toContain(LOOP_GUARD_WARNING);
+  });
+
   test('a new parent turn resets polling counters but not within-turn detection', async () => {
     const statusOutput = makeTaskStatusOutput();
 
@@ -466,6 +488,45 @@ describe('tool-loop-guard', () => {
         args: { path: 'src/big.ts', offset: 1, limit: 200 },
       }),
     ).resolves.toBeUndefined();
+  });
+
+  test('normalizes a dotdot-prefixed file name across path spellings', async () => {
+    // `..foo.ts` is a file inside the workspace, not a parent traversal:
+    // the relative and absolute spellings must canonicalize identically,
+    // or alternating them evades the loop counter forever.
+    hook = createToolLoopGuardHook({ directory: '/workspace/proj' });
+    const spellings = [
+      { path: '..foo.ts', offset: 1, limit: 100 },
+      { filePath: '/workspace/proj/..foo.ts', offset: 1, limit: 100 },
+      { path: '..foo.ts', offset: 1, limit: 100 },
+      { filePath: '/workspace/proj/..foo.ts', offset: 1, limit: 100 },
+      { path: '..foo.ts', offset: 1, limit: 100 },
+    ];
+    for (let i = 0; i < spellings.length; i++) {
+      await hook['tool.execute.before'](beforeInput({ callID: `d${i + 1}` }), {
+        args: spellings[i],
+      });
+      const out = {
+        output:
+          i % 2 === 1
+            ? 'Read file /workspace/proj/..foo.ts, lines 1-100\n[content]'
+            : 'Read file ..foo.ts, lines 1-100\n[content]',
+        metadata: {},
+      };
+      await hook['tool.execute.after'](
+        afterInput({ callID: `d${i + 1}` }),
+        out,
+      );
+      if (i >= 2) {
+        expect(out.output).toContain(LOOP_GUARD_WARNING);
+      }
+    }
+
+    await expect(
+      hook['tool.execute.before'](beforeInput({ callID: 'd6_same' }), {
+        args: { filePath: '/workspace/proj/..foo.ts', offset: 1, limit: 100 },
+      }),
+    ).rejects.toThrow('infinite loop');
   });
 
   test('observeNewUserMessage resets read streak across external user turns but ignores internal admissions', async () => {

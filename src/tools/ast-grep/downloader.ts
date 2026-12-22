@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { extractZip } from '../../utils';
 import { crossWrite } from '../../utils/compat';
+import { resolveXdgDir } from '../../utils/env';
 
 const REPO = 'ast-grep/ast-grep';
 
@@ -43,8 +44,14 @@ export function getCacheDir(): string {
     return resolve(base, 'oh-my-opencode-slim', 'bin');
   }
 
-  const xdgCache = process.env.XDG_CACHE_HOME;
-  const base = xdgCache || join(homedir(), '.cache');
+  // A relative XDG_CACHE_HOME is resolved against the server cwd by
+  // resolve() below (deliberate, see cli-relative-cache.test.ts); only
+  // whitespace-only values fall back.
+  const base = resolveXdgDir(
+    process.env.XDG_CACHE_HOME,
+    join(homedir(), '.cache'),
+    { allowRelative: true },
+  );
   return resolve(base, 'oh-my-opencode-slim', 'bin');
 }
 

@@ -8,7 +8,6 @@ import {
   validateExplicitHostConfig,
 } from './feature-gates';
 import { parseJsonConfigText } from './jsonc';
-import { repairLegacyExplorerMcps } from './legacy-preset-defaults';
 import { getConfigSearchDirs } from './paths';
 import type { ResolvedPresetMap } from './presets';
 import {
@@ -123,8 +122,6 @@ const INTERVIEW_CONFIG_KEYS = [
 const DISABLED_CONFIG_KEYS = [
   'disabled_agents',
   'disabled_tools',
-  'disabled_mcps',
-  'disabled_skills',
   'disabled_hooks',
   'disabled_commands',
 ] as const;
@@ -446,12 +443,6 @@ export function loadRawPluginConfigFromPath(
     // before the value enum rejects the whole file, reported per value.
     stripRemovedDisabledValues(rawConfig, (message) =>
       emitWarning('removed-key', message),
-    );
-
-    // Old generated preset pairs lose their retained librarian MCP list to the
-    // stale empty explorer override; strip only that exact raw-layer shape.
-    repairLegacyExplorerMcps(rawConfig, (message) =>
-      emitWarning('normalized', message),
     );
 
     // Normalize disabled_* config keys before schema validation so a
@@ -932,12 +923,6 @@ export function loadPluginConfig(
   if (runtimeConfig.agents) {
     runtimeConfig.agents = mergeAgentOverrides({}, runtimeConfig.agents);
   }
-
-  // Note: per-agent skill directives (skills_add/skills_remove) are left
-  // raw in the returned config. They are folded into the effective skills
-  // list by RuntimeConfig.agents(), the single resolution point, so runtime
-  // /preset switching re-resolves them from the raw preset layers instead
-  // of operating on an already-baked skills array.
 
   // Normalize companion config defaults
   if (runtimeConfig.companion) {

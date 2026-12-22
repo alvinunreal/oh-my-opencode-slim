@@ -31,7 +31,8 @@ server-side sidebar recorder: no state-file writes or parent-hydration
 also leaves the sidebar-state implementation unloaded; enabled sidebars retain
 the same file locking, batching and activity semantics.
 `disabled_tools: ["webfetch"]` skips the enhanced implementation. Even when
-enabled, its JSDOM parser stays unloaded until HTML extraction is requested.
+enabled, its HTML extraction stack (JSDOM, Readability, Turndown) stays
+unloaded until HTML extraction is requested.
 Companion request detection keeps its 250ms interval; its config refresh is a
 separate once-per-second duty.
 
@@ -39,7 +40,17 @@ separate once-per-second duty.
 
 Agent registration reuses merged overrides, model arrays and MCP inputs within
 each pass; a larger custom-agent roster no longer repeats those whole-table
-derivations. Health accounting comes from completed registrations.
+derivations. Health accounting comes from completed registrations. Inference-only
+refreshes skip replacement/append prompt discovery and file reads entirely;
+the full registration still checks prompt conflicts.
+
+User permissions live in native OpenCode configuration. Ordinary children no
+longer parse host config files, compile deny tails, read the agent catalog, or
+replace session permissions. One native session read on admission checks whether
+a prior Marketplace ceiling needs restoration. Only a package agent compiles a
+ceiling; its original native rules are retained in host metadata for restart and
+agent-switch recovery. There is no plugin policy cache or second permission
+resolver for ordinary agents.
 
 On v2 with session preset routing enabled, one prompt admission reuses its
 validated session identity and preset binding for profile capture; the next
@@ -83,13 +94,15 @@ hook, tool or utility barrels:
   management tools stay registered and resolve one shared service on the first
   validated, authorized, non-aborted call; failed initialization can be retried.
   This shifts startup work to first use, not an end-to-end speedup.
-- The image relay loads only for `image_routing: "auto"`. Phase reminders
-  require the Slim Orchestrator. Deepwork goal and Council injections load
-  only when enabled.
+- The image relay loads only for `image_routing: "auto"`. It checks image
+  identity before full payload extraction, skipping full-payload base64 decodes
+  for non-image PDF/audio attachments. Untyped media keeps signature-based
+  rescue, and non-image parts stay inline. Phase reminders require the Slim
+  Orchestrator. Deepwork goal and Council injections load only when enabled.
 - Without consumers, Slim skips the associated message and tool work.
   `generate` applies request options and does no work if the finalized agent
   roster needs none; `compaction` is registered for tagged
-  injections, and `prompt` for admission and child permissions. With no
+  injections, and `prompt` for package admission and child permission ceilings. With no
   bundled skills to register or legacy disk copies to clean up, Slim skips its
   skill transform.
 - Council seat assembly loads only when the Council agent is present. It wraps

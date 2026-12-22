@@ -93,18 +93,6 @@ export const DEFAULT_MAX_SESSION_METADATA_ENTRIES = 1000;
 
 export type ImageRouting = 'auto' | 'direct';
 
-/** Permission keys that accept only a scalar action — never a pattern map.
- * Mirrors opencode's v1 permission config typing; enforced by the config
- * schema's refinement. */
-export const STRING_ONLY_PERMISSION_KEYS = [
-  'todowrite',
-  'question',
-  'webfetch',
-  'websearch',
-  'codesearch',
-  'doom_loop',
-] as const;
-
 export function resolveImageRouting(
   imageRouting: ImageRouting | undefined,
   observerEnabled: boolean,

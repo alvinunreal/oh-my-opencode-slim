@@ -1196,8 +1196,8 @@ describe('v2 tui preset plugin', () => {
       },
     );
 
-    test('sidebar projects session observations before the session team', async () => {
-      writeUserConfig({ ...makeConfig(), compactSidebar: false });
+    test.each([false, true])('live child model (%s)', async (compact) => {
+      writeUserConfig({ ...makeConfig(), compactSidebar: compact });
       process.env.XDG_DATA_HOME = path.join(configHome, 'session-team-data');
       process.env.OH_MY_OPENCODE_SLIM_TUI_REFRESH_MS = '60000';
       recordTuiAgentModels(
@@ -1209,11 +1209,6 @@ describe('v2 tui preset plugin', () => {
         },
         projectDir,
       );
-      recordTuiSessionParent('child-a', 'root-a', projectDir);
-      recordTuiAgentActivity(
-        { sessionID: 'child-a', agentName: 'explorer', active: true },
-        projectDir,
-      );
       recordTuiAgentModel(
         {
           sessionID: 'root-a',
@@ -1223,14 +1218,21 @@ describe('v2 tui preset plugin', () => {
         },
         projectDir,
       );
-      recordTuiAgentModel(
-        {
-          sessionID: 'child-a',
-          agentName: 'explorer',
-          model: 'live/child-observed',
-        },
-        projectDir,
-      );
+      for (const [sessionID, parent, model] of [
+        ['child-a', 'root-a', 'alt/child-observed'],
+        ['same', 'root-a', 'saved/team-child'],
+        ['child-b', 'root-b', 'other/hidden'],
+      ]) {
+        recordTuiSessionParent(sessionID, parent, projectDir);
+        recordTuiAgentActivity(
+          { sessionID, agentName: 'explorer', active: true },
+          projectDir,
+        );
+        recordTuiAgentModel(
+          { sessionID, agentName: 'explorer', model },
+          projectDir,
+        );
+      }
       const stub = makeSetupCtx({ sessionDirectory: projectDir });
       (stub.ctx.ui as { router: { current: () => unknown } }).router.current =
         () => ({ type: 'session', sessionID: 'root-a' });
@@ -1275,9 +1277,10 @@ describe('v2 tui preset plugin', () => {
         await screen.renderOnce();
         const frame = screen.captureCharFrame();
         expect(frame).toContain('root-observed');
-        expect(frame).toMatch(/variant\s+high/);
-        expect(frame).toContain('team-child');
-        expect(frame).not.toContain('child-observed');
+        if (!compact) expect(frame).toMatch(/variant\s+high/);
+        expect(frame).toMatch(/team-child *\n +! live alt\/child-observed\s/);
+        expect(frame).not.toContain('saved/team-child');
+        expect(frame).not.toContain('other/hidden');
         expect(frame).not.toContain('preset-root');
       } finally {
         cleanup?.();

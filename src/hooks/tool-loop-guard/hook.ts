@@ -22,7 +22,7 @@ import { log } from '../../utils/logger';
  *   args call produced an output byte-identical to the prior call. A call
  *   that returns NEW information resets the run, so it can never accumulate
  *   toward a block (a legitimate re-read after the file changed).
- * - task_status alone uses a task-ID/lifecycle-state stream, so
+ * - Only exact-ID task_status uses a task-ID/lifecycle-state stream, so
  *   polls are still recognized without treating arg changes as
  *   progress. The stream resets at a parent turn boundary or meaningful
  *   action.
@@ -93,7 +93,15 @@ function normalizeReadTarget(rawPath: string, directory?: string): string {
     const rel = path
       .relative(directory, path.resolve(rawPath))
       .replace(/\\/g, '/');
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    // Segment-aware parent check (same shape as apply-patch's
+    // execution-context confinement): `..foo.ts` is a file inside the
+    // workspace, only `..` itself or a leading `../` escapes it.
+    if (
+      rel &&
+      rel !== '..' &&
+      !rel.startsWith('../') &&
+      !path.isAbsolute(rel)
+    ) {
       return rel;
     }
   }
@@ -264,20 +272,17 @@ export function createToolLoopGuardHook(
       }
 
       const key = fingerprint(tool, normalizedArgs);
-      if (tool === 'task_status') {
+      const taskID =
+        tool === 'task_status' ? taskIDFromArgs(output.args) : undefined;
+      if (taskID) {
         if (input.callID) {
-          callKeys.set(input.callID, {
-            sessionID,
-            key,
-            taskID: taskIDFromArgs(output.args),
-          });
+          callKeys.set(input.callID, { sessionID, key, taskID });
         }
         return;
       }
 
-      // A non-polling tool call is a meaningful action. It starts a new
-      // supervision observation, while repeated status checks do not.
-      resetTaskSupervision(sessionID);
+      // Searching for a child is not progress on an exact-ID poll.
+      if (tool !== 'task_status') resetTaskSupervision(sessionID);
       const existing = sessions.get(sessionID);
 
       // Refuse only on a CONFIRMED identical run: the previous BLOCK_AT
@@ -322,10 +327,10 @@ export function createToolLoopGuardHook(
       // An after hook without a matching before hook is stale. In particular,
       // do not let a late after hook recreate state after session deletion.
       if (!input.callID || !call) return;
-      if (tool === 'task_status') {
+      if (call.taskID) {
         const taskID = call.taskID;
         const lifecycleState = lifecycleStateFromOutput(output.output);
-        if (!taskID || !lifecycleState) return;
+        if (!lifecycleState) return;
 
         let states = taskSupervision.get(sessionID);
         if (!states) {

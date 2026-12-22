@@ -1947,6 +1947,18 @@ describe('interview server port configuration', () => {
     }
   });
 
+  test('returns 400 for a malformed percent-encoded path', async () => {
+    const server = createInterviewServer({ ...noopDeps, port: 0 });
+    try {
+      const baseUrl = await server.ensureStarted();
+      const response = await fetch(`${baseUrl}/interview/%E0%A4%A`);
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toBe('Invalid request URL');
+    } finally {
+      server.close();
+    }
+  });
+
   test('baseUrl contains the correct port number for fixed port', async () => {
     const held = await bindFreePort();
     const server = createInterviewServer({
