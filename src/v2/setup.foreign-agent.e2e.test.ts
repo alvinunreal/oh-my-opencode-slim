@@ -106,6 +106,7 @@ function makeMockV2Context(projectDir: string, initialAgents: string[]) {
 
   const ctx = {
     app: { name: 'opencode', version: 'v2-census' },
+    rpc: { register: async () => ({ dispose() {} }) },
     options: {},
     location: {
       directory: projectDir,
@@ -171,7 +172,7 @@ function makeMockV2Context(projectDir: string, initialAgents: string[]) {
         id: sessionID,
         parentID: 'ses_marketplace_parent',
         agent: 'historian',
-        directory: projectDir,
+        location: { directory: projectDir },
       }),
       update: async (input: unknown) => calls.childUpdates.push(input),
       hook: async (name: string, callback: (event: never) => Promise<void>) => {

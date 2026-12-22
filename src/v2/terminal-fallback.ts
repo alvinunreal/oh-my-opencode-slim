@@ -1,3 +1,17 @@
+import { isRecord } from '../utils/guards';
+
+export function isContentFilterStep({
+  finish,
+  error,
+}: Record<string, unknown>) {
+  return (
+    finish === 'content-filter' ||
+    (finish === undefined &&
+      isRecord(error) &&
+      error.type === 'provider.content-filter')
+  );
+}
+
 /** Correlate a no-route failure with the input that started its turn. */
 export function noRouteOutcomeID(inputID: string, message: string): string {
   return `no-route:${JSON.stringify([inputID, message])}`;

@@ -15,6 +15,7 @@ import {
   replayMarkerExpansions,
   type V1CommandBeforeHook,
 } from './session-submit';
+import { isContentFilterStep } from './terminal-fallback';
 import type {
   V2CommandDraft,
   V2Context,
@@ -342,7 +343,7 @@ export function createV2InterviewBridge(
     if (
       managed &&
       type === 'session.step.failed' &&
-      properties.finish === 'content-filter' &&
+      isContentFilterStep(properties) &&
       typeof properties.assistantMessageID === 'string'
     ) {
       refusedMessages.set(sessionID, properties.assistantMessageID);

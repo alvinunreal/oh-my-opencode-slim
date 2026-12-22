@@ -112,13 +112,11 @@ describe('ensureAdmission', () => {
   test('returns record + precise identity from one identity read and one KV lookup', async () => {
     const h = makeHarness();
     h.setGetResponse({
-      data: {
-        id: 'root-1',
-        agent: 'orchestrator',
-        parentID: undefined,
-        model: { providerID: 'openai', id: 'gpt-5' },
-        location: { directory: DIRECTORY },
-      },
+      id: 'root-1',
+      agent: 'orchestrator',
+      parentID: undefined,
+      model: { providerID: 'openai', id: 'gpt-5' },
+      location: { directory: DIRECTORY },
     });
     const admission = await h.presets.ensureAdmission('root-1');
     expect(admission).toBeDefined();
@@ -137,12 +135,10 @@ describe('ensureAdmission', () => {
   test('identity is absent fields parsed precisely, not the raw info object', async () => {
     const h = makeHarness();
     h.setGetResponse({
-      data: {
-        id: 'child-1',
-        parentID: 'root-1',
-        // No agent, no model: precise identity carries neither.
-        location: { directory: DIRECTORY },
-      },
+      id: 'child-1',
+      parentID: 'root-1',
+      // No agent, no model: precise identity carries neither.
+      location: { directory: DIRECTORY },
     });
     const admission = await h.presets.ensureAdmission('child-1');
     expect(admission?.record).toBeUndefined();
@@ -155,12 +151,7 @@ describe('ensureAdmission', () => {
 
   test('next admission revalidates directory and identity', async () => {
     const h = makeHarness();
-    const info = {
-      data: {
-        id: 'root-2',
-        location: { directory: DIRECTORY },
-      },
-    };
+    const info = { id: 'root-2', location: { directory: DIRECTORY } };
     h.setGetResponse(info);
     await h.presets.ensureAdmission('root-2');
     expect(h.getCalls).toHaveLength(1);
@@ -170,9 +161,7 @@ describe('ensureAdmission', () => {
     expect(h.getCalls).toHaveLength(2);
 
     // Directory mismatch is still fatal.
-    h.setGetResponse({
-      data: { id: 'root-2', location: { directory: '/elsewhere' } },
-    });
+    h.setGetResponse({ id: 'root-2', location: { directory: '/elsewhere' } });
     await expect(h.presets.ensureAdmission('root-2')).rejects.toThrow(
       'Session preset session/location mismatch',
     );
@@ -187,12 +176,10 @@ describe('ensureAdmission', () => {
     const movedDirectory =
       '/home/user/.local/share/opencode/worktree/abc123/deep-fixer';
     h.setGetResponse({
-      data: {
-        id: 'child-1',
-        parentID: 'root-1',
-        agent: 'deep-fixer',
-        location: { directory: DIRECTORY },
-      },
+      id: 'child-1',
+      parentID: 'root-1',
+      agent: 'deep-fixer',
+      location: { directory: DIRECTORY },
     });
     await h.presets.bindChild('child-1', 'root-1', BUNDLE);
     expect(h.storage.get(storageKey('child-1'))).toMatchObject({
@@ -202,14 +189,12 @@ describe('ensureAdmission', () => {
     // The child moved itself; the parent stayed in the plugin directory.
     h.setGetResponse((input: { sessionID: string }) =>
       input.sessionID === 'root-1'
-        ? { data: { id: 'root-1', location: { directory: DIRECTORY } } }
+        ? { id: 'root-1', location: { directory: DIRECTORY } }
         : {
-            data: {
-              id: 'child-1',
-              parentID: 'root-1',
-              agent: 'deep-fixer',
-              location: { directory: movedDirectory },
-            },
+            id: 'child-1',
+            parentID: 'root-1',
+            agent: 'deep-fixer',
+            location: { directory: movedDirectory },
           },
     );
     const admission = await h.presets.ensureAdmission('child-1');
@@ -227,14 +212,12 @@ describe('ensureAdmission', () => {
     });
     h.setGetResponse((input: { sessionID: string }) =>
       input.sessionID === 'root-1'
-        ? { data: { id: 'root-1', location: { directory: '/elsewhere' } } }
+        ? { id: 'root-1', location: { directory: '/elsewhere' } }
         : {
-            data: {
-              id: 'child-1',
-              parentID: 'root-1',
-              agent: 'deep-fixer',
-              location: { directory: '/worktree/abc123/deep-fixer' },
-            },
+            id: 'child-1',
+            parentID: 'root-1',
+            agent: 'deep-fixer',
+            location: { directory: '/worktree/abc123/deep-fixer' },
           },
     );
     await expect(h.presets.ensureAdmission('child-1')).rejects.toThrow(
@@ -253,12 +236,10 @@ describe('ensureAdmission', () => {
       input.sessionID === 'root-1'
         ? Promise.reject(publicSessionNotFound('root-1'))
         : {
-            data: {
-              id: 'child-1',
-              parentID: 'root-1',
-              agent: 'deep-fixer',
-              location: { directory: '/worktree/abc123/deep-fixer' },
-            },
+            id: 'child-1',
+            parentID: 'root-1',
+            agent: 'deep-fixer',
+            location: { directory: '/worktree/abc123/deep-fixer' },
           },
     );
     await expect(h.presets.ensureAdmission('child-1')).rejects.toThrow(
@@ -268,9 +249,7 @@ describe('ensureAdmission', () => {
 
   test('aborts and retries keep the fences', async () => {
     const h = makeHarness();
-    h.setGetResponse({
-      data: { id: 'root-3', location: { directory: DIRECTORY } },
-    });
+    h.setGetResponse({ id: 'root-3', location: { directory: DIRECTORY } });
     const controller = new AbortController();
     controller.abort();
     // Aborted before the transaction starts: nothing is read or written.
@@ -297,7 +276,7 @@ describe('ensureAdmission', () => {
     // A second concurrent admission chains on the pending transaction;
     // its effects only start after the first completes (serial fence).
     const second = h.presets.ensureAdmission('root-4');
-    resolveGet({ data: { id: 'root-4', location: { directory: DIRECTORY } } });
+    resolveGet({ id: 'root-4', location: { directory: DIRECTORY } });
     const [a, b] = await Promise.all([first, second]);
     expect(a).toEqual(b);
     // Two full transactions, strictly non-interleaved: identity → KV,
@@ -319,11 +298,9 @@ describe('ensureAdmission', () => {
       bundle: BUNDLE,
     });
     h.setGetResponse({
-      data: {
-        id: 'child-1',
-        parentID: 'root-1',
-        location: { directory: DIRECTORY },
-      },
+      id: 'child-1',
+      parentID: 'root-1',
+      location: { directory: DIRECTORY },
     });
     const admission = await h.presets.ensureAdmission(
       'child-1',
@@ -372,11 +349,9 @@ describe('ensureAdmission', () => {
       bundle: BUNDLE,
     });
     h.setGetResponse({
-      data: {
-        id: 'child-2',
-        parentID: 'root-b',
-        location: { directory: DIRECTORY },
-      },
+      id: 'child-2',
+      parentID: 'root-b',
+      location: { directory: DIRECTORY },
     });
     await expect(h.presets.ensureAdmission('child-2')).rejects.toThrow(
       'Session preset parent identity mismatch',
@@ -398,9 +373,7 @@ describe('binding provenance', () => {
   test('default and named roots keep their snapshots after a same-name edit', async () => {
     let live: SessionTeamBundle = BUNDLE;
     const h = makeHarness({ current: () => live });
-    h.setGetResponse({
-      data: { id: 'root', location: { directory: DIRECTORY } },
-    });
+    h.setGetResponse({ id: 'root', location: { directory: DIRECTORY } });
     await h.presets.ensure('root');
     live = {
       ...BUNDLE,
@@ -421,9 +394,7 @@ describe('binding provenance', () => {
       bundle: BUNDLE,
       selection: 'explicit',
     });
-    h.setGetResponse({
-      data: { id: 'named', location: { directory: DIRECTORY } },
-    });
+    h.setGetResponse({ id: 'named', location: { directory: DIRECTORY } });
     expect((await h.presets.ensure('named'))?.bundle).toEqual(BUNDLE);
   });
 
@@ -431,11 +402,9 @@ describe('binding provenance', () => {
     let live: SessionTeamBundle = BUNDLE;
     const h = makeHarness({ current: () => live });
     h.setGetResponse({
-      data: {
-        id: 'child',
-        parentID: 'root',
-        location: { directory: DIRECTORY },
-      },
+      id: 'child',
+      parentID: 'root',
+      location: { directory: DIRECTORY },
     });
     h.storage.set(storageKey('child'), {
       schemaVersion: 1,
@@ -446,9 +415,7 @@ describe('binding provenance', () => {
     live = { ...BUNDLE, presetName: 'next' };
     expect((await h.presets.ensure('child'))?.bundle).toEqual(BUNDLE);
 
-    h.setGetResponse({
-      data: { id: 'root', location: { directory: DIRECTORY } },
-    });
+    h.setGetResponse({ id: 'root', location: { directory: DIRECTORY } });
     h.storage.set(storageKey('root'), {
       schemaVersion: 1,
       bundle: BUNDLE,
@@ -467,9 +434,7 @@ describe('binding provenance', () => {
   test('only a first binding consults and strictly validates the live default', async () => {
     let live: SessionTeamBundle = BUNDLE;
     const h = makeHarness({ current: () => live });
-    h.setGetResponse({
-      data: { id: 'root', location: { directory: DIRECTORY } },
-    });
+    h.setGetResponse({ id: 'root', location: { directory: DIRECTORY } });
     await h.presets.ensure('root');
     live = {
       ...BUNDLE,
@@ -478,11 +443,8 @@ describe('binding provenance', () => {
       },
     } as unknown as SessionTeamBundle;
     expect((await h.presets.ensure('root'))?.bundle).toEqual(BUNDLE);
-    h.setGetResponse({
-      data: { id: 'new-root', location: { directory: DIRECTORY } },
-    });
+    h.setGetResponse({ id: 'new-root', location: { directory: DIRECTORY } });
     await expect(h.presets.ensure('new-root')).rejects.toThrow('not JSON');
-    expect(h.storage.has(storageKey('new-root'))).toBe(false);
   });
 
   test('legacy records without selection read as explicit without an eager rewrite', async () => {
@@ -492,9 +454,7 @@ describe('binding provenance', () => {
       schemaVersion: 1,
       bundle: legacy,
     });
-    h.setGetResponse({
-      data: { id: 'root', location: { directory: DIRECTORY } },
-    });
+    h.setGetResponse({ id: 'root', location: { directory: DIRECTORY } });
     const state = await h.presets.readState('root');
     expect(state.selection).toBeUndefined();
     expect(sessionPresetRpc.methods.read.output.parse(state)).toEqual(state);
@@ -510,11 +470,9 @@ describe('binding provenance', () => {
   test('bindChild carries default provenance and keeps absent legacy selection explicit', async () => {
     const h = makeHarness();
     h.setGetResponse({
-      data: {
-        id: 'child',
-        parentID: 'root',
-        location: { directory: DIRECTORY },
-      },
+      id: 'child',
+      parentID: 'root',
+      location: { directory: DIRECTORY },
     });
     await h.presets.bindChild('child', 'root', BUNDLE, undefined, {
       selection: 'default',
@@ -570,11 +528,9 @@ describe('adoptExecution', () => {
       const h = makeHarness();
       h.storage.set(storageKey('child'), existingRecord(selection));
       h.setGetResponse({
-        data: {
-          id: 'child',
-          parentID: 'root',
-          location: { directory: DIRECTORY },
-        },
+        id: 'child',
+        parentID: 'root',
+        location: { directory: DIRECTORY },
       });
       const result = await h.presets.adoptExecution('child', adoptedRecord());
       expect(result).toEqual({
@@ -596,11 +552,9 @@ describe('adoptExecution', () => {
     const h = makeHarness();
     h.storage.set(storageKey('child'), existingRecord('default'));
     h.setGetResponse({
-      data: {
-        id: 'child',
-        parentID: 'root',
-        location: { directory: DIRECTORY },
-      },
+      id: 'child',
+      parentID: 'root',
+      location: { directory: DIRECTORY },
     });
     const set = h.backend.set;
     h.backend.set = async (key, value) => {

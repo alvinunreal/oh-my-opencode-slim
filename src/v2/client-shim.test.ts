@@ -28,6 +28,7 @@ function makeCtx(overrides?: Partial<V2Context['session']>): V2Context {
     },
     session: {
       hook: async () => ({ dispose() {} }),
+      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID }),
       ...overrides,
     },
     event: {
@@ -53,7 +54,7 @@ function makeCtxWithPermission(options: {
 }
 
 describe('v2 client shim delegation', () => {
-  test('exposes the real switchModel capability only when available', async () => {
+  test('delegates switchModel with the selected variant', async () => {
     const calls: unknown[] = [];
     const input = buildPluginInput(
       makeCtx({ switchModel: async (args) => void calls.push(args) }),
@@ -64,7 +65,6 @@ describe('v2 client shim delegation', () => {
     const model = { providerID: 'test', id: 'b', variant: 'fast' };
     await channel.switchModel('session', model);
     expect(calls).toEqual([{ sessionID: 'session', model }]);
-    expect(buildPluginInput(makeCtx()).experimental_v2).toBeUndefined();
   });
 
   test('forwards cancellation to native wait and Council evidence reads', async () => {
@@ -104,7 +104,6 @@ describe('v2 client shim delegation', () => {
       ['get', { sessionID: 'ses_child' }, { signal }],
       ['context', { sessionID: 'ses_child' }, { signal }],
     ]);
-    expect(buildPluginInput(makeCtx()).experimental_v2).toBeUndefined();
   });
 
   test('messages maps session.context to v1 {data} with info/parts', async () => {
@@ -238,59 +237,8 @@ describe('v2 client shim delegation', () => {
     expect((input.client as { form?: unknown }).form).toBeUndefined();
   });
 
-  test('messages forwards query.limit as a bounded v2 page in ascending order', async () => {
-    // The bounded tail read (foreground-fallback replay) must hit the
-    // paginated v2 route, not the full context read, or long-lived v2
-    // sessions keep the latency this path exists to avoid.
-    const contextCalls: unknown[] = [];
-    const messageCalls: unknown[] = [];
-    const input = buildPluginInput(
-      makeCtx({
-        context: async (i: { sessionID: string }) => {
-          contextCalls.push(i);
-          return [];
-        },
-        messages: async (i: {
-          sessionID: string;
-          limit?: number;
-          order?: string;
-        }) => {
-          messageCalls.push(i);
-          return {
-            data: [
-              {
-                id: 'm2',
-                role: 'user',
-                content: [{ type: 'text', text: 'newest' }],
-              },
-              {
-                id: 'm1',
-                role: 'user',
-                content: [{ type: 'text', text: 'older' }],
-              },
-            ],
-          };
-        },
-      } as never),
-    );
-    const res = await (
-      input.client as {
-        session: {
-          messages: (a: unknown) => Promise<{ data: unknown[] }>;
-        };
-      }
-    ).session.messages({ path: { id: 'ses_1' }, query: { limit: 50 } });
-    expect(messageCalls).toEqual([
-      { sessionID: 'ses_1', limit: 50, order: 'desc' },
-    ]);
-    expect(contextCalls).toEqual([]);
-    expect(
-      res.data.map((m) => (m as { info: { id: string } }).info.id),
-    ).toEqual(['m1', 'm2']);
-  });
-
   test.each([false, true])(
-    'context fallback maps only the requested tail and preserves compaction evidence (compacted=%s)',
+    'context maps only the requested tail and preserves compaction evidence (compacted=%s)',
     async (compacted) => {
       const mapped = new Set<number>();
       const raw = Array.from({ length: 250 }, (_, index) => ({
@@ -333,35 +281,7 @@ describe('v2 client shim delegation', () => {
     },
   );
 
-  test('messages without query.limit keeps the full context read', async () => {
-    const messageCalls: unknown[] = [];
-    const input = buildPluginInput(
-      makeCtx({
-        context: async () => [
-          {
-            id: 'm1',
-            role: 'user',
-            content: [{ type: 'text', text: 'hello' }],
-          },
-        ],
-        messages: async (i: unknown) => {
-          messageCalls.push(i);
-          return { data: [] };
-        },
-      } as never),
-    );
-    const res = await (
-      input.client as {
-        session: {
-          messages: (a: unknown) => Promise<{ data: unknown[] }>;
-        };
-      }
-    ).session.messages({ path: { id: 'ses_1' } });
-    expect(messageCalls).toEqual([]);
-    expect(res.data).toHaveLength(1);
-  });
-
-  test('compacted context remains incomplete on hosts without persisted messages', async () => {
+  test('compacted context remains incomplete', async () => {
     const input = buildPluginInput(
       makeCtx({
         context: async () => [
@@ -380,33 +300,6 @@ describe('v2 client shim delegation', () => {
     ).toMatchObject({
       page: { source: 'session.context', complete: false },
     });
-  });
-
-  test('compacted context does not read persisted history', async () => {
-    let historyCalls = 0;
-    const input = buildPluginInput(
-      makeCtx({
-        context: async () => [
-          { id: 'compact', type: 'compaction', status: 'completed' },
-          { id: 'baseline', type: 'user' },
-        ],
-        messages: async () => {
-          historyCalls++;
-          return { data: [] };
-        },
-      }),
-    );
-    const result = await (
-      input.client as {
-        session: { messages: (args: unknown) => Promise<unknown> };
-      }
-    ).session.messages({
-      path: { id: 'ses_1' },
-    });
-    expect(result).toMatchObject({
-      page: { source: 'session.context', complete: false },
-    });
-    expect(historyCalls).toBe(0);
   });
 
   test('promptAsync switches model then steers when body.model present', async () => {
@@ -532,62 +425,6 @@ describe('v2 client shim delegation', () => {
       m: 'prompt',
       i: { sessionID: 'ses_1', delivery: 'steer', text: 'user prompt' },
     });
-  });
-
-  test('promptAsync keeps prompting as the degraded path when the host lacks session.synthetic', async () => {
-    // Degraded host (no session.synthetic): the v1 wake prompt's part
-    // metadata cannot survive the text-only v2 translation, so the marker
-    // travels as prompt `metadata` (accepted and propagated by the v2
-    // session.prompt endpoint + hook) — the session-prompt bridge can
-    // still restore it so observeChatMessage does NOT classify the wake
-    // admission as external user activity. On such hosts the wake stays a
-    // visible user message (pre-fix behavior); hosts with session.synthetic
-    // route through it instead (see the tests below).
-    const seq: Array<{ m: string; i: unknown }> = [];
-    const input = buildPluginInput(
-      makeCtx({
-        prompt: async (i: unknown) => {
-          seq.push({ m: 'prompt', i });
-          return {};
-        },
-      } as never),
-    );
-    const promptAsync = (
-      input.client as {
-        session: {
-          promptAsync: (
-            a: Record<string, unknown> & { delivery?: 'steer' | 'queue' },
-          ) => Promise<unknown>;
-        };
-      }
-    ).session.promptAsync;
-    // Internal wake prompt (real ORCHESTRATOR_CHILDREN_WAKE_TEXT part shape).
-    await promptAsync({
-      path: { id: 'ses_1' },
-      body: {
-        agent: 'orchestrator',
-        parts: [createInternalAgentTextPart('wake reminder')],
-      },
-      delivery: 'queue',
-      throwOnError: true,
-    });
-    expect(seq[0]).toMatchObject({
-      m: 'prompt',
-      i: {
-        sessionID: 'ses_1',
-        delivery: 'queue',
-        metadata: { 'oh-my-opencode-slim.internalInitiator': true },
-      },
-    });
-    expect((seq[0].i as { text: string }).text).toContain(
-      'SLIM_INTERNAL_INITIATOR',
-    );
-    // Plain external prompts carry no metadata key.
-    await promptAsync({
-      path: { id: 'ses_1' },
-      body: { parts: [{ type: 'text', text: 'user says hi' }] },
-    });
-    expect(seq[1].i).not.toHaveProperty('metadata');
   });
 
   test('promptAsync routes internal-initiator bodies through session.synthetic', async () => {
@@ -844,7 +681,6 @@ describe('v2 client shim delegation', () => {
     // Method presence is the capability signal: a resolving stub would let
     // callers claim a stop the host never performed.
     expect(session.abort).toBeUndefined();
-    expect(session.get).toBeUndefined();
   });
 
   test('get delegates to session.get and wraps into {data}', async () => {
@@ -1147,24 +983,6 @@ describe('v2 client shim delegation', () => {
     ).resolves.toEqual({ data: [] });
   });
 
-  test('unavailable methods fail explicitly, never fake success', async () => {
-    const input = buildPluginInput(makeCtx({}));
-    const session = (
-      input.client as {
-        session: {
-          prompt: (a: unknown) => Promise<unknown>;
-          promptAsync: (a: unknown) => Promise<unknown>;
-        };
-      }
-    ).session;
-    await expect(
-      session.prompt({ path: { id: 's' }, body: { parts: [] } }),
-    ).rejects.toThrow(/unavailable/i);
-    await expect(
-      session.promptAsync({ path: { id: 's' }, body: { parts: [] } }),
-    ).rejects.toThrow(/unavailable/i);
-  });
-
   test('directory and worktree come from location', () => {
     const input = buildPluginInput(makeCtx({}));
 
@@ -1179,11 +997,6 @@ describe('v2 client shim delegation', () => {
     const input = buildPluginInput(ctx);
     expect(input.directory).toBe(process.cwd());
     expect(input.worktree).toBe(process.cwd());
-  });
-
-  test('omits experimental_v2 entirely without extras', () => {
-    const input = buildPluginInput(makeCtx({}));
-    expect('experimental_v2' in (input as Record<string, unknown>)).toBe(false);
   });
 });
 
@@ -1252,31 +1065,6 @@ describe('v2 client shim promptAsync model-switch hardening (#1125)', () => {
       i: { sessionID: 'ses_1', delivery: 'steer' },
     });
     expect(res).toEqual({ data: { id: 'inbox_1' } });
-  });
-
-  test('a wake pin still steers when switchModel is unavailable', async () => {
-    // orchestrator-wake passes the session's CURRENT model as a pin; a
-    // host without switchModel must keep steering (logged) — a blanket
-    // throw would suppress every wake on such hosts.
-    const prompts: Array<Record<string, unknown>> = [];
-    const promptAsync = makePromptAsync({
-      prompt: async (i: Record<string, unknown>) => {
-        prompts.push(i);
-        return {};
-      },
-    } as never);
-    const res = await promptAsync({
-      path: { id: 'ses_1' },
-      body: {
-        agent: 'orchestrator',
-        model: { providerID: 'test', modelID: 'model-a' },
-        parts: [{ type: 'text', text: 'wake reminder' }],
-      },
-      delivery: 'queue',
-    });
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]?.delivery).toBe('queue');
-    expect(res).toEqual({});
   });
 
   test('promptAsync preserves the current variant when a variant-less pin matches the session model', async () => {
@@ -1386,33 +1174,6 @@ describe('v2 client shim promptAsync model-switch hardening (#1125)', () => {
       delivery: 'queue',
     });
     expect(seq.map((c) => c.m)).toEqual(['switchModel', 'synthetic']);
-  });
-
-  test('lifecycle inherit without synthetic still skips the stale pin on the degraded prompt path', async () => {
-    const seq: Array<{ m: string; i: unknown }> = [];
-    const promptAsync = makePromptAsync({
-      get: async () => ({
-        model: { providerID: 'test', id: 'model-b' },
-      }),
-      switchModel: async (i: unknown) => {
-        seq.push({ m: 'switchModel', i });
-      },
-      prompt: async (i: unknown) => {
-        seq.push({ m: 'prompt', i });
-        return {};
-      },
-    } as never);
-    await promptAsync({
-      path: { id: 'ses_1' },
-      body: {
-        agent: 'plan',
-        model: { providerID: 'test', modelID: 'model-a' },
-        parts: [createInternalAgentTextPart('wake reminder')],
-      },
-      delivery: 'queue',
-      modelSelection: 'inherit',
-    });
-    expect(seq.map((c) => c.m)).toEqual(['prompt']);
   });
 });
 
@@ -1902,62 +1663,11 @@ describe('v2 client shim prompt noReply delivery', () => {
   });
 });
 
-describe('experimental_v2 model domain threading', () => {
-  test('extras.modelDomain lands in experimental_v2', () => {
-    const list = async () => ({ data: [] });
-    const input = buildPluginInput(
-      { app: { name: 't', version: '0' } } as never,
-      { modelDomain: { list } },
-    );
-    expect(
-      (input as { experimental_v2?: { modelDomain?: unknown } }).experimental_v2
-        ?.modelDomain,
-    ).toBeInstanceOf(Object);
-  });
-
-  test('absent extras leave no modelDomain key', () => {
-    const input = buildPluginInput({
-      app: { name: 't', version: '0' },
-    } as never);
-    expect(
-      (input as { experimental_v2?: { modelDomain?: unknown } }).experimental_v2
-        ?.modelDomain,
-    ).toBeUndefined();
-  });
-});
-
 describe('experimental_v2 native report session threading', () => {
-  test('exposes the same raw native session reference when get+synthetic exist', () => {
-    const ctx = makeCtx({
-      get: async () => ({}),
-      synthetic: async () => ({}),
-    } as never);
-    const input = buildPluginInput(ctx);
-    const experimental = (input as { experimental_v2?: { session?: unknown } })
-      .experimental_v2;
-    // The exact ctx.session object is threaded, not a per-method adapter.
-    expect(experimental?.session).toBe(ctx.session);
-    expect(Object.keys(experimental ?? {})).toEqual(['session']);
-  });
-
-  test('omits experimental_v2.session on reduced/no-get/no-synthetic hosts', () => {
-    const reportSession = (ctx: V2Context) =>
-      (buildPluginInput(ctx) as { experimental_v2?: { session?: unknown } })
-        .experimental_v2?.session;
-
-    expect(reportSession(makeCtx())).toBeUndefined();
-    expect(
-      reportSession(makeCtx({ synthetic: async () => ({}) } as never)),
-    ).toBeUndefined();
-    expect(
-      reportSession(makeCtx({ get: async () => ({}) } as never)),
-    ).toBeUndefined();
-
-    const reduced = buildPluginInput({
-      app: { name: 't', version: '0' },
-    } as never);
-    expect('experimental_v2' in (reduced as Record<string, unknown>)).toBe(
-      false,
-    );
+  test('exposes the native session and model registry directly', () => {
+    const ctx = { ...makeCtx(), model: { list: async () => ({ data: [] }) } };
+    const { experimental_v2 } = buildPluginInput(ctx);
+    expect(experimental_v2.session).toBe(ctx.session);
+    expect(experimental_v2.modelDomain).toBe(ctx.model);
   });
 });

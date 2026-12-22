@@ -41,6 +41,7 @@ import { stateFilePath } from '../companion/manager';
 import { RuntimeConfig } from '../config/runtime';
 import { acquireMarketplaceLease } from '../marketplace/lease';
 import { MarketplaceStore } from '../marketplace/store';
+import { INTERNAL_INITIATOR_METADATA_KEY } from '../utils/internal-initiator';
 import { flushLoggerForTesting } from '../utils/logger';
 import { tick } from '../utils/test-timers';
 import * as configWatch from './config-watch';
@@ -262,6 +263,7 @@ function makeMockV2Context(
   // rebuilds. The registration handle removes its callback on disposal.
   const ctx = {
     app: { name: 'opencode', version: 'v2-e2e' },
+    rpc: { register: async () => reg('rpc.register') },
     options: {},
     storage: {
       get: async (key: string) => structuredClone(stored.get(key)),
@@ -2295,6 +2297,12 @@ describe('createV2Setup e2e', () => {
       );
     await writeConfig(true);
     const { ctx, calls, nativeSubagent } = makeMockV2Context(projectDir);
+    const events = createEventQueue();
+    ctx.event.subscribe = () => events.iterable;
+    const history = new Map<string, Record<string, unknown>[]>();
+    ctx.session.context = async ({ sessionID }) => history.get(sessionID) ?? [];
+    const balanceKey = (sessionID: string) =>
+      `content-filter-continue/v1/${sessionID}`;
     const identities = new Map<string, any>([
       [
         'root',
@@ -2358,12 +2366,15 @@ describe('createV2Setup e2e', () => {
     const dispose = async () => {
       await cleanup();
     };
-    const admit = async (sessionID: string) => {
+    const admit = async (
+      sessionID: string,
+      messageID = `resume-${sessionID}`,
+    ) => {
       const promptHook = calls.promptHookCb;
       if (!promptHook) throw new Error('prompt hook not registered');
       await promptHook({
         sessionID,
-        messageID: `resume-${sessionID}`,
+        messageID,
         prompt: { text: 'resume' },
       });
     };
@@ -2398,6 +2409,38 @@ describe('createV2Setup e2e', () => {
         if (!record) throw new Error('session preset record missing');
         return record;
       };
+      const primary = async (sessionID: string) => {
+        const { agent, model } = identities.get(sessionID);
+        const request = {
+          sessionID,
+          agent,
+          model,
+          tools: {},
+          system: [{ type: 'text', text: 'stable system' }],
+          messages: [
+            { role: 'user', content: [{ type: 'text', text: 'stable user' }] },
+          ],
+        };
+        await calls.contextHookCb?.(request);
+        return request;
+      };
+      const retry = async ({
+        sessionID = childID,
+        error,
+        decision = { retry: false },
+        attempt = 1,
+      }: {
+        sessionID?: string;
+        error: unknown;
+        decision?: { retry: boolean };
+        attempt?: number;
+      }) => {
+        if (!calls.retryHookCb) throw new Error('retry hook not registered');
+        const { agent, model } = identities.get(sessionID);
+        const event = { sessionID, agent, model, error, decision, attempt };
+        await calls.retryHookCb(event);
+        return event.decision;
+      };
       return {
         identities,
         switches,
@@ -2405,20 +2448,26 @@ describe('createV2Setup e2e', () => {
         admit,
         writeConfig,
         readRecord,
-        retry: async ({
-          sessionID = childID,
-          error,
-          decision,
-        }: {
-          sessionID?: string;
-          error: unknown;
-          decision: { retry: boolean };
-        }) => {
-          if (!calls.retryHookCb) throw new Error('retry hook not registered');
+        events,
+        history,
+        retry,
+        primary,
+        balance: (sessionID = childID) =>
+          ctx.storage.get(balanceKey(sessionID)),
+        exhaust: (sessionID = childID) =>
+          ctx.storage.set(balanceKey(sessionID), {
+            used: 2,
+            messageID: 'previous-rejection',
+            attempt: 2,
+          }),
+        confirm: async (sessionID: string, attempt: number, error: unknown) => {
           const { agent, model } = identities.get(sessionID);
-          const event = { sessionID, agent, model, error, decision };
-          await calls.retryHookCb(event);
-          return event.decision;
+          const id = `assistant-${attempt}`;
+          history.set(sessionID, [
+            ...(history.get(sessionID) ?? []),
+            { type: 'assistant', id, agent, model, retry: { attempt, error } },
+          ]);
+          return primary(sessionID);
         },
         expectAdvance: async (model: unknown, start: number) => {
           expect(switches.at(-1)).toEqual({ sessionID: childID, model });
@@ -2456,6 +2505,7 @@ describe('createV2Setup e2e', () => {
         }),
       );
       await harness.recreate();
+      await harness.exhaust();
       await harness.retry({
         error: { type: 'provider.content-filter', message: 'content filter' },
         decision: { retry: false },
@@ -2477,10 +2527,25 @@ describe('createV2Setup e2e', () => {
       'q/backup',
     ]);
     try {
+      for (const body of [
+        'HTTP/1.1 401 Unauthorized',
+        'upstream status code 403',
+      ]) {
+        await harness.retry({
+          error: {
+            type: 'provider.internal',
+            status: 502,
+            message: 'Bad Gateway',
+            response: { body },
+          },
+          decision: { retry: false },
+        });
+        expect(harness.switches).toEqual([]);
+      }
       await harness.retry({
         error: {
           type: 'provider.free-limit',
-          message: 'The usage limit has been reached',
+          message: 'The usage limit has been reached. Retry in 401 seconds.',
         },
         decision: { retry: true },
       });
@@ -2553,6 +2618,7 @@ describe('createV2Setup e2e', () => {
           model,
         });
         await harness.admit(sessionID);
+        await harness.exhaust(sessionID);
         await harness.retry({
           sessionID,
           error: { type: 'provider.content-filter', message: 'blocked' },
@@ -2570,19 +2636,108 @@ describe('createV2Setup e2e', () => {
     }
   });
 
-  test('an explicit subagent launch advances same-model variants and cold-recovers its launch position', async () => {
+  test('explicit child continuations share two durable slots then advance same-model variants', async () => {
     const harness = await prepareExplicitFallbackHarness();
     try {
+      const { childID, identities } = harness;
+      const child = identities.get(childID);
+      const original = child.model;
+      const finish = {
+        type: 'provider.content-filter',
+        message: 'content filter',
+      };
+      const http = {
+        type: 'provider.content-filter',
+        status: 400,
+        message: 'Request was filtered',
+        response: { body: '{"error":{"code":"content_filter"}}' },
+      };
       expect((await harness.readRecord()).explicitLaunch).toEqual({
         agent: 'explorer',
         start: 0,
       });
-      expect(
-        await harness.retry({
-          error: { type: 'provider.content-filter', message: 'content filter' },
-          decision: { retry: false },
-        }),
-      ).toMatchObject({ retry: true });
+      const originalRequest = await harness.primary(childID);
+      expect(await harness.retry({ error: finish, attempt: 1 })).toEqual({
+        retry: true,
+        delay: 0,
+      });
+      child.model = { ...original, variant: 'low' };
+      expect((await harness.confirm(childID, 1, finish)).messages).toEqual(
+        originalRequest.messages,
+      );
+      expect(await harness.balance()).toBeUndefined();
+      child.model = original;
+      await harness.primary(childID);
+      expect(await harness.retry({ error: finish, attempt: 2 })).toEqual({
+        retry: true,
+        delay: 0,
+      });
+      expect(await harness.balance()).toBeUndefined();
+      const first = await harness.confirm(childID, 2, finish);
+      expect(first).toEqual({
+        ...originalRequest,
+        messages: [
+          ...originalRequest.messages,
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'CONTINUE' }],
+          },
+        ],
+      });
+      expect(await harness.balance()).toEqual({
+        used: 1,
+        messageID: 'assistant-2',
+        attempt: 2,
+      });
+      expect(harness.switches).toEqual([]);
+      harness.events.push({
+        type: 'session.execution.succeeded',
+        data: { sessionID: childID },
+      });
+      await harness.events.drained();
+      await harness.admit(childID, 'new-external-input');
+      child.model = { ...original, variant: 'low' };
+      harness.history.set(childID, [
+        { type: 'compaction', status: 'completed' },
+      ]);
+      await harness.recreate();
+      await harness.primary(childID);
+      expect(await harness.retry({ error: http, attempt: 3 })).toEqual({
+        retry: true,
+        delay: 0,
+      });
+      const second = await harness.confirm(childID, 3, http);
+      expect(second.model).toEqual(child.model);
+      expect(second.messages.at(-1)?.content).toEqual([
+        { type: 'text', text: 'CONTINUE' },
+      ]);
+      expect(await harness.balance()).toEqual({
+        used: 2,
+        messageID: 'assistant-3',
+        attempt: 3,
+      });
+      expect(harness.switches).toEqual([]);
+      for (const [id, parentID] of [
+        ['root', undefined],
+        ['sibling', 'root'],
+      ]) {
+        if (parentID) identities.set(id, { ...child, id, parentID });
+        await harness.admit(id);
+        await harness.primary(id);
+        expect(
+          await harness.retry({ sessionID: id, error: finish, attempt: 2 }),
+        ).toEqual({ retry: true, delay: 0 });
+        await harness.confirm(id, 2, finish);
+        expect(await harness.balance(id)).toEqual({
+          used: 1,
+          messageID: 'assistant-2',
+          attempt: 2,
+        });
+      }
+      child.model = original;
+      expect(await harness.retry({ error: finish })).toMatchObject({
+        retry: true,
+      });
       expect(harness.switches).toHaveLength(1);
       await harness.expectAdvance(
         { providerID: 'p', id: 'model', variant: 'low' },
@@ -2591,12 +2746,9 @@ describe('createV2Setup e2e', () => {
       // Recreate the plugin with the same storage and native identities, and
       // fail again before any prompt admission reloads per-session state.
       await harness.recreate();
-      expect(
-        await harness.retry({
-          error: { type: 'provider.content-filter', message: 'content filter' },
-          decision: { retry: false },
-        }),
-      ).toMatchObject({ retry: true });
+      expect(await harness.retry({ error: finish })).toMatchObject({
+        retry: true,
+      });
       expect(harness.switches).toHaveLength(2);
       await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 2);
     } finally {
@@ -5758,9 +5910,6 @@ describe('createV2Setup e2e', () => {
 
   test('batch-deferred MCP and agent transforms finalize before child prompts', async () => {
     const { ctx, calls, events } = makeMockV2Context(projectDir);
-    // Permission readiness still protects reduced hosts, but their legacy
-    // created prewarm must not hold the shared event pump behind the roster.
-    delete (ctx as any).storage;
     const mcp = ctx.mcp as unknown as {
       transform: (callback: (draft: unknown) => void) => Promise<{
         dispose: () => void;
@@ -5822,9 +5971,8 @@ describe('createV2Setup e2e', () => {
         type: 'session.deleted',
         data: { sessionID: 'unrelated-deleted' },
       });
-      // Let the event pump cache the child while its initial plugin roster is
-      // still empty; finalization must reclassify it rather than lose it.
-      await Bun.sleep(25);
+      // Event intake must not wait for the still-pending agent roster.
+      await events.drained();
       expect(events.pulled()).toBeGreaterThanOrEqual(2);
 
       const agentDraft = {
@@ -6568,7 +6716,9 @@ describe('createV2Setup e2e', () => {
       await flushLoggerForTesting();
       expect(remove.mock.calls.map(([key]) => key)).toEqual([
         'session-preset/v1/ses_gone',
+        'content-filter-continue/v1/ses_gone',
         'session-preset/v1/ses_legacy',
+        'content-filter-continue/v1/ses_legacy',
       ]);
       const deletions = readPluginLog()
         .split('\n')
@@ -6783,6 +6933,7 @@ describe('createV2Setup e2e', () => {
           },
           fixer: {
             inheritModelFrom: 'session',
+            variant: 'default',
             model: ['test/other', { id: 'test/alias', variant: 'low' }],
           },
           oracle: {
@@ -6891,28 +7042,37 @@ describe('createV2Setup e2e', () => {
     const { ctx, events } = makeMockV2Context(projectDir);
     const sessionID = 'root-no-route-no-agent';
     const created = Date.now();
-    ctx.agent.list = async () => [
-      { id: 'hidden', mode: 'primary', hidden: true },
-      { id: 'explorer', mode: 'all' },
-      { id: 'orchestrator', mode: 'primary' },
-    ];
+    ctx.agent.list = async () => ({
+      location: ctx.location,
+      data: [
+        { id: 'hidden', mode: 'primary', hidden: true },
+        { id: 'explorer', mode: 'all' },
+        { id: 'orchestrator', mode: 'primary' },
+      ],
+    });
     ctx.session.get = async () => ({
       id: sessionID,
-      directory: projectDir,
+      location: { directory: projectDir },
       model: { providerID: 'test', id: 'current' },
     });
-    ctx.session.context = async () => [
+    ctx.session.context = jest.fn(async () => [
       { id: 'msg_user', type: 'user', time: { created } },
-    ];
+    ]);
     const switched: unknown[] = [];
     ctx.session.switchModel = async (input) => {
       switched.push(input);
     };
     ctx.session.hook = async () => ({ dispose() {} });
     const continued = Promise.withResolvers<unknown>();
-    ctx.session.prompt = async (input) => {
+    ctx.session.synthetic = async (input) => {
       continued.resolve(input);
-      return {};
+      return {
+        id: 'msg_continued',
+        type: 'synthetic',
+        sessionID,
+        delivery: input.delivery,
+        payload: input,
+      };
     };
     const cleanup = await createV2Setup()(ctx);
     try {
@@ -6927,7 +7087,13 @@ describe('createV2Setup e2e', () => {
           },
         },
       });
-      expect(await continued.promise).toMatchObject({ sessionID });
+      expect(await continued.promise).toMatchObject({
+        sessionID,
+        delivery: 'steer',
+        resume: true,
+        metadata: { [INTERNAL_INITIATOR_METADATA_KEY]: true },
+      });
+      expect(ctx.session.context).toHaveBeenCalledTimes(1);
       expect(switched).toEqual([
         { sessionID, model: { providerID: 'test', id: 'explorer-backup' } },
       ]);

@@ -93,7 +93,7 @@ export async function admitInternalSynthetic(
   const { sessionID } = input;
   pending.set(sessionID, (pending.get(sessionID) ?? 0) + 1);
   try {
-    const result = await session.synthetic?.({
+    const result = await session.synthetic({
       ...input,
       metadata: { [INTERNAL_INITIATOR_METADATA_KEY]: true },
     });

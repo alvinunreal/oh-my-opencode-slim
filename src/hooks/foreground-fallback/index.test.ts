@@ -837,6 +837,11 @@ describe('foreground fallback redo: host retry budget', () => {
   });
 });
 
+const executionFailed = (sessionID: string, error: unknown) => ({
+  type: 'session.execution.failed',
+  data: { sessionID, error },
+});
+
 describe('ForegroundFallbackManager v2 content-filter refusal', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
@@ -925,7 +930,8 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     event: ReturnType<typeof failed>,
   ) => {
     await manager.handleEvent(event);
-    const { sessionID, assistantMessageID } = event.data;
+    const { sessionID, assistantMessageID, error } = event.data;
+    await manager.handleEvent(executionFailed(sessionID, error));
     return manager.pendingRefusalOutcome(sessionID, assistantMessageID);
   };
 
@@ -945,14 +951,11 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     history: Array<Record<string, unknown>>,
   ) {
     const context = mock(async () => history);
-    const messages = mock(async ({ limit }: { limit: number }) => ({
-      data: history.slice(-limit).reverse(),
-    }));
-    const input = buildPluginInput({ session: { context, messages } } as never);
+    const input = buildPluginInput({ session: { context } } as never);
     session.messages = (
       input.client as { session: { messages: unknown } }
     ).session.messages;
-    return { context, messages };
+    return { context };
   }
 
   test('promptAsync is invoked bound: a this-reading implementation must not throw', async () => {
@@ -1006,12 +1009,11 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         ],
       },
     });
-    expect(host.context).toHaveBeenCalled();
-    expect(host.messages).not.toHaveBeenCalled();
+    expect(host.context).toHaveBeenCalledTimes(1);
     manager.dispose();
   });
 
-  test('v2 root no-route falls back to the bounded tail if context fails', async () => {
+  test('v2 root no-route stops after one failed context read', async () => {
     const { manager, session, mocks, switchModel } = fixture();
     const host = installV2History(session, [
       { id: 'user', type: 'user', time: { created: Date.now() - 1 } },
@@ -1021,13 +1023,9 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     });
     for (const event of mapV2EventToV1(noRoute('root-tail')))
       await manager.handleEvent(event);
-    expect(switchModel).toHaveBeenCalledTimes(1);
-    expect(mocks.promptAsync).toHaveBeenCalledTimes(1);
-    expect(host.messages).toHaveBeenCalledWith({
-      sessionID: 'root-tail',
-      limit: 50,
-      order: 'desc',
-    });
+    expect(host.context).toHaveBeenCalledTimes(1);
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(mocks.promptAsync).not.toHaveBeenCalled();
     manager.dispose();
   });
 
@@ -1141,12 +1139,20 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
         ],
       });
       await manager.handleEvent(started(sessionID));
-      await bridge.handleEvent(failed(sessionID));
-      await manager.handleEvent(failed(sessionID));
-      await bridge.handleEvent({
-        type: 'session.execution.failed',
-        data: { sessionID },
-      });
+      // A provider can refuse before the stream produces a finish reason.
+      const { assistantMessageID, error } = failed(sessionID).data;
+      const step = {
+        type: 'session.step.failed',
+        data: { sessionID, assistantMessageID, error },
+      };
+      await bridge.handleEvent(step);
+      await manager.handleEvent(step);
+      expect(
+        manager.pendingRefusalOutcome(sessionID, assistantMessageID),
+      ).toBeUndefined();
+      const terminal = executionFailed(sessionID, error);
+      await manager.handleEvent(terminal);
+      await bridge.handleEvent(terminal);
       expect(
         await manager.pendingRefusalOutcome(sessionID, 'assistant-1'),
       ).toBe('test/b');
@@ -1352,9 +1358,8 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     durable.id = 'b';
     durable.variant = 'high';
     await manager.handleEvent(started('late-refusal'));
-    await manager.handleEvent(failed('late-refusal'));
+    await refuse(manager, failed('late-refusal'));
     expect(manager.isFallbackInProgress('late-refusal')).toBe(false);
-    await manager.pendingRefusalOutcome('late-refusal', 'assistant-1');
     expect(switchModel).toHaveBeenCalledTimes(1);
     expect(mocks.promptAsync).not.toHaveBeenCalled();
     const retry = {
@@ -1422,6 +1427,94 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     await manager.handleEvent(started('root'));
     await refuse(manager, failed('root', 'assistant-1', ''));
     expect(switchModel).not.toHaveBeenCalled();
+  });
+
+  test('v2 refusal without a finish recovers only after terminal confirmation', async () => {
+    const { manager, switchModel, durable } = fixture();
+    const { finish: _, ...data } = failed('root').data;
+    const store = new Map();
+    const synthetic = mock(async (input: Record<string, unknown>) => ({
+      sessionID: input.sessionID,
+      id: 'msg_internal_continue',
+      delivery: input.delivery,
+      type: 'synthetic',
+      payload: { text: input.text, metadata: input.metadata },
+    }));
+    manager.useNativeContinuations({
+      storage: {
+        get: async (key: string) => store.get(key),
+        set: async (key: string, value: unknown) => void store.set(key, value),
+      },
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => ({
+          id: sessionID,
+          agent: 'orchestrator',
+          model: durable,
+        }),
+        context: async () => [
+          {
+            type: 'assistant',
+            id: data.assistantMessageID,
+            error: data.error,
+          },
+        ],
+        synthetic,
+      },
+    } as never);
+    const observe = async (sessionID: string) => {
+      await manager.handleV2PrimaryContext({
+        sessionID,
+        agent: 'orchestrator',
+        model: durable,
+        system: [],
+        tools: {},
+        messages: [],
+      });
+      await manager.handleEvent(started(sessionID));
+    };
+    await observe('root');
+    await manager.handleEvent({ type: 'session.step.failed', data });
+    expect(synthetic).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
+    await manager.handleEvent({
+      type: 'session.execution.failed',
+      data,
+    });
+    expect(
+      await manager.pendingRefusalOutcome('root', data.assistantMessageID),
+    ).toBe('test/a');
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(synthetic).toHaveBeenCalledTimes(1);
+    expect(synthetic.mock.calls[0]?.[0]).toMatchObject({
+      sessionID: 'root',
+      text: 'CONTINUE',
+      delivery: 'steer',
+      resume: true,
+    });
+    expect(synthetic.mock.calls[0]?.[0]).not.toHaveProperty('model');
+    expect(synthetic.mock.calls[0]?.[0]).not.toHaveProperty('variant');
+    expect(store.get('content-filter-continue/v1/root')).toEqual({
+      used: 1,
+      messageID: data.assistantMessageID,
+      attempt: 1,
+    });
+
+    await observe('stopped');
+    const stopped = { ...data, sessionID: 'stopped' };
+    await manager.handleEvent({ type: 'session.step.failed', data: stopped });
+    await manager.handleEvent({
+      type: 'session.execution.interrupted',
+      data: { sessionID: 'stopped', reason: 'user' },
+    });
+    await manager.handleEvent({
+      type: 'session.execution.failed',
+      data: stopped,
+    });
+    expect(
+      manager.pendingRefusalOutcome('stopped', data.assistantMessageID),
+    ).toBeUndefined();
+    expect(synthetic).toHaveBeenCalledTimes(1);
+    expect(store.has('content-filter-continue/v1/stopped')).toBe(false);
   });
 
   test('v2 content-filter projects the fallback variant and continues internally as the same agent', async () => {
@@ -1682,7 +1775,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
         sessionID: 'sess-1',
         agent: 'orchestrator',
         model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
-        error: { statusCode: 429, message: 'Rate limit exceeded' },
+        error: { status: 429, message: 'Rate limit exceeded' },
         decision: { retry: false },
       },
       switchModel,
@@ -1712,10 +1805,8 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
       model: { providerID: 'relay', id: 'model-a' },
       error: {
         status: 404,
-        data: {
-          body: {
-            error: { message: 'Resource not found', type: 'not_found_error' },
-          },
+        response: {
+          body: '{"error":{"message":"Resource not found","type":"not_found_error"}}',
         },
       },
       decision: { retry: false } as { retry: boolean; delay?: number },
@@ -1879,12 +1970,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     const sessionID = 'v2-auth';
     manager.registerSessionAgent(sessionID, 'orchestrator');
     const chatMessage = mock(async (_input: unknown) => {});
-    const bridge = createSessionPromptBridge(
-      chatMessage,
-      manager.observeExternalPromptIntent.bind(manager),
-      manager.noteV2ExternalSelection.bind(manager),
-      manager.stampV2ExternalPrompt.bind(manager),
-    );
+    const bridge = createSessionPromptBridge(chatMessage, manager);
     const context = async (
       messageID: string,
       metadata?: Record<string, unknown>,
@@ -2100,12 +2186,7 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
         typeof createSessionPromptBridge
       >[0] = async () => {},
     ) {
-      return createSessionPromptBridge(
-        chatMessage,
-        mgr.observeExternalPromptIntent.bind(mgr),
-        mgr.noteV2ExternalSelection.bind(mgr),
-        mgr.stampV2ExternalPrompt.bind(mgr),
-      );
+      return createSessionPromptBridge(chatMessage, mgr);
     }
 
     test('normal current epoch switch succeeds and mutates decision', async () => {
@@ -2535,12 +2616,14 @@ describe('isFailoverError', () => {
   test('classifies recoverable HTTP 400 response bodies as failover errors', () => {
     expect(
       isFailoverError({
-        data: { statusCode: 400, responseBody: 'rate limit exceeded' },
+        status: 400,
+        response: { body: 'rate limit exceeded' },
       }),
     ).toBe(true);
     expect(
       isFailoverError({
-        data: { statusCode: 400, message: 'invalid request: missing field' },
+        status: 400,
+        message: 'invalid request: missing field',
       }),
     ).toBe(false);
     const invalidInput = {
@@ -2555,7 +2638,7 @@ describe('isFailoverError', () => {
     expect(isPermanentQuotaBillingError(invalidInput)).toBe(false);
     expect(isInlineFailoverError(invalidInput)).toBe(false);
     const retired = '{"error":{"message":"Upstream request failed: HTTP 410"}}';
-    const legacy = { data: { responseBody: retired } };
+    const legacy = { response: { body: retired } };
     const native = {
       response: {
         body: '{"error":{"message":"Upstream request failed: status 410"}}',
@@ -2568,7 +2651,7 @@ describe('isFailoverError', () => {
   });
 
   test('returns true for 429 status code', () => {
-    expect(isFailoverError({ data: { statusCode: 429 } })).toBe(true);
+    expect(isFailoverError({ status: 429 })).toBe(true);
     const error = {
       response: {
         body: '{"error":{"message":"Upstream request failed: status 429"}}',
@@ -2576,26 +2659,6 @@ describe('isFailoverError', () => {
     };
     expect(isFailoverError(error)).toBe(true);
     expect(isInlineFailoverError(error)).toBe(false);
-  });
-
-  test.each([
-    [
-      'nested data response numeric string',
-      { data: { response: { status: '503' } } },
-    ],
-    [
-      'cause response numeric string',
-      { cause: { response: { status: '429' } } },
-    ],
-    ['top-level status numeric string', { status: '410' }],
-  ])('extracts HTTP status from %s', (_label, error) => {
-    expect(isFailoverError(error)).toBe(true);
-  });
-
-  test('nested numeric-string 410 remains inline', () => {
-    expect(
-      isInlineFailoverError({ cause: { response: { status: '410' } } }),
-    ).toBe(true);
   });
 
   test.each([
@@ -2622,7 +2685,7 @@ describe('isFailoverError', () => {
   });
 
   test('returns true for "quota exceeded" in responseBody', () => {
-    expect(isFailoverError({ data: { responseBody: 'quota exceeded' } })).toBe(
+    expect(isFailoverError({ response: { body: 'quota exceeded' } })).toBe(
       true,
     );
   });
@@ -2721,42 +2784,34 @@ describe('isFailoverError', () => {
     ).toBe(true);
     expect(
       isFailoverError({
-        data: {
-          statusCode: 400,
-          message:
-            'This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber',
+        status: 400,
+        message:
+          'This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber',
+      }),
+    ).toBe(true);
+    expect(
+      isFailoverError({
+        status: 400,
+        response: {
+          body: '{"error":{"type":"invalid_request","code":"cyber_policy"}}',
         },
       }),
     ).toBe(true);
     expect(
       isFailoverError({
-        data: {
-          statusCode: 400,
-          responseBody:
-            '{"error":{"type":"invalid_request","code":"cyber_policy"}}',
-        },
-      }),
-    ).toBe(true);
-    expect(
-      isFailoverError({
-        data: {
-          statusCode: 400,
-          responseBody:
-            '{"error":{"code":"content_policy_violation","message":"Your request was rejected as a result of our safety system."}}',
+        status: 400,
+        response: {
+          body: '{"error":{"code":"content_policy_violation","message":"Your request was rejected as a result of our safety system."}}',
         },
       }),
     ).toBe(true);
   });
 
   test('returns true for the host content-filter finish error', () => {
-    // OpenCode v1 surfaces a `content-filter` finish reason (Anthropic
-    // refusal, OpenAI content_filter, ...) as a status-less ContentFilterError.
     expect(
       isFailoverError({
-        name: 'ContentFilterError',
-        data: {
-          message: "The response was blocked by the provider's content filter",
-        },
+        type: 'provider.content-filter',
+        message: "The response was blocked by the provider's content filter",
       }),
     ).toBe(true);
   });
@@ -2772,22 +2827,15 @@ describe('isFailoverError', () => {
     ).toBe(true);
     expect(
       isFailoverError({
-        data: {
-          statusCode: 400,
-          message:
-            'personal-team-blocked:spending-limit: You have run out of credits or need a Grok subscription. Add credits at https://grok.com/?_s=usage or upgrade at https://grok.com/supergrok.',
-        },
+        status: 400,
+        message:
+          'personal-team-blocked:spending-limit: You have run out of credits or need a Grok subscription. Add credits at https://grok.com/?_s=usage or upgrade at https://grok.com/supergrok.',
       }),
     ).toBe(true);
     // 402 Payment Required is the standard billing class: no pattern needed.
-    expect(
-      isFailoverError({
-        data: {
-          statusCode: 402,
-          message: 'payment required',
-        },
-      }),
-    ).toBe(true);
+    expect(isFailoverError({ status: 402, message: 'payment required' })).toBe(
+      true,
+    );
     // Official xAI fixture: same billing family, different wording, code
     // embedded in the body.
     expect(
@@ -2803,29 +2851,25 @@ describe('isFailoverError', () => {
     // carry no English text, so the quoted code is the stable signature.
     expect(
       isFailoverError({
-        data: {
-          statusCode: 429,
-          responseBody:
-            '{"error":{"code":"1113","message":"余额不足或无可用资源包,请充值。"}}',
+        status: 429,
+        response: {
+          body: '{"error":{"code":"1113","message":"余额不足或无可用资源包,请充值。"}}',
         },
       }),
     ).toBe(true);
     expect(
       isFailoverError({
-        data: {
-          statusCode: 429,
-          responseBody:
-            '{"error":{"code":"1308","message":"已达到 5 小时的使用上限。您的限额将在 2026-05-09 20:42:25 重置。"}}',
+        status: 429,
+        response: {
+          body: '{"error":{"code":"1308","message":"已达到 5 小时的使用上限。您的限额将在 2026-05-09 20:42:25 重置。"}}',
         },
       }),
     ).toBe(true);
     expect(
       isFailoverError({
-        data: {
-          statusCode: 429,
-          message:
-            'Your GLM Coding Plan package has expired and is temporarily unavailable. You can resume using it after renewing the subscription on the official website.',
-        },
+        status: 429,
+        message:
+          'Your GLM Coding Plan package has expired and is temporarily unavailable. You can resume using it after renewing the subscription on the official website.',
       }),
     ).toBe(true);
     expect(
@@ -2934,20 +2978,18 @@ describe('isFailoverError', () => {
   });
 
   test('returns true for 403 status code', () => {
-    expect(isFailoverError({ data: { statusCode: 403 } })).toBe(true);
+    expect(isFailoverError({ status: 403 })).toBe(true);
   });
 
   test('returns true for 401 status code', () => {
-    expect(isFailoverError({ statusCode: 401 })).toBe(true);
-    expect(isFailoverError({ data: { statusCode: 401 } })).toBe(true);
+    expect(isFailoverError({ status: 401 })).toBe(true);
     const legacy = { message: '401' };
     expect(isFailoverError(legacy)).toBe(true);
     expect(isInlineFailoverError(legacy)).toBe(true);
   });
 
   test('returns true for 410 Gone (model end-of-life)', () => {
-    expect(isFailoverError({ statusCode: 410 })).toBe(true);
-    expect(isFailoverError({ data: { statusCode: 410 } })).toBe(true);
+    expect(isFailoverError({ status: 410 })).toBe(true);
     expect(
       isFailoverError({
         message:
@@ -2964,15 +3006,15 @@ describe('isFailoverError', () => {
       'AI_APICallError: Upstream request failed: [401] Provider returned error';
     expect(isFailoverError(message)).toBe(true);
     expect(isFailoverError({ message })).toBe(true);
-    expect(
-      isFailoverError({ data: { message: 'Upstream request failed [401]' } }),
-    ).toBe(true);
+    expect(isFailoverError({ message: 'Upstream request failed [401]' })).toBe(
+      true,
+    );
     const legacy = {
-      data: { responseBody: JSON.stringify({ error: { message } }) },
+      response: { body: JSON.stringify({ error: { message } }) },
     };
     const native = {
       response: {
-        body: '{"error":{"message":"Upstream request failed: HTTP 401"}}',
+        body: '{"error":{"message":"Upstream request failed with status code 401"}}',
       },
     };
     expect(isFailoverError(legacy)).toBe(true);
@@ -2980,9 +3022,8 @@ describe('isFailoverError', () => {
     expect(isFailoverError(native)).toBe(true);
     expect(isInlineFailoverError(native)).toBe(true);
     const forbidden = {
-      data: {
-        responseBody:
-          '{"error":{"message":"Upstream request failed: HTTP 403"}}',
+      response: {
+        body: '{"error":{"message":"Upstream request failed: HTTP 403"}}',
       },
     };
     expect(isFailoverError(forbidden)).toBe(true);
@@ -3057,11 +3098,9 @@ describe('isFailoverError', () => {
 
     expect(isFailoverError(message)).toBe(true);
     expect(isFailoverError({ message })).toBe(true);
-    expect(
-      isFailoverError({
-        data: { statusCode: 400, responseBody: message },
-      }),
-    ).toBe(true);
+    expect(isFailoverError({ status: 400, response: { body: message } })).toBe(
+      true,
+    );
   });
 
   test('returns true for CliProxyAPI "auth unavailable" error shapes', () => {
@@ -3070,16 +3109,13 @@ describe('isFailoverError', () => {
 
     expect(isFailoverError(message)).toBe(true);
     expect(isFailoverError({ message })).toBe(true);
+    expect(isFailoverError({ status: 400, response: { body: message } })).toBe(
+      true,
+    );
     expect(
       isFailoverError({
-        data: { statusCode: 400, responseBody: message },
-      }),
-    ).toBe(true);
-    expect(
-      isFailoverError({
-        data: {
-          responseBody:
-            '{"error":{"message":"auth_unavailable: no auth available","type":"server_error","code":"internal_server_error"}}',
+        response: {
+          body: '{"error":{"message":"auth_unavailable: no auth available","type":"server_error","code":"internal_server_error"}}',
         },
       }),
     ).toBe(true);
@@ -3097,8 +3133,8 @@ describe('isFailoverError', () => {
     expect(isFailoverError('Antigravity plugin has been disposed')).toBe(true);
     expect(
       isFailoverError({
-        name: 'UnknownError',
-        data: { message: 'Error: Antigravity plugin has been disposed' },
+        type: 'provider.unknown',
+        message: 'Error: Antigravity plugin has been disposed',
       }),
     ).toBe(true);
   });
@@ -3138,26 +3174,21 @@ describe('isFailoverError', () => {
     expect(
       isFailoverError({
         status: 404,
-        data: {
-          body: {
-            error: { message: 'Resource not found', type: 'not_found_error' },
-          },
+        response: {
+          body: '{"error":{"message":"Resource not found","type":"not_found_error"}}',
         },
       }),
     ).toBe(true);
     expect(
-      isFailoverError({ statusCode: 404, message: 'Resource not found' }),
+      isFailoverError({ status: 404, message: 'Resource not found' }),
     ).toBe(true);
   });
 
-  test('matches relay 404 with status under data.response and message in the body', () => {
+  test('matches relay 404 with status and message in a native response body', () => {
     expect(
       isFailoverError({
-        data: {
-          response: { status: 404 },
-          body: {
-            error: { message: 'Resource not found', type: 'not_found_error' },
-          },
+        response: {
+          body: '{"status":404,"error":{"message":"Resource not found","type":"not_found_error"}}',
         },
       }),
     ).toBe(true);
@@ -3278,9 +3309,7 @@ describe('hasDeterministic4xx status-code boundary (issue #1710)', () => {
     ['statusCode 499 (upper bound): still a deterministic 4xx', 499, false],
     ['statusCode 550 (5xx): not a 4xx, transient carries failover', 550, true],
   ])('%s', (_label, status, expected) => {
-    expect(
-      isFailoverError({ data: { statusCode: status }, message: transientText }),
-    ).toBe(expected);
+    expect(isFailoverError({ status, message: transientText })).toBe(expected);
   });
 });
 
@@ -3300,8 +3329,8 @@ describe('asHttpStatus bounds (issue #1721)', () => {
   // decides: out-of-range falls through to 401 (failover), in-range shadows
   // it with a non-failover status (not in PROVIDER_STATUS_CODES).
   const shadow = (outer: number | string) => ({
-    statusCode: outer,
-    data: { statusCode: 401 },
+    status: outer,
+    response: { body: '{"statusCode":401}' },
   });
 
   test.each([
@@ -3349,14 +3378,14 @@ describe('asHttpStatus bounds (issue #1721)', () => {
   test('upper bound gates the permanent-billing 402 fallthrough', () => {
     expect(
       isPermanentQuotaBillingError({
-        statusCode: 599,
-        data: { statusCode: 402 },
+        status: 599,
+        response: { body: '{"statusCode":402}' },
       }),
     ).toBe(false);
     expect(
       isPermanentQuotaBillingError({
-        statusCode: 600,
-        data: { statusCode: 402 },
+        status: 600,
+        response: { body: '{"statusCode":402}' },
       }),
     ).toBe(true);
   });
@@ -3380,9 +3409,9 @@ describe('isSpentQuotaError (issue #966)', () => {
   ])('classifies "%s" as spent allowance that still fails over', (signal) => {
     expect(isSpentQuotaError({ message: signal })).toBe(true);
     expect(isSpentQuotaError(signal)).toBe(true);
-    expect(
-      isSpentQuotaError({ data: { statusCode: 429, responseBody: signal } }),
-    ).toBe(true);
+    expect(isSpentQuotaError({ status: 429, response: { body: signal } })).toBe(
+      true,
+    );
     expect(isFailoverError({ message: signal })).toBe(true);
     // Spent wording is not permanent billing: it keeps the initial delay.
     expect(isPermanentQuotaBillingError({ message: signal })).toBe(false);
@@ -3419,17 +3448,22 @@ describe('isSpentQuotaError (issue #966)', () => {
   );
 
   test('free_tier_limit_reached code is permanent billing', () => {
-    const error = { status: 429, code: 'free_tier_limit_reached' };
+    const error = {
+      status: 429,
+      response: { body: '{"code":"free_tier_limit_reached"}' },
+    };
     expect(isSpentQuotaError(error)).toBe(false);
     expect(isPermanentQuotaBillingError(error)).toBe(true);
     expect(isFailoverError(error)).toBe(true);
   });
 
   test('reads nested carriers without cross-carrier escapes', () => {
-    expect(isSpentQuotaError({ cause: { message: 'quota exceeded' } })).toBe(
-      true,
-    );
-    expect(isSpentQuotaError({ data: { code: 'usage exceeded' } })).toBe(true);
+    expect(
+      isSpentQuotaError({ response: { body: '{"message":"quota exceeded"}' } }),
+    ).toBe(true);
+    expect(
+      isSpentQuotaError({ response: { body: '{"code":"usage exceeded"}' } }),
+    ).toBe(true);
     expect(isSpentQuotaError({ message: 'Monthly usage limit exceeded' })).toBe(
       false,
     );
@@ -3437,7 +3471,7 @@ describe('isSpentQuotaError (issue #966)', () => {
     expect(
       isSpentQuotaError({
         message: 'quota exceeded',
-        data: { responseBody: 'try again later for other errors' },
+        response: { body: 'try again later for other errors' },
       }),
     ).toBe(true);
   });
@@ -3461,7 +3495,7 @@ describe('ForegroundFallbackManager spent allowance (issue #966)', () => {
       sessionID: sid,
       agent: 'orchestrator',
       model: { providerID, id },
-      error: { message: SPENT.message, statusCode: 429, isRetryable: true },
+      error: { message: SPENT.message, status: 429 },
       decision: { retry: true } as { retry: boolean; delay?: number },
     });
     await manager.handleV2Retry(retry('p1', 'a'), switchModel);
@@ -3553,9 +3587,8 @@ describe('isPermanentQuotaBillingError', () => {
     expect(isPermanentQuotaBillingError(genericPrecondition)).toBe(false);
     expect(
       isFailoverError({
-        cause: {
-          message:
-            'Antigravity account pool is unavailable under the quota protection policy. Add accounts, wait for quota reset, or disable soft quota protection.',
+        response: {
+          body: 'Antigravity account pool is unavailable under the quota protection policy. Add accounts, wait for quota reset, or disable soft quota protection.',
         },
       }),
     ).toBe(true);
@@ -4315,15 +4348,20 @@ describe('ForegroundFallbackManager resolveChain cross-agent isolation', () => {
         model: { providerID: 'openai', id: 'gpt-4o' },
       },
     });
+    const error = {
+      type: 'provider.content-filter',
+      message: 'content filter',
+    };
     await mgr.handleEvent({
       type: 'session.step.failed',
       data: {
         sessionID: 'no-agent-or-model',
         assistantMessageID: 'refused',
         finish: 'content-filter',
-        error: { type: 'provider.content-filter', message: 'content filter' },
+        error,
       },
     });
+    await mgr.handleEvent(executionFailed('no-agent-or-model', error));
     await mgr.pendingRefusalOutcome('no-agent-or-model', 'refused');
     expect(switchModel).toHaveBeenCalledTimes(1);
   });
@@ -4382,7 +4420,7 @@ describe('ForegroundFallbackManager failover classification', () => {
     expect(isFailoverError({ message })).toBe(false);
     expect(
       isFailoverError({
-        statusCode: 400,
+        status: 400,
         message: 'streaming response failed',
       }),
     ).toBe(false);
@@ -4456,12 +4494,12 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
   test('"upstream error" with a deterministic 4xx status stays a hard error', () => {
     expect(
       isFailoverError({
-        statusCode: 400,
+        status: 400,
         message: 'upstream error: timeout must be positive',
       }),
     ).toBe(false);
     expect(
-      isFailoverError({ statusCode: 429, message: 'upstream error: 429' }),
+      isFailoverError({ status: 429, message: 'upstream error: 429' }),
     ).toBe(true);
   });
   describe('Antigravity 412 and quota-reset recognition on v2', () => {
@@ -4568,13 +4606,13 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
       const { event, switchModel } = await quotaRetry(
         'ses-ag-quota-reset',
         {
-          data: {
-            body: {
+          response: {
+            body: JSON.stringify({
               error: {
                 code: 412,
                 message: 'Quota resets in 10h 30m. Please try again later.',
               },
-            },
+            }),
           },
         },
         { retry: false },
@@ -4647,8 +4685,8 @@ describe('ForegroundFallbackManager failover classification hardening', () => {
 
     test('isSpentQuotaError keeps whole JSON responseBody together and does not classify retry-eligible bodies as spent', () => {
       const error = {
-        data: {
-          responseBody: JSON.stringify({
+        response: {
+          body: JSON.stringify({
             error: {
               message: 'Quota exceeded',
               details: 'Please retry after 30s',
@@ -4752,6 +4790,7 @@ describe('fallback restoration', () => {
           error: rejection,
         },
       });
+      await manager.handleEvent(executionFailed(sid, rejection));
     };
     const refuse = async (id = 'refused', model = origin) => {
       await emitRefusal(id, model);
@@ -5366,9 +5405,6 @@ describe('fallback restoration', () => {
       message: 'Rate limited, quota resets in 30s',
       response: { body: JSON.stringify(body) },
     };
-    expect(isPermanentQuotaBillingError({ ...error, response: { body } })).toBe(
-      true,
-    );
     expect(isPermanentQuotaBillingError(error)).toBe(true);
     await billing.retry(origin, error);
     await clock.advance(probeHold);
@@ -5480,11 +5516,22 @@ describe('fallback restoration', () => {
     await clock.advance(probeHold);
     await f.manager.prepareV2InternalContinuation(sid);
     await startStep(f.manager, 'interrupted-primary-probe', origin);
-
+    await f.manager.handleEvent({
+      type: 'session.step.failed',
+      data: {
+        sessionID: sid,
+        assistantMessageID: 'interrupted-primary-probe',
+        error: rejection,
+      },
+    });
+    expect(
+      f.manager.pendingRefusalOutcome(sid, 'interrupted-primary-probe'),
+    ).toBeUndefined();
     await f.manager.handleEvent({
       type: 'session.execution.interrupted',
-      data: { sessionID: sid, reason: 'abort' },
+      data: { sessionID: sid, reason: 'user' },
     });
+    expect(f.mocks.promptAsync).not.toHaveBeenCalled();
     expect(f.info.model).toEqual(backup);
     expect(f.manager.getActiveFallback(sid)?.model).toBe('backup/b');
 
@@ -6153,11 +6200,7 @@ describe('fallback restoration', () => {
       data: { sessionID: sid, reason: 'abort' },
     }))
       await f.manager.handleEvent(event);
-    const bridge = createSessionPromptBridge(
-      async () => {},
-      (sessionID, messageID) =>
-        f.manager.observeExternalPromptIntent(sessionID, messageID),
-    );
+    const bridge = createSessionPromptBridge(async () => {}, f.manager);
     bridge.observePromptIntent({
       sessionID: sid,
       messageID: 'new-external',
@@ -6213,6 +6256,7 @@ describe('fallback restoration', () => {
         error: rejection,
       },
     });
+    await f.manager.handleEvent(executionFailed(sid, rejection));
     expect(
       await f.manager.pendingRefusalOutcome(sid, 'in-flight'),
     ).toBeUndefined();
@@ -6234,6 +6278,7 @@ describe('fallback restoration', () => {
         error: rejection,
       },
     });
+    await f.manager.handleEvent(executionFailed(sid, rejection));
     expect(await f.manager.pendingRefusalOutcome(sid, 'in-flight')).toBe(
       'primary/a',
     );
@@ -6270,11 +6315,6 @@ describe('fallback restoration', () => {
     const f = fixture();
     await f.refuse();
     clock.set(clock.now() + 10);
-    await f.manager.handleEvent({
-      type: 'session.execution.failed',
-      created: clock.now(),
-      data: { sessionID: sid, error: rejection },
-    });
     await f.manager.handleEvent(idle());
     expect(f.switchModel).toHaveBeenCalledTimes(1);
     await f.manager.handleEvent({

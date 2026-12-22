@@ -259,7 +259,7 @@ interface V2EventSubscribeOptions {
 }
 
 export interface V2Context {
-  readonly rpc?: {
+  readonly rpc: {
     readonly register: (
       definition: typeof sessionPresetRpc,
       handlers: V2SessionPresetRpcHandlers,
@@ -291,11 +291,8 @@ export interface V2Context {
     transform(cb: (draft: V2CommandDraft) => void): Promise<V2Registration>;
     list(): Promise<unknown>;
   };
-  /** v2 model registry domain (`ctx.model`) — runtime-probed; older hosts
-   * expose no domain and callers must degrade. `list()` resolves the full
-   * catalog ⊕ config view with per-model capabilities. */
-  readonly model?: {
-    readonly list?: (input?: unknown) => Promise<unknown>;
+  readonly model: {
+    readonly list: (input?: unknown) => Promise<unknown>;
   };
   skill?: {
     list?: () => Promise<unknown>;
@@ -319,9 +316,7 @@ export interface V2Context {
       name: 'context',
       cb: (event: V2SessionContextEvent) => Promise<void>,
     ): Promise<V2Registration>;
-    /** v2 session.prompt hook — once per admitted input (see
-     * V2SessionPromptEvent). Older v2 hosts reject the name; callers must
-     * keep a fallback path. */
+    /** v2 session.prompt hook — once per admitted input. */
     hook(
       name: 'prompt',
       cb: (event: V2SessionPromptEvent) => Promise<void>,
@@ -346,8 +341,8 @@ export interface V2Context {
       name: 'generate',
       cb: (event: V2SessionContextEvent) => Promise<void>,
     ): Promise<V2Registration>;
-    /** v2 session.get — SessionInfo by id (runtime-probed). */
-    get?(
+    /** v2 session.get returns the session directly. */
+    get(
       input: { sessionID: string },
       options?: { signal?: AbortSignal },
     ): Promise<unknown>;
@@ -380,28 +375,18 @@ export interface V2Context {
       metadata?: Record<string, unknown>;
       permissions?: V2PermissionRule[];
     }): Promise<unknown>;
-    /** v2 session.switchModel — v2 prompts carry no model, so a model
-     * change must precede the prompt (runtime-probed). */
-    switchModel?(input: {
+    /** v2 prompts carry no model, so a model change must precede the prompt. */
+    switchModel(input: {
       sessionID: string;
       model: { id: string; providerID: string; variant?: string };
-    }): Promise<unknown>;
+    }): Promise<void>;
     /** v2 session.context — active context, truncated by completed compaction. */
-    context?(
+    context(
       input: { sessionID: string },
       options?: { signal?: AbortSignal },
     ): Promise<Array<Record<string, unknown>>>;
-    /** v2 session.messages — paginated projected messages (runtime-probed).
-     * `order: 'desc'` + `limit` yields the LAST N items newest-first;
-     * callers reverse for the v1 ascending shape. */
-    messages?(input: {
-      sessionID: string;
-      limit?: number;
-      order?: 'asc' | 'desc';
-      cursor?: string;
-    }): Promise<unknown>;
     /** v2 session.prompt subset used here; resume:false admits without waking. */
-    prompt?(input: {
+    prompt(input: {
       sessionID: string;
       id?: string;
       text: string;
@@ -413,12 +398,12 @@ export interface V2Context {
     /** v2 session.synthetic — like prompt but not persisted as user
      * input. `delivery` routes the inbox entry ("steer" | "queue");
      * `resume: false` admits the input WITHOUT waking the session. */
-    synthetic?(input: {
+    synthetic(input: {
       sessionID: string;
       id?: string;
       text: string;
       description?: string;
-      metadata?: Record<string, unknown>;
+      metadata?: Record<string, boolean>;
       delivery?: 'steer' | 'queue';
       resume?: boolean;
     }): Promise<unknown>;
@@ -459,11 +444,8 @@ export interface V2Context {
       message?: string;
     }): Promise<unknown>;
   };
-  /** v2 storage domain (runtime-probed optional, like session.list —
-   * hosts without it keep plugin state process-local). Mirrors the
-   * upstream StorageDomain subset: `scan` is cursor-paginated via the
-   * optional `next` field. Values are JSON. */
-  readonly storage?: {
+  /** v2 plugin-scoped JSON storage. */
+  readonly storage: {
     get(key: string): Promise<unknown>;
     set(key: string, value: unknown): Promise<void>;
     remove(key: string): Promise<void>;
