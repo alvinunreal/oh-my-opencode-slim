@@ -5,15 +5,31 @@ eligible skill metadata and loads the full body when invoked. Slim assigns
 permissions and registers bundled skills in-process; it does not maintain a
 second skill catalog or copy new skills into the user directory.
 
-Plugin changes apply after restart/reload. `disabled_skills` omits selected
-bundled registrations and grants. `autoinvoke_skills` controls whether
+Plugin changes apply after restart/reload. Bundled Skills always register;
+OpenCode policies control their global availability. `autoinvoke_skills` controls whether
 registered bundled skills appear in OpenCode's `<available_skills>` system
 prompt list (`false`, a `"*"` / `"!name"` filter list such as
 `["*", "!deepwork"]`, or a `{ "<skill>": boolean }` map) while keeping them
 registered for manual invocation. A same-named user skill directory overrides
 the bundled version. Legacy unedited copies are cleaned up; edited copies are
-retained, or moved outside discovery to
-`<user-config>/.oh-my-opencode-slim-skill-backups/` when disabled.
+retained.
+
+To deny a Skill ID from every source, including user and plugin Skills, add an
+OpenCode `skill.use` policy to `opencode.json[c]`. The removed `disabled_skills`
+option is ignored with a warning and is not migrated:
+
+```jsonc
+{
+  "policies": [
+    { "action": "skill.use", "resource": "simplify", "effect": "deny" }
+  ]
+}
+```
+
+OpenCode applies this policy to the final Skill registry. Slim's Marketplace
+dependency checks use that same native inventory, so a policy-denied required
+Skill still prevents package use. Per-agent Skill permissions remain independent;
+Slim does not synthesize global Skill denies.
 
 ## Available Skills
 
@@ -32,65 +48,40 @@ retained, or moved outside discovery to
 | `oh-my-opencode-slim` | Configure and improve this plugin | Orchestrator |
 
 The Orchestrator's default wildcard permits all registered skills subject to
-global disables and native permissions. Specialist defaults are the named grants
-above; grant other installed skills explicitly. Full workflow instructions have
-one source: the corresponding [`src/skills/*/SKILL.md`](../src/skills/) files.
+native `skill.use` policies and permissions. Specialist defaults are the named
+grants above; open other installed skills with the native rules below. Full
+workflow instructions have one source: the corresponding
+[`src/skills/*/SKILL.md`](../src/skills/) files.
 
 ## Skills Assignment
 
-Configure `agents.<agent>.skills`, including agent entries in a preset:
-
-| Syntax | Grant |
-|---|---|
-| `["*"]` | Registered skills, subject to global disables/native permissions |
-| `["*", "!codemap"]` | All except the named skill |
-| `["simplify"]` | Only that skill |
-| `[]` or `["!*"]` | None |
-
-Exclusions win. OpenCode filters each agent's skill guidance and tool access
-using its own permissions, not a second catalog in the Orchestrator prompt.
-
-### Adding or removing skills on top of an inherited list
-
-Ordinary `skills` arrays replace inherited lists. Use these fields to adjust an
-existing list without copying it:
-
-| Field | Meaning |
-|---|---|
-| `skills_add` | Add names after the resolved list |
-| `skills_remove` | Remove names after additions; removal wins |
-| `skills_include_local` | Add valid current/ancestor project skill names before removals |
+OpenCode decides which skills each agent may activate. Skill registration owns
+the ID, and native `agents.<id>.permissions` rules decide whether an agent uses
+it. Put ordered rules in `opencode.json[c]`; the last matching rule wins:
 
 ```jsonc
 {
   "agents": {
     "oracle": {
-      "skills_add": ["project-architecture"],
-      "skills_remove": ["deepwork"]
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "simplify", "effect": "allow" }
+      ]
     }
   }
 }
 ```
 
-Directives fold into one plain `skills` list at resolution. Duplicates retain
-the first occurrence. With `*`, a removal becomes `!name`; the wildcard is not
-expanded. Adding a name cannot lift an inherited exclusion: remove the `!name`
-token with `skills_remove: ["!name"]` to lift it. Without an explicit list,
-adjustments start from the agent's default grants.
+Slim registers each agent with the role default Skill grants above, so an agent
+receives the skills its role expects without configuration. Native per-agent
+rules narrow or open those grants; a global `*` allow can override a role deny,
+so prefer per-agent restrictions. Ordinary child sessions inherit the native
+rules; Slim does not replay or write session permissions.
 
-### Project-local discovery
-
-`skills_include_local` considers `.opencode/skills/**/SKILL.md` and
-`.agents/skills/**/SKILL.md` in the current directory and ancestors through the
-host discovery limit. It honors `OPENCODE_DISABLE_PROJECT_CONFIG`; siblings,
-global directories, URL sources and other external/compatibility roots are not
-included. Duplicate names are granted once and OpenCode selects the actual
-source.
-
-Identity is read from frontmatter. On V2, keep the name equal to the directory's
-path-derived native ID. Symlinked roots escaping their ancestor and symlinked
-entries are skipped. Newly added files are discovered on reload. Permission and
-registration remain native host responsibilities.
+The removed per-agent `skills`, `skills_add`, `skills_remove` and
+`skills_include_local` fields are ignored with a warning and are not migrated:
+use native rules (or a global `skill.use` policy) instead.
+`OPENCODE_DISABLE_PROJECT_CONFIG` still prevents project skill discovery.
 
 ## codemap
 
@@ -128,9 +119,10 @@ script or per-request dependency scanner.
   paths and purposes.
 - Prefer 0–3 recommendations and at most 3–5 core dependencies, HTTPS and pinned
   tags/commits. Never run install/build/test/lifecycle scripts from a clone.
-- Ignore-file edits touch only owned marker blocks and ignore the repositories,
-  not the manifest. Skip trivial utilities, transitive inventories and ordinary
-  docs lookups.
+- Ignore-file edits touch only owned marker blocks in
+  `$GIT_COMMON_DIR/info/exclude` (leaving tracked `.gitignore` untouched) and
+  ignore the repositories, not the manifest. Skip trivial utilities, transitive
+  inventories and ordinary docs lookups.
 
 Source: [Clonedeps skill](../src/skills/clonedeps/SKILL.md).
 
@@ -148,7 +140,8 @@ chooses another pattern. Specialists write and test only within their lane.
 Mutating Git operations require confirmation. Cleanup refuses dirty worktrees
 or unmerged branches without explicit approval. `reset --hard`, `clean`,
 force-push and branch deletion are never automatic. Ignore updates touch owned
-`.gitignore` markers only; there is no `.ignore` allowlist. Avoid this workflow
+`$GIT_COMMON_DIR/info/exclude` markers only (leaving tracked `.gitignore`
+untouched); there is no `.ignore` allowlist. Avoid this workflow
 for tiny edits, non-Git projects or constrained disk space.
 
 Source: [Worktrees skill](../src/skills/worktrees/SKILL.md). Native OpenCode
@@ -163,8 +156,8 @@ Each pass uses disjoint lanes, focused evidence, proportionate final checks and
 risk-triggered Oracle review. Small or routine changes do not need this workflow.
 
 The resident skill is independently optional. `/deepwork <task>` is
-self-contained and injects the bundled body even when `deepwork` is in
-`disabled_skills`; use `disabled_commands` to remove the command too.
+self-contained and injects the bundled body; use `disabled_commands` to remove
+the command.
 
 Resume state stays small:
 
@@ -173,8 +166,9 @@ Resume state stays small:
   lanes, ranked issues and project references; no activity log.
 - Durable research/verdicts belong in existing tracked project documentation;
   generated or pinned assets stay at their producing paths.
-- `.slim/deepwork/` is ignored. Obsolete receipt artifacts can be removed after
-  review; do not bulk-migrate transient process notes into new archives.
+- `.slim/deepwork/` is ignored via `$GIT_COMMON_DIR/info/exclude` (leaving
+  tracked `.gitignore` untouched). Obsolete receipt artifacts can be removed
+  after review; do not bulk-migrate transient process notes into new archives.
 
 Source: [Deepwork skill](../src/skills/deepwork/SKILL.md).
 
@@ -186,7 +180,10 @@ nothing. `/reflect --sessions --last N` selects recent-session reflection.
 Evidence beats one-off failures or speculative self-improvement. Ask before
 changing user-owned configuration unless the exact edit was requested.
 
-Disabling the `reflect` skill also removes its command. See
+Use `disabled_commands: ["reflect"]` to remove the command independently of
+the bundled Skill. The command requires a `reflect` Skill in the native
+registry; a same-named user Skill satisfies this dependency. If none is
+available, the command reports the missing dependency. See
 [Session reflection ADR](adr/001-session-reflection-mode.md) for the design
 reasoning and [Reflect skill](../src/skills/reflect/SKILL.md) for the workflow.
 

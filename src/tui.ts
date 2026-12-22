@@ -1314,7 +1314,10 @@ function agentHeaderCells({
   ];
 }
 
-function agentRow(options: AgentRowOptions): JSX.Element {
+function agentRow(
+  options: AgentRowOptions,
+  notices: JSX.Element[],
+): JSX.Element {
   const {
     model,
     modelName,
@@ -1374,7 +1377,7 @@ function agentRow(options: AgentRowOptions): JSX.Element {
       marginBottom: 1,
       shouldFill: false,
     },
-    [header, ...detailRows],
+    [header, ...detailRows, ...notices],
   );
 }
 
@@ -1573,7 +1576,7 @@ function projectSidebarSessionModels(
       else agentVariants[agent] = observation.variant;
     }
   }
-  return { ...snapshot, agentModels, agentVariants, sessionModels: undefined };
+  return { ...snapshot, agentModels, agentVariants };
 }
 
 /** Window-local projection; never writes the directory-wide snapshot. */
@@ -1709,7 +1712,7 @@ export function renderSidebar(
     registry && registryResolved(registry)
       ? new Set(registry.names)
       : undefined;
-  const { canonicalName } = createTeamDisplayIdentity(
+  const { canonicalName, projectValues } = createTeamDisplayIdentity(
     snapshot.agentDisplayNames,
   );
   const sidebarAgentNames = getSidebarAgentNames(
@@ -1864,12 +1867,39 @@ export function renderSidebar(
               hasHistory: !active && history,
             };
             rowOptions.annotation = singleAnnotation;
-            const agentRowEl = compactSidebar
-              ? compactAgentRow(rowOptions)
-              : agentRow(rowOptions);
-            if (!expanded) return [agentRowEl];
+            const notices: JSX.Element[] = [];
+            if (
+              sessions.length &&
+              model.includes('/') &&
+              snapshot.sessionModels
+            ) {
+              const differences = new Set<string>();
+              for (const { sessionID } of sessions) {
+                const observed = snapshot.sessionModels[sessionID];
+                const live =
+                  observed &&
+                  (observed[agentName] ?? projectValues(observed)[agentName]);
+                if (live && live.model !== model) differences.add(live.model);
+              }
+              if (differences.size) {
+                notices.push(
+                  text(
+                    {
+                      fg: theme.warning ?? STATUS_RETRY_COLOR,
+                      wrapMode: 'none',
+                      truncate: true,
+                    },
+                    [`  ! live ${[...differences].join(', ')}`],
+                  ),
+                );
+              }
+            }
+            const rows = compactSidebar
+              ? [compactAgentRow(rowOptions), ...notices]
+              : [agentRow(rowOptions, notices)];
+            if (!expanded) return rows;
             return [
-              agentRowEl,
+              ...rows,
               ...allTargets.map((target) =>
                 sessionTargetRow(
                   target,

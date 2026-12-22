@@ -1,48 +1,10 @@
 import { z } from 'zod';
 import { MarketplacePackageIdSchema } from '../marketplace/id-schema';
-import { AGENT_THEME_COLORS, STRING_ONLY_PERMISSION_KEYS } from './constants';
+import { AGENT_THEME_COLORS } from './constants';
 import { CouncilConfigSchema } from './council-schema';
 import { ProviderModelIdSchema } from './model-id-schema';
 
 export { ProviderModelIdSchema } from './model-id-schema';
-
-// Permission schemas — mirror the SDK's PermissionConfig type with shallow
-// validation. Action values are validated; unknown tool keys pass through.
-const PermissionActionSchema = z.enum(['ask', 'allow', 'deny']);
-
-// A rule key accepts either a single action (whole-tool default) or a
-// pattern→action map (e.g. bash: { "git status*": "allow", "*": "ask" })
-const PermissionRuleSchema = z.union([
-  PermissionActionSchema,
-  z.record(z.string(), PermissionActionSchema),
-]);
-
-// A permission object's key order IS its precedence: opencode compiles the
-// entries into {action, resource, effect} rules and evaluates them
-// last-match-wins, so authors write the wildcard base ("*": "deny") first
-// and specific allows after. zod's z.object() emits declared keys first and
-// catchall keys after, which silently inverted that order and made a
-// read-only preset deny its own allows. A record parse preserves author
-// order; the string-only keys keep their narrower validation below.
-const PermissionObjectSchema = z
-  .record(z.string(), PermissionRuleSchema)
-  .superRefine((permission, ctx) => {
-    for (const key of STRING_ONLY_PERMISSION_KEYS) {
-      const value = permission[key];
-      if (value !== undefined && typeof value !== 'string') {
-        ctx.addIssue({
-          code: 'custom',
-          path: [key],
-          message: "Expected 'ask' | 'allow' | 'deny'",
-        });
-      }
-    }
-  });
-
-export const PermissionConfigSchema = z.union([
-  PermissionActionSchema,
-  PermissionObjectSchema,
-]);
 
 const AgentColorSchema = z.union([
   z
@@ -108,26 +70,6 @@ export const AgentOverrideConfigSchema = z
     inheritModelFrom: ModelInheritanceSourceSchema.optional(),
     temperature: z.number().min(0).max(2).optional(),
     variant: z.string().optional().catch(undefined),
-    skills: z.array(z.string()).optional(), // skills this agent can use ("*" = all, "!item" = exclude)
-    skills_add: z
-      .array(z.string())
-      .optional()
-      .describe(
-        "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-      ),
-    skills_remove: z
-      .array(z.string())
-      .optional()
-      .describe(
-        "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-      ),
-    skills_include_local: z
-      .boolean()
-      .optional()
-      .describe(
-        "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-      ),
-    mcps: z.array(z.string()).optional(), // MCPs this agent can use ("*" = all, "!item" = exclude)
     prompt: z.string().min(1).optional(),
     orchestratorPrompt: z.string().min(1).optional(),
     options: z.record(z.string(), z.unknown()).optional(), // provider-specific model options (e.g., textVerbosity, thinking budget)
@@ -136,7 +78,6 @@ export const AgentOverrideConfigSchema = z
       'Agent display color as #RRGGBB or an OpenCode theme color',
     ),
     description: z.string().min(1).optional(),
-    permission: PermissionConfigSchema.optional(), // tool-level permission rules enforced by the SDK
   })
   .strict();
 
@@ -962,24 +903,11 @@ const RawPluginConfigSchema = z
           'nudging delegation to @observer. "direct": always passes ' +
           'attachments to the orchestrator untouched.',
       ),
-    disabled_mcps: z
-      .array(z.string())
-      .optional()
-      .describe(
-        'MCP server names to disable completely. Disabled servers are not ' +
-          'started and cannot be used by agents.',
-      ),
     disabled_tools: z
       .array(z.string())
       .optional()
       .describe(
         'Tool names to disable completely. Disabled tools are not registered with OpenCode and cannot be used by agents.',
-      ),
-    disabled_skills: z
-      .array(z.string())
-      .optional()
-      .describe(
-        'Skill names to disable completely. Disabled skills are not granted to agents, even when referenced by presets or agent overrides.',
       ),
     autoinvoke_skills: z
       .union([
@@ -1005,7 +933,7 @@ const RawPluginConfigSchema = z
       .describe(
         'Slash-command names to disable completely. Valid values: ' +
           DISABLED_COMMANDS_VALUES.join(', ') +
-          '. Disabled commands are neither registered nor intercepted at execution time, so a user-defined command with the same name is left untouched. The /reflect command is also disabled when "reflect" is listed in disabled_skills. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer\'s list still applies.',
+          ". Disabled commands are neither registered nor intercepted at execution time, so a user-defined command with the same name is left untouched. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer's list still applies.",
       ),
     // Multiplexer config
     multiplexer: MultiplexerConfigSchema.optional(),

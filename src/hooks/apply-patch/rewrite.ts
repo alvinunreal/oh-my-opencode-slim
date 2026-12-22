@@ -1,112 +1,53 @@
 import path from 'node:path';
 
-import { formatPatch, normalizePatchText } from './codec';
+import { formatPatch, parsePatch } from './codec';
 import { ApplyPatchError, ensureApplyPatchError } from './errors';
-import { simulatePatch, stageAddedText } from './execution-context';
+import {
+  type SimulatedStep,
+  simulatePatch,
+  touchedNames,
+} from './execution-context';
 import { commonEdges } from './matching';
-import { nativeDeriveUpdate } from './native-update';
-import { splitFileLines } from './resolution';
-import type { PatchHunk, UpdatePatchHunk } from './types';
+import { nativeDeriveUpdate, splitFileLines } from './native-update';
+import type { PatchChunk, PatchHunk, UpdatePatchHunk } from './types';
 
-export type RewritePatchResult = {
+type RewritePatchResult = {
   patchText: string;
   changed: boolean;
 };
 
-type RewriteDependencyGroup =
-  | { kind: 'add'; index: number }
-  | {
-      kind: 'update';
-      index: number;
-      sourcePath: string;
-      sourceFilePath: string;
-      outputFilePath: string;
-      baseText: string;
-      chunks?: UpdatePatchHunk['chunks'];
-    };
-
-const lf = (text: string) =>
-  text.replace(/\r\n/g, '\n').replace(/([^\n])$/, '$1\n');
-
-function reproduces(
-  filePath: string,
-  baseText: string,
-  chunks: UpdatePatchHunk['chunks'],
-  finalText: string,
-): 0 | 1 | 2 {
-  // 2: exact modulo CRLF/final newline; 1: native's writer dropped one final blank line.
+function reproduces(hunk: PatchHunk, base: string, expected: string): boolean {
   try {
-    const actual = lf(nativeDeriveUpdate(filePath, baseText, chunks));
-    const expected = lf(finalText);
-    return actual === expected ? 2 : `${actual}\n` === expected ? 1 : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function createCollapsedUpdateHunk(
-  pathValue: string,
-  filePath: string,
-  baseText: string,
-  finalText: string,
-  movePath?: string,
-): UpdatePatchHunk {
-  const collapsedChunk = {
-    old_lines: splitFileLines(baseText).lines,
-    new_lines: splitFileLines(finalText).lines,
-    change_context: undefined,
-    is_end_of_file: true,
-  } satisfies UpdatePatchHunk['chunks'][number];
-
-  const minimizedChunk = minimizeMergedChunk(collapsedChunk);
-  const chunk =
-    minimizedChunk.old_lines.length === collapsedChunk.old_lines.length &&
-    minimizedChunk.new_lines.length === collapsedChunk.new_lines.length
-      ? collapsedChunk
-      : reproduces(filePath, baseText, [minimizedChunk], finalText)
-        ? minimizedChunk
-        : collapsedChunk;
-  if (!reproduces(filePath, baseText, [chunk], finalText)) {
-    throw new ApplyPatchError(
-      'verification',
-      `Native update cannot reproduce the resolved file: ${filePath}`,
+    const { hunks, canonicalized } = parsePatch(formatPatch({ hunks: [hunk] }));
+    const [emitted] = hunks;
+    if (canonicalized || hunks.length !== 1 || emitted.path !== hunk.path) {
+      return false;
+    }
+    if (hunk.type === 'add') {
+      return emitted.type === 'add' && emitted.contents === expected;
+    }
+    return (
+      hunk.type === 'update' &&
+      emitted.type === 'update' &&
+      emitted.move_path === hunk.move_path &&
+      nativeDeriveUpdate(base, emitted.chunks) === expected
     );
+  } catch {
+    return false;
   }
-
-  return {
-    type: 'update',
-    path: pathValue,
-    move_path: movePath,
-    chunks: [chunk],
-  };
 }
 
-function minimizeMergedChunk(chunk: UpdatePatchHunk['chunks'][number]) {
+function minimize(chunk: PatchChunk): PatchChunk {
   const { prefixLength, suffixLength } = commonEdges(
     chunk.old_lines,
     chunk.new_lines,
   );
-
-  if (prefixLength === 0 && suffixLength === 0) {
-    return {
-      old_lines: [...chunk.old_lines],
-      new_lines: [...chunk.new_lines],
-      change_context: chunk.change_context,
-      is_end_of_file: chunk.is_end_of_file,
-    };
-  }
-
   if (
     chunk.old_lines.length === prefixLength + suffixLength &&
     (suffixLength > 0 || !chunk.is_end_of_file)
   ) {
-    return {
-      ...chunk,
-      old_lines: [...chunk.old_lines],
-      new_lines: [...chunk.new_lines],
-    };
+    return chunk;
   }
-
   return {
     old_lines: chunk.old_lines.slice(
       prefixLength,
@@ -124,271 +65,225 @@ function minimizeMergedChunk(chunk: UpdatePatchHunk['chunks'][number]) {
   };
 }
 
+function collapse(
+  hunk: UpdatePatchHunk,
+  base: string,
+  expected: string,
+): UpdatePatchHunk | undefined {
+  const source = splitFileLines(base);
+  const target = splitFileLines(expected);
+  if (!source.bom && target.bom && target.lines.length > 0) {
+    target.lines[0] = `\uFEFF${target.lines[0]}`;
+  }
+  const whole: PatchChunk = {
+    old_lines: source.lines,
+    new_lines: target.lines,
+    is_end_of_file: true,
+  };
+  for (const chunk of [minimize(whole), whole]) {
+    const candidate = { ...hunk, chunks: [chunk] };
+    if (reproduces(candidate, base, expected)) return candidate;
+  }
+  return undefined;
+}
+
+function canonicalChunks(step: UpdateStep): PatchChunk[] {
+  const chunks: PatchChunk[] = [];
+  let lastEnd = -1;
+  for (const { canonical: chunk, start, end } of step.resolved) {
+    const previous = chunks.at(-1);
+    const overlap = lastEnd - start;
+    if (
+      previous &&
+      overlap > 0 &&
+      overlap <= previous.old_lines.length &&
+      overlap <= chunk.old_lines.length
+    ) {
+      // The preceding rescue or anchored insertion shares context with this chunk.
+      previous.old_lines = previous.old_lines
+        .slice(0, -overlap)
+        .concat(chunk.old_lines);
+      previous.new_lines = previous.new_lines
+        .slice(0, -overlap)
+        .concat(chunk.new_lines);
+      previous.is_end_of_file = chunk.is_end_of_file;
+      lastEnd = Math.max(lastEnd, end);
+    } else {
+      chunks.push(chunk);
+      lastEnd = end;
+    }
+  }
+  return chunks;
+}
+
+function touchedPaths(root: string, hunk: PatchHunk): string[] {
+  return touchedNames(hunk).map((name) => path.resolve(root, name));
+}
+
+function interferes(left: string, right: string): boolean {
+  return (
+    left === right ||
+    left.startsWith(`${right}${path.sep}`) ||
+    right.startsWith(`${left}${path.sep}`)
+  );
+}
+
+type UpdateStep = Extract<SimulatedStep, { type: 'update' }>;
+
+function selectUpdate(step: UpdateStep) {
+  const { hunk, current, nextText, resolved } = step;
+  const valid = (candidate: UpdatePatchHunk) =>
+    reproduces(candidate, current.text, nextText);
+  const needsCanonical = resolved.some(({ rewritten }) => rewritten);
+  if (!needsCanonical && valid(hunk)) return hunk;
+  const canonical = { ...hunk, chunks: canonicalChunks(step) };
+  if (valid(canonical)) return canonical;
+  if (needsCanonical && valid(hunk)) return hunk;
+  return collapse(hunk, current.text, nextText);
+}
+
+function crossesPath(
+  root: string,
+  hunks: PatchHunk[],
+  start: number,
+  touched: string[],
+  physicalPaths: Map<string, string | null>,
+): boolean {
+  for (let index = start; index < hunks.length; index++) {
+    for (const other of touchedPaths(root, hunks[index])) {
+      const real = physicalPaths.get(other);
+      if (!real) return true;
+      for (const target of touched) {
+        const targetReal = physicalPaths.get(target);
+        if (
+          !targetReal ||
+          interferes(target, other) ||
+          interferes(targetReal, real)
+        )
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
 export async function rewritePatch(
   root: string,
   patchText: string,
   worktree?: string,
+  { relativize = true } = {},
 ): Promise<RewritePatchResult> {
   try {
-    const { hunks, pathsNormalized, steps } = await simulatePatch(
+    const { pathsNormalized, physicalPaths, steps } = await simulatePatch(
       root,
       patchText,
       worktree,
+      relativize,
     );
     const rewritten: PatchHunk[] = [];
-    let changed = false;
-
-    const dependencyGroups = new Map<string, RewriteDependencyGroup>();
-
-    function hunkTouchedPaths(hunk: PatchHunk): Set<string> {
-      const touched = new Set<string>([path.resolve(root, hunk.path)]);
-      if (hunk.type === 'update' && hunk.move_path) {
-        touched.add(path.resolve(root, hunk.move_path));
-      }
-      return touched;
-    }
-
-    // Fold a dependency group in place only when no hunk emitted after it
-    // touches its paths: reordering around interleaved hunks (delete of the
-    // move destination, add recreating the move source) is exactly where
-    // folded patches stop being order-equivalent. On any interference the
-    // fold is abandoned and the update stays in order. Native still verifies
-    // each separate update against the pre-patch file, not the staged state.
-    function reemitFoldedGroup(
-      groupIndex: number,
-      rendered: PatchHunk,
-    ): number | undefined {
-      const touched = hunkTouchedPaths(rendered);
-      for (let index = groupIndex + 1; index < rewritten.length; index += 1) {
-        for (const target of hunkTouchedPaths(rewritten[index])) {
-          if (touched.has(target)) {
-            return undefined;
-          }
-        }
-      }
-
-      rewritten[groupIndex] = rendered;
-      return groupIndex;
-    }
+    const groups = new Map<string, { index: number; base: string }>();
+    // Staging is lexical. Moving a write across another path to the same
+    // file can change the final content or the link that the write follows.
+    const lastPhysicalTouch = new Map<string, number>();
+    let changed = pathsNormalized;
 
     for (const step of steps) {
-      const { filePath } = step;
-      if (step.type === 'add') {
-        rewritten.push(step.hunk);
-        dependencyGroups.set(filePath, {
-          kind: 'add',
-          index: rewritten.length - 1,
-        });
-        continue;
-      }
-
-      if (step.type === 'delete') {
-        dependencyGroups.delete(filePath);
-        rewritten.push(step.hunk);
-        continue;
-      }
-
-      const hunk = step.hunk;
-      const { current, movePath, resolved, nextText } = step;
-      const currentDependency = dependencyGroups.get(filePath);
-
-      let next: UpdatePatchHunk['chunks'] = [];
-      let lastCanonicalEnd = -1;
-      let sawCanonicalOverlap = false;
-      for (const [index, chunk] of resolved.entries()) {
-        const changeContext = chunk.canonical_change_context;
-        const isEndOfFile =
-          index === resolved.length - 1 &&
-          hunk.chunks[index].is_end_of_file &&
-          chunk.resolved_is_end_of_file
-            ? true
-            : undefined;
-
-        const previous = next[next.length - 1];
-        const overlap = previous ? lastCanonicalEnd - chunk.canonical_start : 0;
-
-        if (
-          previous &&
-          overlap > 0 &&
-          overlap <= previous.old_lines.length &&
-          chunk.canonical_old_lines.length >= overlap
-        ) {
-          // A rescue extended this chunk's canonical range over lines the
-          // previous chunk already claimed. Serialize as one chunk, then
-          // verify it with native matching before forwarding the rewrite.
-          previous.old_lines = previous.old_lines
-            .slice(0, previous.old_lines.length - overlap)
-            .concat(chunk.canonical_old_lines);
-          previous.new_lines = previous.new_lines
-            .slice(0, previous.new_lines.length - overlap)
-            .concat(chunk.canonical_new_lines);
-          previous.is_end_of_file = isEndOfFile;
-          lastCanonicalEnd = Math.max(lastCanonicalEnd, chunk.canonical_end);
-          sawCanonicalOverlap = true;
-          continue;
-        }
-
-        if (overlap > 0) {
-          sawCanonicalOverlap = true;
-        }
-
-        next.push({
-          old_lines: [...chunk.canonical_old_lines],
-          new_lines: [...chunk.canonical_new_lines],
-          change_context: changeContext,
-          is_end_of_file: isEndOfFile,
-        });
-        lastCanonicalEnd = chunk.canonical_end;
-      }
-
-      if (sawCanonicalOverlap) {
-        // Native matching checks this merged shape; use a whole-file chunk
-        // only if it too reproduces the staged text under native semantics.
-        if (!reproduces(filePath, current.text, next, nextText)) {
-          next = createCollapsedUpdateHunk(
-            hunk.path,
-            filePath,
-            current.text,
-            nextText,
-          ).chunks;
-        }
-      }
-
-      const rewrittenHunk = resolved.some((chunk) => chunk.rewritten);
-      const text = current.text;
-      let keepOriginal = false;
-      if (!current.derived) {
-        const rewrite = rewrittenHunk
-          ? reproduces(filePath, text, next, nextText)
-          : 0;
-        const original =
-          rewrite === 2 ? 0 : reproduces(filePath, text, hunk.chunks, nextText);
-        if (!rewrite && !original) {
-          throw new ApplyPatchError(
-            'verification',
-            `Native patch tool would not reproduce the verified update: ${filePath}`,
-          );
-        }
-        keepOriginal = original > rewrite;
-        if (keepOriginal) next = hunk.chunks;
-      }
-      changed ||= !keepOriginal && rewrittenHunk;
-
-      const nextOutputPath = hunk.move_path ?? hunk.path;
-      const nextOutputFilePath = movePath ?? filePath;
-
-      let folded = false;
-      if (current.derived && currentDependency) {
-        let nextGroup: RewriteDependencyGroup;
-        let rendered: PatchHunk;
-        if (currentDependency.kind === 'add') {
-          nextGroup = currentDependency;
-          // Add contents must remain newline-terminated after a fold.
-          rendered = {
-            type: 'add',
-            path: nextOutputPath,
-            contents: stageAddedText(nextText),
-          };
-        } else {
-          const group = currentDependency;
-          let chunks: UpdatePatchHunk['chunks'] | undefined;
-          if (
-            group.chunks &&
-            group.outputFilePath === filePath &&
-            group.sourceFilePath === filePath &&
-            nextOutputFilePath === filePath
-          ) {
-            const merged = [
-              ...group.chunks.map(minimizeMergedChunk),
-              ...next.map(minimizeMergedChunk),
-            ];
-            if (reproduces(filePath, group.baseText, merged, nextText)) {
-              chunks = merged;
-            }
+      const { filePath, hunk } = step;
+      if (step.type !== 'update') {
+        if (step.type === 'add')
+          groups.set(filePath, { index: rewritten.length, base: '' });
+        else {
+          groups.delete(filePath);
+          if (step.physicalID) {
+            lastPhysicalTouch.set(step.physicalID, rewritten.length);
           }
-          nextGroup = {
-            ...group,
-            outputFilePath: nextOutputFilePath,
-            chunks,
-          };
-          const move =
-            nextOutputPath !== group.sourcePath ? nextOutputPath : undefined;
-          rendered = chunks
-            ? {
-                type: 'update',
-                path: group.sourcePath,
-                move_path: move,
-                chunks,
-              }
-            : createCollapsedUpdateHunk(
-                group.sourcePath,
-                group.sourceFilePath,
-                group.baseText,
-                nextText,
-                move,
-              );
         }
-        const foldedIndex = reemitFoldedGroup(
-          currentDependency.index,
-          rendered,
+        rewritten.push(step.hunk);
+        continue;
+      }
+
+      const { current, movePath, nextText } = step;
+      const update = step.hunk;
+      const selected = selectUpdate(step);
+      if (!selected) {
+        throw new ApplyPatchError(
+          'verification',
+          `Native patch tool would not reproduce the verified update: ${filePath}`,
         );
-        if (foldedIndex !== undefined) {
-          changed = true;
-          dependencyGroups.delete(filePath);
-          nextGroup.index = foldedIndex;
-          dependencyGroups.set(nextOutputFilePath, nextGroup);
-          folded = true;
+      }
+
+      const destination = movePath ?? filePath;
+      const group = groups.get(filePath);
+      if (group) {
+        const first = rewritten[group.index];
+        const firstPaths = touchedPaths(root, first);
+        const touched = [...firstPaths, ...touchedPaths(root, selected)];
+        // A move writes before unlinking. Keep earlier unlinks and writes
+        // visible through links (including dangling ones) in execution order.
+        const moveDependsOnOrder =
+          movePath &&
+          (!physicalPaths.get(filePath) ||
+            (first.type === 'update' &&
+              (interferes(firstPaths[0], destination) ||
+                (!first.move_path && current.sharedWrite))));
+        const canFold =
+          !moveDependsOnOrder &&
+          (!current.physicalID ||
+            (lastPhysicalTouch.get(current.physicalID) ?? -1) <= group.index) &&
+          !crossesPath(
+            root,
+            rewritten,
+            group.index + 1,
+            touched,
+            physicalPaths,
+          );
+        if (canFold) {
+          let folded: PatchHunk | undefined;
+          const target = update.move_path ?? update.path;
+          if (first.type === 'add') {
+            const candidate = { ...first, path: target, contents: nextText };
+            if (reproduces(candidate, group.base, nextText)) folded = candidate;
+          } else if (
+            first.type === 'update' &&
+            group.base !== nextText &&
+            !first.chunks.some((chunk) => chunk.is_end_of_file)
+          ) {
+            const move = firstPaths[0] !== destination ? target : undefined;
+            const candidate = { ...first, move_path: move };
+            if (!first.move_path && !movePath) {
+              const merged = {
+                ...candidate,
+                chunks: [...first.chunks, ...selected.chunks].map(minimize),
+              };
+              if (reproduces(merged, group.base, nextText)) folded = merged;
+            }
+            folded ??= collapse(candidate, group.base, nextText);
+          }
+          if (folded) {
+            rewritten[group.index] = folded;
+            groups.delete(filePath);
+            groups.set(destination, group);
+            changed = true;
+            continue;
+          }
         }
       }
 
-      if (!folded) {
-        // First touch of this path, or an interfering hunk made the fold
-        // order-unsafe: emit this update standalone, which preserves the
-        // original patch ordering.
-        rewritten.push({
-          type: 'update',
-          path: hunk.path,
-          move_path: hunk.move_path,
-          chunks: next,
-        });
-        dependencyGroups.delete(filePath);
-        dependencyGroups.set(nextOutputFilePath, {
-          kind: 'update',
-          index: rewritten.length - 1,
-          sourcePath: hunk.path,
-          sourceFilePath: filePath,
-          outputFilePath: nextOutputFilePath,
-          baseText: current.text,
-          chunks: next,
-        });
+      if (current.physicalID) {
+        lastPhysicalTouch.set(current.physicalID, rewritten.length);
       }
-    }
-
-    if (!changed) {
-      if (pathsNormalized) {
-        return {
-          patchText: formatPatch({ hunks }),
-          changed: true,
-        };
-      }
-
-      const normalizedPatchText = normalizePatchText(patchText);
-      if (normalizedPatchText !== patchText) {
-        return {
-          patchText: normalizedPatchText,
-          changed: true,
-        };
-      }
-
-      return {
-        patchText,
-        changed: false,
-      };
+      rewritten.push(selected);
+      changed ||= selected !== hunk;
+      groups.delete(filePath);
+      groups.set(destination, {
+        index: rewritten.length - 1,
+        base: current.text,
+      });
     }
 
     return {
-      patchText: formatPatch({ hunks: rewritten }),
-      changed: true,
+      patchText: changed ? formatPatch({ hunks: rewritten }) : patchText,
+      changed,
     };
   } catch (error) {
     throw ensureApplyPatchError(error, 'Unexpected rewrite failure');

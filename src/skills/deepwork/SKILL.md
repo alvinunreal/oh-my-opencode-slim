@@ -117,8 +117,11 @@ resume after compaction, not to log activity.
 - Update state at pass transitions, decisions, and blockers — not after every
   lane.
 
-Setup: before creating any deepwork file, ensure `.gitignore` contains
-`.slim/deepwork/`, adding it only if missing. Claim a new task with
+Setup: before creating any deepwork file in a Git repository, resolve the local
+exclude file via `git rev-parse --git-common-dir` and ensure
+`<common-dir>/info/exclude` (creating `info/` if missing) contains
+`.slim/deepwork/`, adding it only if missing and leaving tracked `.gitignore`
+untouched. Claim a new task with
 `mkdir -p .slim/deepwork` then a plain `mkdir .slim/deepwork/<task-slug>`;
 if it already exists and another session's `status: active` head names that
 slug, pick another slug, otherwise adopt it. Write the `slug:` into your head

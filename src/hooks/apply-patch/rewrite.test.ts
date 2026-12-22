@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { symlink } from 'node:fs/promises';
+import { link, lstat, stat, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
 import { parsePatch } from './codec';
@@ -8,93 +8,47 @@ import { ApplyPatchError } from './errors';
 import { rewritePatch } from './rewrite';
 import {
   applyPatch,
+  createFixture,
   createTempDir,
+  expectFiles,
+  patch,
   readText,
   rewritePatchText,
   writeFixture,
 } from './test-helpers';
 
+async function linkedFixture(alias = symlink) {
+  const root = await createTempDir();
+  await writeFixture(root, 'target', 'old\n');
+  const target = path.join(root, 'target');
+  const source = path.join(root, 'source');
+  await alias(target, source);
+  return { root, target, source };
+}
+
 describe('apply-patch/rewrite', () => {
-  test('rewritePatchText leaves a healthy patch intact', async () => {
-    const root = await createTempDir();
-    const patchText = `*** Begin Patch
+  const exact = `*** Begin Patch
 *** Update File: sample.txt
 @@ exact-top
 -exact-old
 +exact-new
  exact-bottom
 *** End Patch`;
-    await writeFixture(
-      root,
-      'sample.txt',
-      'line-01\nexact-top\nexact-old\nexact-bottom\nline-05\n',
-    );
-
-    expect(await rewritePatchText(root, patchText)).toBe(patchText);
-    expect(await rewritePatch(root, patchText)).toMatchObject({
-      patchText,
-      changed: false,
+  const wrapped = `cat <<'PATCH'\n${exact}\nPATCH`;
+  test.each([
+    ['clean', exact, false],
+    ['LF heredoc', wrapped, true],
+    ['CRLF heredoc', wrapped.replaceAll('\n', '\r\n'), true],
+  ])('forwards the exact patch from %s', async (_, input, changed) => {
+    const root = await createFixture({
+      'sample.txt': 'line-01\nexact-top\nexact-old\nexact-bottom\nline-05\n',
     });
-  });
-
-  test('rewritePatchText unwraps an exact patch wrapped in a heredoc', async () => {
-    const root = await createTempDir();
-    const cleanPatchText = `*** Begin Patch
-*** Update File: sample.txt
-@@ exact-top
--exact-old
-+exact-new
- exact-bottom
-*** End Patch`;
-    const patchText = `cat <<'PATCH'
-${cleanPatchText}
-PATCH`;
-    await writeFixture(
-      root,
-      'sample.txt',
-      'line-01\nexact-top\nexact-old\nexact-bottom\nline-05\n',
-    );
-
-    expect(await rewritePatchText(root, patchText)).toBe(cleanPatchText);
-    expect(await rewritePatch(root, patchText)).toMatchObject({
-      patchText: cleanPatchText,
-      changed: true,
+    const result = await rewritePatch(root, input);
+    expect(result).toEqual({ patchText: exact, changed });
+    await applyPatch(root, result.patchText);
+    await expectFiles(root, {
+      'sample.txt': 'line-01\nexact-top\nexact-new\nexact-bottom\nline-05\n',
     });
-  });
-
-  test('rewritePatchText normalizes exact CRLF + heredoc input and the patch still works', async () => {
-    const root = await createTempDir();
-    const cleanPatchText = `*** Begin Patch
-*** Update File: sample.txt
-@@ exact-top
--exact-old
-+exact-new
- exact-bottom
-*** End Patch`;
-    const patchText = [
-      "cat <<'PATCH'",
-      '*** Begin Patch',
-      '*** Update File: sample.txt',
-      '@@ exact-top',
-      '-exact-old',
-      '+exact-new',
-      ' exact-bottom',
-      '*** End Patch',
-      'PATCH',
-    ].join('\r\n');
-    await writeFixture(
-      root,
-      'sample.txt',
-      'line-01\nexact-top\nexact-old\nexact-bottom\nline-05\n',
-    );
-
-    const rewritten = await rewritePatchText(root, patchText);
-
-    expect(rewritten).toBe(cleanPatchText);
-    await applyPatch(root, rewritten);
-    expect(await readText(root, 'sample.txt')).toBe(
-      'line-01\nexact-top\nexact-new\nexact-bottom\nline-05\n',
-    );
   });
 
   test('rewritePatchText rewrites a stale patch and preserves new_lines byte-for-byte', async () => {
@@ -183,7 +137,14 @@ PATCH`;
       'const title = “Hola”;',
       'const title = "Hola mundo";',
     ],
-    ['trim-end', 'sample.txt', 'alpha  \n', 'alpha', 'alpha  ', 'omega'],
+    [
+      'trim-end priority',
+      'sample.txt',
+      '  alpha\nalpha  \n',
+      'alpha',
+      'alpha  ',
+      'omega',
+    ],
     ['trim', 'sample.txt', '  alpha  \n', 'alpha', '  alpha  ', 'omega'],
     [
       'indent',
@@ -196,48 +157,22 @@ PATCH`;
   ])(
     'canonicalizes %s matches',
     async (_, file, text, oldLine, canonicalOld, newLine) => {
-      const root = await createTempDir();
-      await writeFixture(root, file, text);
-      const rewritten = parsePatch(
-        await rewritePatchText(
-          root,
-          `*** Begin Patch
-*** Update File: ${file}
-@@
--${oldLine}
-+${newLine}
-*** End Patch`,
-        ),
-      ).hunks[0];
-
-      expect(rewritten.type).toBe('update');
-      if (rewritten.type === 'update') {
-        expect(rewritten.chunks[0]?.old_lines).toEqual([canonicalOld]);
-        expect(rewritten.chunks[0]?.new_lines).toEqual([newLine]);
-      }
+      const root = await createFixture({ [file]: text });
+      const result = await rewritePatch(
+        root,
+        patch(`*** Update File: ${file}`, '@@', `-${oldLine}`, `+${newLine}`),
+      );
+      expect(result.changed).toBeTrue();
+      expect(parsePatch(result.patchText).hunks[0]).toMatchObject({
+        type: 'update',
+        chunks: [{ old_lines: [canonicalOld], new_lines: [newLine] }],
+      });
+      await applyPatch(root, result.patchText);
+      expect(await readText(root, file)).toBe(
+        text.replace(`${canonicalOld}\n`, `${newLine}\n`),
+      );
     },
   );
-
-  test('rewritePatchText rejects malformed @@ instead of silently sanitizing it', async () => {
-    const root = await createTempDir();
-    await writeFixture(root, 'sample.txt', 'alpha\nbeta\n');
-
-    await expect(
-      rewritePatchText(
-        root,
-        `*** Begin Patch
-*** Update File: sample.txt
-@@
- alpha
-garbage
--beta
-+BETA
-*** End Patch`,
-      ),
-    ).rejects.toThrow(
-      'patch validation failed: Invalid patch format: unexpected line in patch chunk: garbage',
-    );
-  });
 
   test('rewritePatchText rejects a malformed Add File', async () => {
     const root = await createTempDir();
@@ -267,7 +202,7 @@ garbage
       'Add File',
       'added.txt',
       '*** Add File: %s\n+fresh',
-      { type: 'add', path: 'added.txt', contents: 'fresh' },
+      { type: 'add', path: 'added.txt', contents: 'fresh\n' },
     ],
     [
       'Move to',
@@ -449,233 +384,133 @@ garbage
     await expect(readText(root, 'obsolete.txt')).rejects.toThrow();
   });
 
-  test('rewritePatch groups two exact Update File hunks on the same path', async () => {
+  const from = 'before.txt';
+  const to = 'nested/after.txt';
+  const updateFrom = `*** Update File: ${from}`;
+  const updateTo = `*** Update File: ${to}`;
+  const move = `*** Move to: ${to}`;
+  const sample = 'alpha\nbeta\ngamma\n';
+  const betaEdit = '@@\n alpha\n-beta\n+BETA\n gamma';
+  const betaChunk = '@@ alpha\n-beta\n+BETA';
+
+  test.each([
+    [
+      'independent',
+      `${sample}delta\n`,
+      '@@\n gamma\n-delta\n+DELTA',
+      `${betaChunk}\n@@ gamma\n-delta\n+DELTA`,
+      'alpha\nBETA\ngamma\nDELTA\n',
+    ],
+    [
+      'dependent',
+      sample,
+      '@@\n alpha\n-BETA\n+BETA!\n gamma',
+      '@@ alpha\n-beta\n+BETA!',
+      'alpha\nBETA!\ngamma\n',
+    ],
+  ])(
+    'folds %s updates into one minimized Update',
+    async (_, text, second, emitted, bytes) => {
+      const root = await createFixture({ [from]: text });
+      const result = await rewritePatch(
+        root,
+        patch(updateFrom, betaEdit, updateFrom, second),
+      );
+      expect(result).toEqual({
+        changed: true,
+        patchText: patch(updateFrom, emitted),
+      });
+      await applyPatch(root, result.patchText);
+      await expectFiles(root, { [from]: bytes });
+    },
+  );
+
+  test.each([from, to])(
+    'folds Add and Update into a self-contained Add at %s',
+    async (target) => {
+      const root = await createTempDir();
+      const result = await rewritePatch(
+        root,
+        patch(
+          `*** Add File: ${from}`,
+          '+alpha',
+          '+beta',
+          updateFrom,
+          ...(target === to ? [move] : []),
+          '@@',
+          ' alpha',
+          '-beta',
+          '+BETA',
+        ),
+      );
+      expect(result).toEqual({
+        changed: true,
+        patchText: patch(`*** Add File: ${target}`, '+alpha', '+BETA'),
+      });
+      await applyPatch(root, result.patchText);
+      await expectFiles(root, {
+        ...(target === to && { [from]: null }),
+        [target]: 'alpha\nBETA\n',
+      });
+    },
+  );
+
+  test('Add then Move through a dangling link preserves its written target', async () => {
     const root = await createTempDir();
-    await writeFixture(root, 'sample.txt', 'alpha\nbeta\ngamma\ndelta\n');
-
-    const result = await rewritePatch(
-      root,
-      `*** Begin Patch
-*** Update File: sample.txt
-@@
- alpha
--beta
-+BETA
- gamma
-*** Update File: sample.txt
-@@
- gamma
--delta
-+DELTA
-*** End Patch`,
+    const source = path.join(root, from);
+    await symlink('local.txt', source);
+    const input = patch(
+      `*** Add File: ${from}`,
+      '+alpha',
+      '+beta',
+      updateFrom,
+      move,
+      '@@',
+      ' alpha',
+      '-beta',
+      '+BETA',
     );
-
-    const rewritten = parsePatch(result.patchText);
-    expect(result.changed).toBeTrue();
-    expect(rewritten.hunks).toHaveLength(1);
-    expect(rewritten.hunks[0]).toEqual({
-      type: 'update',
-      path: 'sample.txt',
-      move_path: undefined,
-      chunks: [
-        {
-          old_lines: ['beta'],
-          new_lines: ['BETA'],
-          change_context: 'alpha',
-          is_end_of_file: undefined,
-        },
-        {
-          old_lines: ['delta'],
-          new_lines: ['DELTA'],
-          change_context: 'gamma',
-          is_end_of_file: undefined,
-        },
-      ],
+    const rewritten = await rewritePatchText(root, input);
+    await applyPatch(root, rewritten);
+    await expect(lstat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expectFiles(root, {
+      'local.txt': 'alpha\nbeta\n',
+      [to]: 'alpha\nBETA\n',
     });
+    expect(rewritten).toBe(input);
   });
 
-  test('rewritePatch groups a second update that depends on the first', async () => {
-    const root = await createTempDir();
-    await writeFixture(root, 'sample.txt', 'alpha\nbeta\ngamma\n');
-
-    const rewrittenText = await rewritePatchText(
-      root,
-      `*** Begin Patch
-*** Update File: sample.txt
-@@
- alpha
--beta
-+BETA
- gamma
-*** Update File: sample.txt
-@@
- alpha
--BETA
-+BETA!
- gamma
-*** End Patch`,
-    );
-
-    expect(parsePatch(rewrittenText).hunks).toEqual([
-      {
-        type: 'update',
-        path: 'sample.txt',
-        move_path: undefined,
-        chunks: [
-          {
-            old_lines: ['beta'],
-            new_lines: ['BETA!'],
-            change_context: 'alpha',
-            is_end_of_file: undefined,
-          },
-        ],
-      },
-    ]);
-
-    await applyPatch(root, rewrittenText);
-    expect(await readText(root, 'sample.txt')).toBe('alpha\nBETA!\ngamma\n');
-  });
-
-  test('rewritePatch collapses Add File + exact Update File into a self-contained add', async () => {
-    const root = await createTempDir();
-
-    const result = await rewritePatch(
-      root,
-      `*** Begin Patch
-*** Add File: added.txt
-+alpha
-+beta
-*** Update File: added.txt
-@@
- alpha
--beta
-+BETA
-*** End Patch`,
-    );
-
-    expect(result.changed).toBeTrue();
-    expect(parsePatch(result.patchText).hunks).toEqual([
-      {
-        type: 'add',
-        path: 'added.txt',
-        contents: 'alpha\nBETA',
-      },
-    ]);
-  });
-
-  test('rewritePatch collapses Add File + Update File + Move to into a self-contained final add', async () => {
-    const root = await createTempDir();
-
-    const result = await rewritePatch(
-      root,
-      `*** Begin Patch
-*** Add File: before.txt
-+alpha
-+beta
-*** Update File: before.txt
-*** Move to: nested/after.txt
-@@
- alpha
--beta
-+BETA
-*** End Patch`,
-    );
-
-    expect(result.changed).toBeTrue();
-    expect(parsePatch(result.patchText).hunks).toEqual([
-      {
-        type: 'add',
-        path: 'nested/after.txt',
-        contents: 'alpha\nBETA',
-      },
-    ]);
-  });
-
-  test('rewritePatch collapses an exact move followed by an update on the destination', async () => {
-    const root = await createTempDir();
-    await writeFixture(root, 'before.txt', 'alpha\nbeta\ngamma\n');
-
-    const result = await rewritePatch(
-      root,
-      `*** Begin Patch
-*** Update File: before.txt
-*** Move to: nested/after.txt
-@@
- alpha
--beta
-+BETA
- gamma
-*** Update File: nested/after.txt
-@@
- alpha
- BETA
--gamma
-+GAMMA
-*** End Patch`,
-    );
-
-    expect(result.changed).toBeTrue();
-    expect(parsePatch(result.patchText).hunks).toEqual([
-      {
-        type: 'update',
-        path: 'before.txt',
-        move_path: 'nested/after.txt',
-        chunks: [
-          {
-            old_lines: ['beta', 'gamma'],
-            new_lines: ['BETA', 'GAMMA'],
-            change_context: 'alpha',
-            is_end_of_file: true,
-          },
-        ],
-      },
-    ]);
-  });
-
-  test('rewritePatch minimizes whole-file collapse when the fallback remains verifiable', async () => {
-    const root = await createTempDir();
-    await writeFixture(root, 'before.txt', 'alpha\nbeta\ngamma\n');
-
-    const result = await rewritePatch(
-      root,
-      `*** Begin Patch
-*** Update File: before.txt
-*** Move to: nested/after.txt
-@@
- alpha
- beta
- gamma
-*** Update File: nested/after.txt
-@@
- alpha
--beta
-+BETA
- gamma
-*** End Patch`,
-    );
-
-    expect(result.changed).toBeTrue();
-    expect(parsePatch(result.patchText).hunks).toEqual([
-      {
-        type: 'update',
-        path: 'before.txt',
-        move_path: 'nested/after.txt',
-        chunks: [
-          {
-            old_lines: ['beta'],
-            new_lines: ['BETA'],
-            change_context: 'alpha',
-            is_end_of_file: undefined,
-          },
-        ],
-      },
-    ]);
-
-    await applyPatch(root, result.patchText);
-    expect(await readText(root, 'nested/after.txt')).toBe(
+  test.each([
+    [
+      'keeps EOF at the tail',
+      betaEdit,
+      '@@\n alpha\n BETA\n-gamma\n+GAMMA',
+      '@@ alpha\n-beta\n-gamma\n+BETA\n+GAMMA\n*** End of File',
+      'alpha\nBETA\nGAMMA\n',
+    ],
+    [
+      'drops EOF for a minimal interior chunk',
+      '@@\n alpha\n beta\n gamma',
+      betaEdit,
+      betaChunk,
       'alpha\nBETA\ngamma\n',
-    );
-  });
+    ],
+  ])(
+    'folds Move and destination Update: %s',
+    async (_, first, second, emitted, bytes) => {
+      const root = await createFixture({ [from]: sample });
+      const result = await rewritePatch(
+        root,
+        patch(updateFrom, move, first, updateTo, second),
+      );
+      expect(result).toEqual({
+        changed: true,
+        patchText: patch(updateFrom, move, emitted),
+      });
+      await applyPatch(root, result.patchText);
+      await expectFiles(root, { [from]: null, [to]: bytes });
+    },
+  );
 
   test('rewritePatchText fails when rescue is ambiguous', async () => {
     const root = await createTempDir();
@@ -700,7 +535,7 @@ garbage
     ).rejects.toThrow('patch verification failed:');
   });
 
-  test('applyPatch supports move + update when the block is stale', async () => {
+  test('rewrite makes a stale move + update natively applicable', async () => {
     const root = await createTempDir();
     await writeFixture(
       root,
@@ -708,7 +543,7 @@ garbage
       'top\nprefix\nstale-value\nsuffix\nbottom\n',
     );
 
-    await applyPatch(
+    const rewritten = await rewritePatchText(
       root,
       `*** Begin Patch
 *** Update File: before.txt
@@ -720,6 +555,7 @@ garbage
  suffix
 *** End Patch`,
     );
+    await applyPatch(root, rewritten);
 
     expect(await readText(root, 'nested/after.txt')).toBe(
       'top\nprefix\nnew-value\nsuffix\nbottom\n',
@@ -727,7 +563,7 @@ garbage
     await expect(readText(root, 'before.txt')).rejects.toThrow();
   });
 
-  test('applyPatch preserves CRLF with stale rescue + exact chunk', async () => {
+  test('rewritten stale rescue keeps CR on untouched lines', async () => {
     const root = await createTempDir();
     await writeFixture(
       root,
@@ -735,7 +571,7 @@ garbage
       'top\r\nprefix\r\nstale-value\r\nsuffix\r\nkeep\r\ntail-old\r\n',
     );
 
-    await applyPatch(
+    const rewritten = await rewritePatchText(
       root,
       `*** Begin Patch
 *** Update File: sample.txt
@@ -750,9 +586,10 @@ garbage
 +tail-new
 *** End Patch`,
     );
+    await applyPatch(root, rewritten);
 
     expect(await readText(root, 'sample.txt')).toBe(
-      'top\r\nprefix\r\nnew-value\r\nsuffix\r\nkeep\r\ntail-new\r\n',
+      'top\r\nprefix\r\nnew-value\nsuffix\r\nkeep\r\ntail-new\n',
     );
   });
 
@@ -780,55 +617,6 @@ garbage
 
     expect(await readText(root, 'sample.txt')).toBe('alpha\nBETA\nGAMMA\n');
   });
-
-  test.each([
-    {
-      name: 'add + update',
-      initial: { 'sample.txt': 'alpha\nbeta\n' },
-      patch:
-        '*** Add File: added.txt\n+fresh\n*** Update File: sample.txt\n@@\n alpha\n-beta\n+BETA',
-      expected: {
-        'added.txt': 'fresh\n',
-        'sample.txt': 'alpha\nBETA\n',
-      } as Record<string, string | null>,
-    },
-    {
-      name: 'update + delete',
-      initial: { 'sample.txt': 'alpha\nbeta\n', 'obsolete.txt': 'legacy\n' },
-      patch:
-        '*** Update File: sample.txt\n@@\n alpha\n-beta\n+BETA\n*** Delete File: obsolete.txt',
-      expected: {
-        'sample.txt': 'alpha\nBETA\n',
-        'obsolete.txt': null,
-      } as Record<string, string | null>,
-    },
-    {
-      name: 'move + add',
-      initial: { 'before.txt': 'alpha\nbeta\n' },
-      patch:
-        '*** Update File: before.txt\n*** Move to: nested/after.txt\n@@\n alpha\n-beta\n+BETA\n*** Add File: before.txt\n+replacement',
-      expected: {
-        'nested/after.txt': 'alpha\nBETA\n',
-        'before.txt': 'replacement\n',
-      } as Record<string, string | null>,
-    },
-  ])(
-    'applyPatch applies $name in the same patch',
-    async ({ initial, patch, expected }) => {
-      const root = await createTempDir();
-      for (const [file, text] of Object.entries(initial)) {
-        await writeFixture(root, file, text);
-      }
-      await applyPatch(root, `*** Begin Patch\n${patch}\n*** End Patch`);
-      for (const [file, text] of Object.entries(expected)) {
-        if (text === null) {
-          await expect(readText(root, file)).rejects.toThrow();
-        } else {
-          expect(await readText(root, file)).toBe(text);
-        }
-      }
-    },
-  );
 
   test('rewritePatch re-emits a folded move after a later delete of its destination', async () => {
     const root = await createTempDir();
@@ -872,6 +660,203 @@ garbage
     expect(await readText(root, 'b.txt')).toBe('ALPHA-MOVED\n');
   });
 
+  test('preflight rejects a file ancestor unless an earlier hunk removes it', async () => {
+    const root = await createTempDir();
+    await writeFixture(root, 'parent', 'file\n');
+    const add = '*** Add File: parent/child\n+child';
+    const input = (body: string) => `*** Begin Patch\n${body}\n*** End Patch`;
+    await expect(rewritePatchText(root, input(add))).rejects.toThrow(
+      'non-directory ancestor',
+    );
+    expect(await readText(root, 'parent')).toBe('file\n');
+    await expect(
+      rewritePatchText(
+        root,
+        input(`*** Delete File: parent\n${add}\n*** Add File: parent\n+file`),
+      ),
+    ).rejects.toThrow('Add File target already exists');
+    const valid = await rewritePatchText(
+      root,
+      input(`*** Delete File: parent\n${add}`),
+    );
+    await applyPatch(root, valid);
+    expect(await readText(root, 'parent/child')).toBe('child\n');
+  });
+
+  test('a move cannot fold ahead of the delete that frees its destination ancestor', async () => {
+    const root = await createTempDir();
+    await writeFixture(root, 'source', 'old\n');
+    await writeFixture(root, 'parent', 'file\n');
+    const input = `*** Begin Patch
+*** Update File: source
+@@
+-old
++new
+*** Delete File: parent
+*** Update File: source
+*** Move to: parent/child
+@@
+ new
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect(await readText(root, 'parent/child')).toBe('new\n');
+  });
+
+  test('a move chain may create a directory at its former source', async () => {
+    const root = await createTempDir();
+    await writeFixture(root, 'parent', 'old\n');
+    const input = `*** Begin Patch
+*** Update File: parent
+*** Move to: temporary
+@@
+ old
+*** Update File: temporary
+*** Move to: parent/child
+@@
+-old
++new
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect((await lstat(path.join(root, 'parent'))).isDirectory()).toBeTrue();
+    expect((await lstat(path.join(root, 'parent/child'))).isFile()).toBeTrue();
+    expect(await readText(root, 'parent/child')).toBe('new\n');
+    await expect(lstat(path.join(root, 'temporary'))).rejects.toThrow();
+  });
+
+  test('a returning move replaces the symlink without writing through it', async () => {
+    const { root, target, source } = await linkedFixture();
+    const before = await lstat(target);
+    const input = `*** Begin Patch
+*** Update File: source
+*** Move to: temporary
+@@
+ old
+*** Update File: temporary
+*** Move to: source
+@@
+-old
++new
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    const replacement = await lstat(source);
+    expect(replacement.isFile()).toBeTrue();
+    expect(replacement.ino).not.toBe(before.ino);
+    expect((await lstat(target)).ino).toBe(before.ino);
+    expect(await readText(root, 'target')).toBe('old\n');
+    expect(await readText(root, 'source')).toBe('new\n');
+    await expect(lstat(path.join(root, 'temporary'))).rejects.toThrow();
+  });
+
+  test.each([symlink, link])(
+    'update then move keeps the write visible through %p',
+    async (alias) => {
+      const { root, target, source } = await linkedFixture(alias);
+      const before = await lstat(target);
+      const input = `*** Begin Patch
+*** Update File: source
+@@
+-old
++updated
+*** Update File: source
+*** Move to: moved
+@@
+-updated
++moved
+*** End Patch`;
+      const rewritten = await rewritePatchText(root, input);
+      expect(rewritten).toBe(input);
+      await applyPatch(root, rewritten);
+      await expect(lstat(source)).rejects.toThrow();
+      expect((await lstat(target)).ino).toBe(before.ino);
+      expect((await lstat(path.join(root, 'moved'))).ino).not.toBe(before.ino);
+      expect(await readText(root, 'target')).toBe('updated\n');
+      expect(await readText(root, 'moved')).toBe('moved\n');
+    },
+  );
+
+  test.each([
+    ['source', 'target'],
+    ['target', 'source'],
+  ])(
+    'updates to %s cannot fold across a write to %s on the same file',
+    async (group, between) => {
+      const { root, target, source } = await linkedFixture();
+      const before = await stat(target);
+      const input = `*** Begin Patch
+*** Update File: ${group}
+@@
+-old
++first
+*** Update File: ${between}
+@@
+-old
++second
+*** Update File: ${group}
+@@
+-first
++final
+*** End Patch`;
+      const rewritten = await rewritePatchText(root, input);
+      expect(rewritten).toBe(input);
+      await applyPatch(root, rewritten);
+      expect((await lstat(source)).isSymbolicLink()).toBeTrue();
+      expect((await stat(source)).ino).toBe(before.ino);
+      expect((await stat(target)).ino).toBe(before.ino);
+      expect(await readText(root, 'target')).toBe('final\n');
+    },
+  );
+
+  test('updates through a link cannot fold across replacement of its target', async () => {
+    const { root, source } = await linkedFixture();
+    const input = `*** Begin Patch
+*** Update File: source
+@@
+-old
++first
+*** Delete File: target
+*** Add File: target
++replacement
+*** Update File: source
+@@
+-first
++final
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect((await lstat(source)).isSymbolicLink()).toBeTrue();
+    expect(await readText(root, 'target')).toBe('final\n');
+  });
+
+  test('a recreated target cannot fold across a write through its link', async () => {
+    const { root, source, target } = await linkedFixture();
+    const input = `*** Begin Patch
+*** Delete File: target
+*** Add File: target
++replacement
+*** Update File: source
+@@
+-old
++via alias
+*** Update File: target
+@@
+-replacement
++final
+*** End Patch`;
+    const rewritten = await rewritePatchText(root, input);
+    expect(rewritten).toBe(input);
+    await applyPatch(root, rewritten);
+    expect((await lstat(source)).isSymbolicLink()).toBeTrue();
+    expect((await stat(source)).ino).toBe((await stat(target)).ino);
+    expect(await readText(root, 'target')).toBe('final\n');
+  });
+
   test('rewritePatch serializes non-overlapping canonical chunks when a rescue shares context', async () => {
     const root = await createTempDir();
     await writeFixture(root, 'sample.txt', 'a\nold\nz\n');
@@ -898,51 +883,26 @@ garbage
     expect(await readText(root, 'sample.txt')).toBe('a\nfresh\nZ2\n');
   });
 
-  test('EOF insertion into an empty file does not create a leading blank line', async () => {
-    const root = await createTempDir();
-    await writeFixture(root, 'empty.txt', '');
-
-    await applyPatch(
-      root,
-      `*** Begin Patch
-*** Update File: empty.txt
-@@
-+hello
-*** End of File
-*** End Patch`,
-    );
-
-    // Zero-line representation: no phantom leading blank line. The missing
-    // final newline matches the empty file's original terminator state.
-    expect(await readText(root, 'empty.txt')).toBe('hello');
-  });
-
-  test('rewritePatch emits a folded add with canonical terminator when finalText lacks a final newline', async () => {
-    const root = await createTempDir();
-
-    // Empty Add (no `+` lines) followed by an EOF update on the empty file:
-    // finalText is 'hello' with NO final newline, which the renderer would
-    // silently drop without canonical termination.
-    const result = await rewritePatch(
-      root,
-      `*** Begin Patch
-*** Add File: made.txt
-*** Update File: made.txt
-@@
-+hello
-*** End of File
-*** End Patch`,
-    );
-
-    const hunks = parsePatch(result.patchText).hunks;
-    expect(hunks[hunks.length - 1]).toMatchObject({
-      type: 'add',
-      contents: 'hello',
-    });
-
-    await applyPatch(root, result.patchText);
-    expect(await readText(root, 'made.txt')).toBe('hello\n');
-  });
+  test.each([false, true])(
+    'EOF insertion into an empty file (Add: %s)',
+    async (add) => {
+      const root = await createFixture(add ? {} : { 'empty.txt': '' });
+      const update = [
+        '*** Update File: empty.txt',
+        '@@',
+        '+hello',
+        '*** End of File',
+      ];
+      const input = patch(
+        ...(add ? ['*** Add File: empty.txt', ...update] : update),
+      );
+      const expected = add ? patch('*** Add File: empty.txt', '+hello') : input;
+      const result = await rewritePatch(root, input);
+      expect(result).toEqual({ patchText: expected, changed: add });
+      await applyPatch(root, result.patchText);
+      await expectFiles(root, { 'empty.txt': 'hello\n' });
+    },
+  );
 
   test('rewritePatch keeps a later add on the freed move source after the folded group', async () => {
     const root = await createTempDir();

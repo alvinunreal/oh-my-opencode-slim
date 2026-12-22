@@ -271,6 +271,7 @@ export interface V2Context {
     list(): Promise<unknown>;
   };
   tool: {
+    list?(): Promise<readonly { id: string }[]>;
     transform(cb: (draft: V2ToolDraft) => void): Promise<V2Registration>;
     hook(
       name: 'execute.before' | 'execute.after',
@@ -347,6 +348,8 @@ export interface V2Context {
     list?(input: {
       directory?: string;
       parentID?: string | null;
+      archived?: boolean;
+      search?: string;
       limit?: number;
       cursor?: string;
     }): Promise<unknown>;
@@ -361,6 +364,7 @@ export interface V2Context {
     update?(input: {
       sessionID: string;
       title?: string;
+      metadata?: Record<string, unknown>;
       permissions?: V2PermissionRule[];
     }): Promise<unknown>;
     /** v2 session.switchModel — v2 prompts carry no model, so a model
@@ -457,6 +461,7 @@ export interface V2Context {
   };
   /** v2 mcp domain (present on hosts ≥ #45408; probe before use). */
   mcp?: {
+    list?: (input?: { location?: { directory?: string } }) => Promise<unknown>;
     transform(cb: (draft: V2McpDraft) => void): Promise<V2Registration>;
     reload(): Promise<void>;
   };

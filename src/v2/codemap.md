@@ -1,10 +1,10 @@
 # OpenCode 2 adapter
 
-Slim requires **OpenCode 2.4.3+**. `src/plugin.ts` exports `{ id, setup }`
+Slim requires **OpenCode 2.6.0+**. `src/plugin.ts` exports `{ id, setup }`
 and loads `setup.ts`, which adapts the shared factory's V1-shaped hooks into
 OpenCode 2 registrations. This is an internal calling convention, not a V1
 runtime entry point. `types.ts` mirrors the consumed Promise hook surface;
-`mirror-conformance.ts` checks it against `@opencode/plugin` 2.4.3 at typecheck.
+`mirror-conformance.ts` checks it against `@opencode/plugin` 2.6.0 at typecheck.
 That pin is not integration coverage for every provider or unreleased host.
 
 [Installation](../../docs/installation.md) covers package loading and upgrades;
@@ -27,19 +27,30 @@ keeps no child-job ledger or secondary completion path.
 - `adapters.ts` maps ordered `bash`/`task` declarations to native `shell`/`subagent`
   rules, retaining order. `execute` is a separate Code Mode action, not an inner
   tool grant. Dynamic asks use native `permission.assert`; a reduced host without
-  it cannot enforce those asks. Configured host MCP entries win their namespace.
-- `permission-rules-bridge.ts` and the prompt bridge apply child policy before
-  first inference via `session.update({sessionID, permissions})`, which replaces
-  the session rules. Project the finalized host policy and Slim-owned ceilings;
-  do not replay old allows over stricter rules or widen resource exceptions.
-  Host `experimental.policies` denies remain final. Identity/agent changes can
-  trigger reprojection; unresolved required identity or policy admission fails.
-- Prompts, permissions, registrations, and Skill/MCP grants are frozen for a
-  generation. Foreign agents keep their native configuration. Startup and
-  refreshed profiles share config snapshots; a failed refresh retains the last
-  valid state. Marketplace reports desired/live differences, not a claimed host
-  reload. A native reload creates a new generation and disposes owned resources;
-  ESM module state can survive. See [Runtime efficiency](../../docs/runtime-efficiency.md).
+  it cannot enforce those asks. Configured host MCP entries win their
+  namespace; built-in servers fill missing keys and are not filtered by any
+  registration-time selector.
+- `createPermissionRulesBridge` in `setup.ts` applies Marketplace capabilities
+  from finalized host rules plus the original native session rules. Host
+  metadata preserves that original list before replacement, and owned markers
+  restore it when leaving a package, including after restart. Inherited markers
+  never restore an ancestor's original list over a child's inherited rules.
+  Ordinary unmarked sessions receive no policy compilation or permission writes.
+  The request guard verifies actual package identity; resumed Jobs verify the
+  durable ceiling without changing a previously built tool catalog. A failed
+  native policy read rejects admission. Native managed policies remain final.
+- Prompts, native permissions, and agent/MCP/Skill registrations are
+  frozen for a generation. Native OpenCode `skill.use`/`mcp.use` policies and
+  `agents.<id>.permissions` rules remain the user controls for Skill/MCP access;
+  role defaults precede those native rules; Marketplace manifest ceilings still
+  cap package agents. Per-request dependency checks use the requesting package's
+  canonical/display identity; a missing dependency does not block ordinary or
+  other package agents. Foreign agents
+  keep their native configuration. Startup and refreshed profiles share config
+  snapshots; a failed refresh retains the last valid state. Marketplace reports
+  desired/live differences, not a claimed host reload. A native reload creates
+  a new generation and disposes owned resources; ESM module state can survive.
+  See [Runtime efficiency](../../docs/runtime-efficiency.md).
 
 ## Host session calls
 
@@ -50,6 +61,7 @@ shared factory's session operations without inventing successful results:
 |---|---|
 | `session.get` | Native identity/state lookup; forwards the read abort signal |
 | `experimental_v2.wait` | Native `session.wait` idle barrier with the caller's signal |
+| `experimental_v2.listSessions` | One native `session.list` page for parent-scoped `task_status` title searches |
 | `session.abort` | `session.interrupt({sessionID, resume: false})`; acceptance does not prove cleanup |
 | `session.messages` | `session.context`, retaining finish/error data and lifecycle markers; full-context reads forward the abort signal |
 | `session.prompt` | Steer by default; `noReply` means queue with `resume: false` |
@@ -64,6 +76,9 @@ shares native command-marker submission between command and Interview paths.
 
 ## Request shaping
 
+- Tool registration serializes SDK-created argument shapes through that SDK's
+  Zod instance so parameter descriptions survive; OpenCode owns validation and
+  request serialization. The converter loads only with enabled Slim tools.
 - `prompt` observes external intent before awaits, admits child permission and
   inference policy, and tracks internal admissions separately. Native
   `session.model.request` can stamp the Copilot internal-initiator header only

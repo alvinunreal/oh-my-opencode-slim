@@ -32,17 +32,12 @@ import {
 } from './client-shim';
 import {
   createChatHeadersBridge,
-  createPermissionRulesBridge,
   createV2Setup,
   resetV2GenerationWarnings,
 } from './setup';
 import type { V2Context, V2SessionModelRequestEvent } from './types';
 
 const LIST_WARNING = '[v2][shim] session.list unavailable on this host build';
-const PERMISSION_BRIDGE_DISABLED_WARNING =
-  '[v2][permission-rules] child permission bridge disabled: native agent ' +
-  'snapshot and ctx.session.update are required';
-
 function makePrimaryRequest(): V2SessionModelRequestEvent {
   return {
     sessionID: 'ses_gen_reset',
@@ -50,17 +45,6 @@ function makePrimaryRequest(): V2SessionModelRequestEvent {
     model: { id: 'some-model', providerID: 'anthropic' },
     kind: 'primary',
     headers: {},
-  };
-}
-
-function makeChildCreatedEvent(): Record<string, unknown> {
-  return {
-    type: 'session.created',
-    properties: {
-      sessionID: 'ses_gen_child',
-      parentID: 'ses_gen_parent',
-      agent: 'fixer',
-    },
   };
 }
 
@@ -107,27 +91,16 @@ describe('v2 generation warning latches', () => {
     resetV2GenerationWarnings();
     const drift = mock(() => {});
     const headersBridge = createChatHeadersBridge(new Map(), drift);
-    const unavailable = mock(() => {});
-    const rulesBridge = createPermissionRulesBridge(undefined, {
-      permissionForAgent: () => ({ read: { file: 'allow' } }),
-      pluginAgents: new Set(['fixer']),
-      onUnavailable: unavailable,
-    });
 
     // Fire twice: the module latch must suppress the second notice.
     await headersBridge(makePrimaryRequest());
     await headersBridge(makePrimaryRequest());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
     expect(drift).toHaveBeenCalledTimes(1);
-    expect(unavailable).toHaveBeenCalledTimes(1);
 
     resetV2GenerationWarnings();
 
     await headersBridge(makePrimaryRequest());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
     expect(drift).toHaveBeenCalledTimes(2);
-    expect(unavailable).toHaveBeenCalledTimes(2);
   });
 
   test('resetClientShimGenerationWarnings rearms the session.list notice', async () => {
@@ -151,18 +124,10 @@ describe('v2 generation warning latches', () => {
     // Arm every latch through its public trigger surface first.
     const drift = mock(() => {});
     const headersBridge = createChatHeadersBridge(new Map(), drift);
-    const unavailable = mock(() => {});
-    const rulesBridge = createPermissionRulesBridge(undefined, {
-      permissionForAgent: () => ({ read: { file: 'allow' } }),
-      pluginAgents: new Set(['fixer']),
-      onUnavailable: unavailable,
-    });
     const listShim = createSessionListShim({} as never);
     await headersBridge(makePrimaryRequest());
-    await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
     await listShim({});
     expect(drift).toHaveBeenCalledTimes(1);
-    expect(unavailable).toHaveBeenCalledTimes(1);
     expect(await countLoggedLines(LIST_WARNING)).toBe(1);
 
     const projectDir = path.join(fixtureRoot, 'project');
@@ -179,17 +144,8 @@ describe('v2 generation warning latches', () => {
       // The new generation's bridges must warn again on the same
       // degradations instead of inheriting the old latches.
       await headersBridge(makePrimaryRequest());
-      await rulesBridge.observeSessionCreated(makeChildCreatedEvent());
       await listShim({});
       expect(drift).toHaveBeenCalledTimes(2);
-      // The setup fixture intentionally lacks session.get/update. Setup's
-      // optional bridge probe emits the generation warning through the
-      // logger, not the injected sink used by the separately-created unit
-      // bridge above. The generation reset must rearm that setup-side notice.
-      expect(unavailable).toHaveBeenCalledTimes(1);
-      expect(await countLoggedLines(PERMISSION_BRIDGE_DISABLED_WARNING)).toBe(
-        1,
-      );
       expect(await countLoggedLines(LIST_WARNING)).toBe(2);
     } finally {
       await cleanup();

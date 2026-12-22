@@ -274,13 +274,12 @@ describe('durable session team presets', () => {
     await presets.dispose();
   });
 
-  test('applied roots freeze; switch, descendants and restart keep independent complete bundles', async () => {
+  test('roots bind on first admission; Apply, descendants and restart keep independent complete bundles', async () => {
     const f = fixture();
     let presets = f.create();
-    // Explicitly applied roots keep their team; default roots follow refreshes.
-    await presets.apply('root-A', 'A');
-    await presets.apply('root-B', 'B');
+    await presets.ensure('root-A');
     f.setCurrent('B');
+    expect((await presets.ensure('root-B')).bundle).toEqual(f.bundle('B'));
     // root-A's new child gets A, not the live default.
     f.parents.set('old-child', 'root-A');
     await presets.bindChild(
@@ -289,6 +288,7 @@ describe('durable session team presets', () => {
       (await presets.ensure('root-A')).bundle,
     );
     const capture = (await presets.ensure('root-A')).bundle;
+    expect(capture).toEqual(f.bundle('A'));
     await Promise.all([presets.apply('root-A', 'B'), presets.ensure('root-B')]);
     f.parents.set('in-flight', 'root-A');
     await presets.bindChild('in-flight', 'root-A', capture);
@@ -316,6 +316,7 @@ describe('durable session team presets', () => {
       ['in-flight', 'A'],
       ['grandchild', 'A'],
       ['new-child', 'B'],
+      ['root-A', 'B'],
       ['root-B', 'B'],
     ]) {
       const record = await presets.ensure(id);

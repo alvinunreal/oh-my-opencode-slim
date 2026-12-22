@@ -71,8 +71,8 @@ Or let the orchestrator delegate to it when its routing prompt matches the task.
 | `permissionMode` | `ask` \| `allow` \| `reject` | `ask` | How ACP permission requests are answered. |
 | `timeoutMs` | integer | `0` | Timeout for one ACP run in milliseconds. `0` disables the timeout. |
 
-> **`permission` vs `permissionMode`:** These are separate concepts.
-> - **`permission`** (on normal custom, built-in, and preset agents) provides SDK-enforced, expressive per-tool rules with pattern support, accepting `ask`/`allow`/`deny`. See [Agent Permissions](configuration.md#agent-permissions).
+> **Native agent permissions vs `permissionMode`:** These are separate concepts.
+> - **`agents.<id>.permissions`** (normal custom, built-in, and preset agents) are ordered native OpenCode rules `{ action, resource, effect }`. Slim's own per-agent `permission` field was removed and refuses startup. See [Agent Permissions](configuration.md#agent-permissions).
 > - **`permissionMode`** (ACP agents only) controls how the plugin answers the external ACP subprocess's permission requests, with simpler `ask`/`allow`/`reject` options.
 
 ## Choosing the inner model per invocation

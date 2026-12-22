@@ -49,6 +49,15 @@ Inherited models retain their saved variant, and each agent appears once
 under its display name. In root sessions, the main-agent model row follows
 the native model picker.
 
+An explicit `model` on a native `subagent` call takes precedence. If an
+active child uses a different provider or model from the one shown on its
+row, the sidebar adds a `! live` line with the observed model. This can
+also happen during fallback. The line disappears when the child is idle.
+For a named preset, the plugin logs `subagent model override` after a
+successful submission with a different explicit model. The entry includes
+the call ID, preset model and requested model. Changing only the variant
+does not trigger a warning.
+
 The sidebar's single `Preset` row shows the preset the displayed session
 uses. When the session is bound to a different preset than the global
 default, the default follows in muted text: `Preset cheap · default
@@ -71,8 +80,8 @@ command restores the picker and the binding read.
 On v2, a root work session captures its subagent inference configuration before
 its first prompt is admitted. New Slim subagents inherit their direct parent's
 snapshot, including model variants, inference options and fallback chains.
-Default-bound roots refresh their snapshot on their next admission;
-named-preset bindings stay pinned until explicitly reapplied.
+The default is an initial value. A root keeps its saved snapshot whether it
+started on the default or you selected a preset by name.
 
 Routing applies to Slim's registered agents and their registered display names.
 With `replaceBuiltinSubagents: false`, retained native `general` and `explore`
@@ -84,18 +93,15 @@ configuration still configures Slim `explorer`; it does not configure the native
 |--------|---------------|---------------------|
 | Manager → Current session | The session's inference snapshot in OpenCode's plugin storage | New children and explicit same-agent continuations of bound children |
 | `/preset <name>` (TUI fast path or server-side) | The same session snapshot, for the session the command runs in | New children and explicit same-agent continuations of bound children |
-| Manager → Global default | The selected preset in the user configuration | Unbound sessions and default-bound roots on their next admission, subject to project and environment overrides |
-| Edit the user configuration's `preset` | The global default | Future bindings and default-bound roots on their next admission |
-| Edit a project configuration's `preset` | That project's default | Future bindings in that project and default-bound roots on their next admission |
-| Edit a preset definition or its `extends` base; manager → Save | The shared preset definition | Future bindings and default-bound roots on their next admission, or a named-preset session that explicitly reapplies it |
+| Manager → Global default or edit the user configuration's `preset` | The global default | Unbound roots on their first prompt, subject to project and environment overrides |
+| Edit a project configuration's `preset` | That project's default | Unbound roots in that project, subject to environment overrides |
+| Edit a preset definition or its `extends` base; manager → Save | The shared preset definition | New bindings and sessions where you explicitly reapply the preset |
 
-**Manual configuration edits refresh default-bound roots on their next
-admission; invalid configuration preserves their previous snapshots.**
-Named-preset bindings do not change, including edits to the same preset name.
-To use its updated definition in an existing work session, open `/preset`,
-select that preset, and apply it to **Current session** — or run
-`/preset <name>` in that session. Reloading OpenCode does not reset a saved
-binding.
+**To pick up edits in an existing session**, run `/preset <name>` there, or
+select the preset in `/preset` and apply it to **Current session**. This works
+even when the preset name hasn't changed. For example, if a saved variant is
+no longer valid, correct it in the preset and reapply before retrying the
+delegation. Reloading OpenCode does not reset a saved binding.
 
 **Save & Apply** asks for the application scope before saving the definition
 and applying it. A session-only application does not change the selected
@@ -105,13 +111,12 @@ pretending a global selection changed that project's effective default.
 
 ### Two concurrent work sessions
 
-1. Session A starts with `cheap` and explicitly applies it to **Current
-   session**.
-2. You change the global default to `powerful`, then start default-bound
-   session B.
-3. A and its new subagents still use `cheap`; B uses `powerful`.
-4. Changing the global default back to `cheap` refreshes B on its next
-   admission; A stays bound to `cheap`.
+1. Send the first prompt in session A while the default is `cheap`.
+2. Change the global default to `powerful`. After the server refreshes its
+   configuration, send the first prompt in B.
+3. A uses `cheap` for new subagents and same-agent continuations, even if
+   its first delegation happens after the change. B uses `powerful`.
+4. Change the global default back to `cheap`. B still uses `powerful`.
 5. Applying `powerful` to A's **Current session** changes A's future
    delegations. An existing child keeps its current settings until A explicitly
    continues that bound child with the same agent.
@@ -121,8 +126,8 @@ pretending a global selection changed that project's effective default.
 The next same-agent continuation adopts the direct parent's changed team:
 model, variant, temperature, provider options and fallback chains. The child
 keeps its session ID and history. Apply alone sends no prompt and does not
-broadcast changes to children. Prompts, tools, permissions, skills and MCPs
-keep their existing configuration.
+broadcast changes to children. Prompts, tools and permissions keep their
+existing configuration.
 
 An explicit model or variant supplied to the continuation takes precedence
 over the preset default; an explicit model selection disables that child's
@@ -171,12 +176,13 @@ contract, so every v2 host can apply a session-only preset; the runtime probe
 remains as a guard, and a host that genuinely omitted them fails the apply with
 explicit errors instead of silently writing the default.
 
-User and project configuration files are still watched, including `.json`
-and `.jsonc` candidates created after startup. A successful configuration
-write requests refresh; it does not acknowledge the separate server-side
-watcher's completion. Invalid configuration preserves the last-known-good
-defaults. Fix the configuration before retrying the refresh or applying it
-to a session.
+With `liveConfigRefresh` enabled, the server watches user and project
+configuration files, including `.json` and `.jsonc` files created after
+startup. Saving does not wait for the refresh. A first prompt sent before
+the refresh finishes can bind the previous default. With `liveConfigRefresh`
+disabled, reload OpenCode to refresh the default for unbound sessions.
+In either case, use `/preset <name>` to apply a saved definition directly
+to the current session. An invalid edit leaves the last good default in place.
 
 ## Editing inherited presets
 
@@ -187,9 +193,8 @@ create a local override, then edit it at Level 3.
 
 Saving an inherited preset preserves its `extends` value and writes only its
 local agent overrides; it does not flatten or copy inherited agents into the
-child. Editing the base preset updates derived definitions for future v2
-session bindings and refreshes default-bound roots on their next admission;
-named-preset bindings retain their saved snapshots until explicitly reapplied.
+child. Editing the base preset updates derived definitions for future bindings.
+Reapply the derived preset to use those edits in a bound session.
 A base preset with dependents cannot be deleted until those presets choose
 another base or clear inheritance.
 
@@ -243,9 +248,9 @@ changed models.
 The `extends` field is resolved when the preset is applied. Presets support
 one parent only; multi-parent inheritance is not supported.
 
-Session selection does not apply `prompt`, `tools`, `permission`, `skills`,
-`mcps`, `description`, `displayName`, or marketplace activation. Those remain
-subject to the normal host configuration and agent-registry lifecycle.
+Session selection does not apply `prompt`, `tools`, native `permissions`,
+`description`, `displayName`, or marketplace activation. Those remain subject
+to the normal host configuration and agent-registry lifecycle.
 Choose the main session's model with OpenCode's native model controls.
 
 ## Startup Preset vs Runtime Switching

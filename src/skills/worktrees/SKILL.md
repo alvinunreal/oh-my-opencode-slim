@@ -81,10 +81,13 @@ operation.
 
 ### 3. Ignore File Setup
 
-Before creating or cleaning lanes, inspect `.gitignore`. Update the managed
-block in place when present; otherwise append it. Add only the missing exact
-lines below, never duplicate entries or modify unrelated rules. This keeps lane
-artifacts out of git.
+Before creating or cleaning lanes, resolve the repository's local Git exclude
+file via `git rev-parse --git-common-dir` and edit `<common-dir>/info/exclude`
+(creating `info/` if missing). Using `$GIT_COMMON_DIR/info/exclude` applies to
+both the main repository and linked worktrees without modifying tracked
+`.gitignore`. Update the managed block in place when present; otherwise append
+it. Add only the missing exact lines below, never duplicate entries or modify
+unrelated rules. This keeps lane artifacts out of git.
 
 ```gitignore
 # BEGIN oh-my-opencode-slim worktrees

@@ -539,6 +539,80 @@ describe('foreground fallback redo: host retry budget', () => {
     expect(event.decision).toEqual({ retry: true, delay: 0 });
     expect(mocks.promptAsync).not.toHaveBeenCalled();
   });
+  test('v2 switches when the provider reset outlasts the capped host delay', async () => {
+    const { manager, mocks } = makeManager({ maxRetries: 2 });
+    const switchModel = mock(async () => {});
+    const event = {
+      ...retryEvent('long-retry-after-v2', 'a', {
+        retry: true,
+        delay: 900_000,
+      }),
+      error: {
+        type: 'provider.rate-limit',
+        status: 429,
+        message:
+          "This request would exceed your account's rate limit. Please try again later.",
+        retryAfterMs: 3_627_000,
+      },
+    };
+    await manager.handleV2Retry(event, switchModel);
+
+    expect(switchModel).toHaveBeenCalledWith(event.sessionID, {
+      providerID: 'test',
+      id: 'b',
+    });
+    expect(event.decision).toEqual({ retry: true, delay: 0 });
+    expect(mocks.promptAsync).not.toHaveBeenCalled();
+  });
+  test.each([
+    { name: 'short reset', delay: 900_000, retryAfterMs: 1_200_000 },
+    { name: 'NaN reset', delay: 900_000, retryAfterMs: Number.NaN },
+  ])(
+    'v2 absorbs a $name once within the budget',
+    async ({ name, delay, retryAfterMs }) => {
+      const { manager } = makeManager({ maxRetries: 1 });
+      const switchModel = mock(async () => {});
+      const retry = () => ({
+        ...retryEvent(name, 'a', { retry: true, delay }),
+        error: {
+          type: 'provider.rate-limit',
+          status: 429,
+          message: 'Rate limited',
+          retryAfterMs,
+        },
+      });
+      const first = retry();
+      await manager.handleV2Retry(first, switchModel);
+      expect(switchModel).not.toHaveBeenCalled();
+      expect(first.decision).toEqual({ retry: true, delay });
+
+      await manager.handleV2Retry(retry(), switchModel);
+      expect(switchModel).toHaveBeenCalledTimes(1);
+    },
+  );
+  test.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'v2 switches on a long host delay with retryAfterMs=%p',
+    async (retryAfterMs) => {
+      const { manager } = makeManager({ maxRetries: 2 });
+      const switchModel = mock(async () => {});
+      await manager.handleV2Retry(
+        {
+          ...retryEvent(`long-${retryAfterMs}`, 'a', {
+            retry: true,
+            delay: 45 * 60_000,
+          }),
+          error: {
+            type: 'provider.rate-limit',
+            status: 429,
+            message: 'Rate limited',
+            retryAfterMs,
+          },
+        },
+        switchModel,
+      );
+      expect(switchModel).toHaveBeenCalledTimes(1);
+    },
+  );
   test.each([
     { retry: true, maxRetries: 0 },
     { retry: true, maxRetries: 2 },
@@ -1687,6 +1761,60 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     expect(toastCall?.body?.title).toBe('Model fallback');
     expect(toastCall?.body?.variant).toBe('warning');
     expect(toastCall?.body?.message).toContain('openai');
+  });
+
+  test('relay 404 "Resource not found" switches model through the v2 retry path without a provider-wide skip', async () => {
+    const manager = new ForegroundFallbackManager(
+      makeOptions({
+        chains: { oracle: ['relay/model-a', 'relay/model-b', 'other/model-c'] },
+        maxRetries: 0,
+      }),
+    );
+    const switchModel = mock(async () => {});
+    const retry = {
+      sessionID: 'sess-relay-404',
+      agent: 'oracle',
+      model: { providerID: 'relay', id: 'model-a' },
+      error: {
+        status: 404,
+        data: {
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      },
+      decision: { retry: false } as { retry: boolean; delay?: number },
+    };
+    await manager.handleV2Retry(retry, switchModel);
+
+    // Request scope: only the rejected model is skipped, the same relay's
+    // next model is still tried instead of silently jumping providers.
+    expect(switchModel).toHaveBeenCalledTimes(1);
+    expect(switchModel).toHaveBeenCalledWith('sess-relay-404', {
+      providerID: 'relay',
+      id: 'model-b',
+    });
+    expect(retry.decision.retry).toBe(true);
+  });
+
+  test('bare 404 "Not Found" does not switch models through the v2 retry path', async () => {
+    const manager = new ForegroundFallbackManager(
+      makeOptions({
+        chains: { oracle: ['relay/model-a', 'relay/model-b'] },
+        maxRetries: 0,
+      }),
+    );
+    const switchModel = mock(async () => {});
+    const retry = {
+      sessionID: 'sess-bare-404',
+      agent: 'oracle',
+      model: { providerID: 'relay', id: 'model-a' },
+      error: { status: 404, message: 'Not Found' },
+      decision: { retry: false },
+    };
+    await manager.handleV2Retry(retry, switchModel);
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(retry.decision.retry).toBe(false);
   });
 
   test('falls back from an out-of-chain live model to the configured chain head', async () => {
@@ -2893,6 +3021,51 @@ describe('isFailoverError', () => {
     expect(
       isFailoverError({ message: 'Model not found: custom/missing-model' }),
     ).toBe(true);
+  });
+
+  test('returns true for relay 404 "Resource not found" errors', () => {
+    // Issue #2045: relays answer a missing routed model with a bare 404
+    // whose body never mentions the word "model".
+    expect(
+      isFailoverError({
+        status: 404,
+        data: {
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isFailoverError({ statusCode: 404, message: 'Resource not found' }),
+    ).toBe(true);
+  });
+
+  test('matches relay 404 with status under data.response and message in the body', () => {
+    expect(
+      isFailoverError({
+        data: {
+          response: { status: 404 },
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      }),
+    ).toBe(true);
+  });
+
+  test('matches "Resource not found" with trailing model detail', () => {
+    expect(
+      isFailoverError({
+        status: 404,
+        message: 'Resource not found: relay/model-a',
+      }),
+    ).toBe(true);
+  });
+
+  test('returns false for 404 or "Resource not found" without both signals', () => {
+    expect(isFailoverError({ status: 404, message: 'Not Found' })).toBe(false);
+    expect(isFailoverError({ message: 'Resource not found' })).toBe(false);
   });
 
   test('returns true for model unavailable error', () => {

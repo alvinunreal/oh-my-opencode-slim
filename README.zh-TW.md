@@ -15,7 +15,7 @@
   </p>
 
   <p>
-    <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <b>繁體中文</b> | <a href="README.ja-JP.md">日本語</a> | <a href="README.ko-KR.md">한국어</a> | <a href="README.fa-IR.md">فارسی</a>
+    <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <b>繁體中文</b> | <a href="README.ja-JP.md">日本語</a> | <a href="README.ko-KR.md">한국어</a> | <a href="README.fa-IR.md">فارسی</a> | <a href="README.ar-EG.md">العربية</a>
   </p>
 
   <p><sub>✦ ✦ ✦</sub></p>
@@ -116,11 +116,9 @@ oh-my-opencode-slim 是 OpenCode 的代理協作編排外掛。它內建一支�
 
 複製並貼上這段提示詞給你的 LLM 代理（Claude Code、AmpCode、Cursor 等）：
 
-
 ```
 Install and configure oh-my-opencode-slim: https://raw.githubusercontent.com/alvinunreal/oh-my-opencode-slim/refs/heads/master/README.md
 ```
-
 
 ### 手動安裝
 
@@ -173,12 +171,15 @@ bun run build
    ```bash
    opencode auth login
    ```
+
 2. **重新整理並列出 OpenCode 看得到的模型**：
 
    ```bash
    opencode models
    ```
+
    在 OpenCode v2 上請改用 `opencode models`。
+
 3. **開啟你的外掛設定檔** `~/.config/opencode/oh-my-opencode-slim.json`
 
 4. **更新你想為每個代理使用的模型**
@@ -197,13 +198,13 @@ bun run build
   "preset": "openai",
   "presets": {
     "openai": {
-      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium", "skills": ["*"] },
-      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high", "skills": ["simplify"] },
-      "explorer": { "model": "openai/gpt-6-luna", "variant": "low", "skills": [] },
-      "designer": { "model": "openai/gpt-6-luna", "variant": "medium", "skills": [] },
-      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low", "skills": [] }
-    }
-  }
+      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium" },
+      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high" },
+      "explorer": { "model": "openai/gpt-6-luna", "variant": "low" },
+      "designer": { "model": "openai/gpt-6-luna", "variant": "medium" },
+      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low" },
+    },
+  },
 }
 ```
 
@@ -234,8 +235,7 @@ bun run build
 目錄繼承，與主機的探索方式一致：v2 會一路往上走到檔案系統
 根目錄；v1 則停在 Git 工作樹的邊界。`OPENCODE_DISABLE_PROJECT_CONFIG`
 可停用往上尋找專案設定。
-越近的設定會覆寫相符的欄位。提示詞檔案與選用的
-`skills_include_local` 授權也會搜尋上層的 `.opencode` 目錄，
+越近的設定會覆寫相符的欄位。提示詞檔案也會搜尋上層的 `.opencode` 目錄，
 與 OpenCode 的目錄探索方式一致。優先順序與信任邊界請參閱
 [設定](docs/configuration.md#config-files)。
 
@@ -633,7 +633,7 @@ Orchestrator 分派工作給它們的方式，與分派給內建專家的方式�
 > **為什麼要另設一個代理？**如果你的 Orchestrator 模型不支援多模態，請啟用 Observer 來處理圖片、螢幕截圖與其他視覺檔案。Observer 預設為停用，它讓 Orchestrator 擁有一位專屬的多模態讀取者，而不必更換你的主要推理模型。請在設定中把 `disabled_agents: []` 並指定 `observer` 模型。內建的 `opencode-go` 安裝預設組合會自動做到這一點，因為它的 GLM Orchestrator 不支援多模態。省略 `image_routing` 會保留既有的 Observer 條件式行為。`"auto"` 會依模型能力判斷：接受圖片輸入的模型會讓附件保持內嵌，以使用原生視覺；不支援視覺的鏈路則會把附件儲存在 `.opencode/images/<session>/` 底下，並依路徑提示進行委派。`"direct"` 則一律讓圖片部分保持內嵌。已儲存的工作區圖片不會自動刪除。不再需要時，請手動移除整個 `.opencode/images/` 目錄或單一工作階段子目錄（舊對話中的參照屆時將無法解析）；沒有工作階段的訊息所產生的圖片會儲存在最上層。
 
 > [!TIP]
-> **子代理讀取圖片。**顧問型子代理（explorer、oracle、designer、councillor）可以自行針對磁碟上的圖片檔派發 `@observer`。在 OpenCode v2 主機上，這需要多一層巢狀，而主機預設會拒絕——請在你的 opencode 設定中加入 `"experimental": { "subagent_depth": 2 }` 來啟用。Fixer、observer 本身與 council 綜合者依設計不會再派生子代理。
+> **子代理讀取圖片。** 顧問型子代理（explorer、oracle、designer、councillor）可直接讀圖，也可在 Observer 啟用時僅委派給 `@observer`。OpenCode 2.6.0+ 預設允許兩層子代理，無需設定深度。fixer、Observer 與 Council 綜合代理不可派生子代理。
 
 <table>
   <tr>
@@ -671,6 +671,7 @@ Orchestrator 分派工作給它們的方式，與分派給內建專家的方式�
       <b>Model Guidance:</b> 若希望這個代理讀取螢幕截圖、圖片、PDF 與其他視覺檔案，請選擇支援視覺的模型。
     </td>
   </tr>
+
 </table>
 
 ---
@@ -699,9 +700,9 @@ Orchestrator 分派工作給它們的方式，與分派給內建專家的方式�
 | <img src="img/skills/reflect.webp" width="120" alt="Reflect artifact"><br>[`reflect`](src/skills/reflect/SKILL.md) | 把反覆出現的工作流程摩擦，轉化為可重複使用的技能、代理或設定 | `orchestrator` | `/reflect` |
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | 設定並安全地改進外掛本身的設定 | `orchestrator` | 請它調整你的設定 |
 
-技能的指派就是權限授予——代理只能啟用被賦予的技能。請在
-`~/.config/opencode/oh-my-opencode-slim.json` 中，用 `skills` 陣列為每個代理分別設定：
-可以是明確的清單、以 `"*"` 代表全部，或以 `"!skill-name"` 拒絕某一項。
+技能的指派就是權限授予——代理只能啟用被賦予的技能。每個代理都有預設的角色授權；
+請用原生 `agents.<id>.permissions` 規則（`action: "skill"`）為個別代理調整，並在 `opencode.json[c]` 中加上
+OpenCode `skill.use` 政策以全域拒絕某個技能。
 
 完整文件請參閱 **[技能](docs/skills.md)**，或瀏覽
 圖文並茂的總覽：
@@ -774,7 +775,7 @@ bunx oh-my-opencode-slim@latest companion install
 | **[維護者指南](docs/maintainers.md)** | issue 分流規則、標籤意義、支援管道的分流，以及儲存庫維護流程 |
 | **[開發者評測](docs/evals.md)** | 以原始碼檢出為基礎的路由／可靠度測試框架、離線評分，以及由模型提供參考性的評判 |
 | **[技能](docs/skills.md)** | 內建技能，例如 `simplify`, `codemap`, `clonedeps`, `deepwork`, `verification-planning`, `step-back`, `deanchor`, `ai-estimates`, `reflect`, `worktrees` 與 `oh-my-opencode-slim` |
-| **[MCP](docs/mcps.md)** | `context7`、`gh_grep`，以及各代理的 MCP 權限如何運作 |
+| **[MCP](docs/mcps.md)** | `context7`、`gh_grep`，以及如何使用原生權限與政策控制各代理的 MCP 存取 |
 | **[工具](docs/tools.md)** | Slim 新增的內容：背景任務控制、`ast_grep` 搜尋，以及強化版的 `webfetch` |
 
 ---
@@ -786,6 +787,7 @@ bunx oh-my-opencode-slim@latest companion install
   <p><sub>每一項被合併的貢獻，都會在這片疆域上留下印記。</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+
 [![All Contributors](https://img.shields.io/badge/all_contributors-149-orange.svg?style=flat-square)](#-貢獻者)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>

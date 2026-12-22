@@ -14,6 +14,7 @@ import type { PluginInput } from '@opencode-ai/plugin';
 import { loadPluginConfig } from '../config/loader';
 import { InterviewOutputFolderSchema } from '../config/schema';
 import { log } from '../utils';
+import { resolveXdgDir } from '../utils/env';
 import {
   DEFAULT_OUTPUT_FOLDER,
   extractSummarySection,
@@ -25,6 +26,7 @@ import {
   extractResumeSlug,
   isValidId,
   readJsonBody,
+  safeDecodePathname,
   sendHtml,
   sendJson,
 } from './helpers';
@@ -36,8 +38,10 @@ import { renderDashboardPage, renderInterviewPage } from './ui';
 // Both processes run as the same user on the same machine (localhost-only).
 
 function getAuthFilePath(port: number): string {
-  const dataHome =
-    process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  const dataHome = resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(os.homedir(), '.local', 'share'),
+  );
   return path.join(dataHome, 'opencode', `.dashboard-${port}.json`);
 }
 
@@ -400,7 +404,7 @@ export function createDashboardServer(config: DashboardConfig): {
     const cookieMatch = cookieHeader.match(/(?:^|;\s*)dashboard_token=([^;]+)/);
     if (cookieMatch?.[1] === authToken) return true;
     // 2. Check query param (inter-process: session → dashboard)
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const tokenParam = url.searchParams.get('token');
     if (tokenParam === authToken) return true;
     // 3. Check Authorization header (Bearer token)
@@ -655,11 +659,20 @@ export function createDashboardServer(config: DashboardConfig): {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> {
-    const url = new URL(
-      request.url ?? '/',
-      `http://${request.headers.host ?? '127.0.0.1'}`,
-    );
-    const pathname = decodeURIComponent(url.pathname);
+    // Fixed base: the Host header is client-controlled and only the path and
+    // query are used, so a malformed Host must not turn into a 500.
+    let url: URL;
+    try {
+      url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      sendJson(response, 400, { error: 'Invalid request URL' });
+      return;
+    }
+    const pathname = safeDecodePathname(url.pathname);
+    if (pathname === null) {
+      sendJson(response, 400, { error: 'Invalid request URL' });
+      return;
+    }
 
     // NOTE: No CORS headers. Same-origin only - dashboard pages and
     // API share the same origin (127.0.0.1:port). Cross-origin POST is
