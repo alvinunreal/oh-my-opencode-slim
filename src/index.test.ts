@@ -715,17 +715,6 @@ describe('plugin tool registration', () => {
       ).not.toContain('team/unselected');
       expect(hostConfig.agent).not.toHaveProperty('unselected-agent');
 
-      const localSkillDir = path.join(
-        root,
-        '.opencode',
-        'skills',
-        'local-skill',
-      );
-      await mkdir(localSkillDir, { recursive: true });
-      await Bun.write(
-        path.join(localSkillDir, 'SKILL.md'),
-        '---\nname: local-skill\ndescription: Local skill fixture\n---\n',
-      );
       await Bun.write(
         path.join(configDir, 'oh-my-opencode-slim.json'),
         JSON.stringify({
@@ -736,11 +725,6 @@ describe('plugin tool registration', () => {
               prompt: 'Changed prompt',
               displayName: 'ChangedVisible',
               model: 'owner/changed',
-              permission: { read: 'deny' },
-              skills: ['base-skill', 'removed-skill'],
-              skills_add: ['added-skill'],
-              skills_remove: ['removed-skill'],
-              skills_include_local: true,
             },
           },
           presets: {
@@ -823,7 +807,7 @@ describe('plugin tool registration', () => {
     }
   });
 
-  test('fresh desired projection uses newly enabled builtin MCPs', async () => {
+  test('fresh desired projection checks the native MCP inventory', async () => {
     const originalEnv = { ...process.env };
     const root = await mkdtemp(
       '/tmp/oh-my-opencode-slim-marketplace-fresh-mcp-',
@@ -866,7 +850,6 @@ describe('plugin tool registration', () => {
       configPath,
       JSON.stringify({
         preset: 'inactive',
-        disabled_mcps: ['context7'],
         presets: {
           inactive: { marketplace: { agents: [] } },
           active: {
@@ -890,7 +873,6 @@ describe('plugin tool registration', () => {
         configPath,
         JSON.stringify({
           preset: 'active',
-          disabled_mcps: [],
           presets: {
             inactive: { marketplace: { agents: [] } },
             active: {
@@ -900,7 +882,13 @@ describe('plugin tool registration', () => {
         }),
       );
 
-      const status = (await requireMarketplaceService(registryBridge)).status();
+      const service = await requireMarketplaceService(registryBridge);
+      const unverified = service.status();
+      expect(unverified.reloadRequired).toBeNull();
+      expect(unverified.diagnostics).toContain(
+        'Could not verify the native MCP inventory',
+      );
+      const status = service.status({ mcps: ['context7'] });
       expect(status.reloadRequired).toBe(true);
       expect(status.diagnostics).toEqual([]);
     } finally {
@@ -1358,6 +1346,11 @@ describe('plugin reload generation cleanup', () => {
       directory: projectDir,
       worktree: projectDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
+      patchHost: {
+        version: '2.6.3',
+        directory: projectDir,
+        hasCd: async () => false,
+      },
       ...pluginConfig,
     } as never);
 
@@ -2830,16 +2823,6 @@ describe('plugin config model inheritance', () => {
           primary: true,
           model: 'test/coworker',
         },
-        orchestrator: {
-          permission: {
-            task: {
-              '*': 'deny',
-              coworker: 'allow',
-              reviewer: 'allow',
-              writer: 'allow',
-            },
-          },
-        },
       },
       presets: {
         base: { reviewer: { primary: true, model: 'test/reviewer' } },
@@ -2856,17 +2839,7 @@ describe('plugin config model inheritance', () => {
       const hostConfig: { agent?: Record<string, unknown> } = {};
       await hooks.config?.(hostConfig);
       expect(hostConfig.agent).toMatchObject({
-        orchestrator: {
-          mode: 'primary',
-          permission: {
-            task: {
-              '*': 'deny',
-              coworker: 'allow',
-              reviewer: 'allow',
-              writer: 'allow',
-            },
-          },
-        },
+        orchestrator: { mode: 'primary' },
         coworker: {
           mode: 'subagent',
           model: 'test/coworker',
@@ -3446,7 +3419,9 @@ describe('plugin config model inheritance', () => {
   test('visible host MCP permission denial overrides canonical allow', async () => {
     const hooks = await loadConfiguredPlugin({
       agents: {
-        orchestrator: { displayName: 'EngineeringLead', mcps: ['context7'] },
+        orchestrator: {
+          displayName: 'EngineeringLead',
+        },
       },
     });
     const hostConfig: Record<string, unknown> = {

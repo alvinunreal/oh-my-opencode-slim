@@ -132,8 +132,8 @@ the first 2,048 bytes. Later declarations do not override the decoder fallback.
 
 List `webfetch` in `disabled_tools` to skip loading the enhanced version.
 OpenCode's built-in `webfetch` remains available. When the enhancement is
-enabled, JSDOM is loaded only when an HTML response needs extraction, never
-at plugin startup:
+enabled, the HTML extraction stack (JSDOM, Readability, Turndown) is loaded
+only when an HTML response needs extraction, never at plugin startup:
 
 ```jsonc
 {
@@ -147,8 +147,10 @@ the enhanced tool.
 
 ### Permissions
 
-The `webfetch` permission can be configured in the plugin's permission rules.
-See [Configuration](configuration.md) for details.
+Control `webfetch` per agent with a native `webfetch` action in
+`agents.<id>.permissions` in `opencode.json[c]`, for example
+`{ "action": "webfetch", "resource": "*", "effect": "deny" }`. See
+[Configuration](configuration.md#agent-permissions) for details.
 
 ## Registration
 

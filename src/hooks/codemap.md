@@ -54,10 +54,11 @@ from its owning module, that returns the hook points OpenCode invokes.
 ### Request-local Message View
 
 `message-transform-view.ts` collects valid/user message references and source
-indices once per request. Parts remain live; image identity uses signature
-prefixes before full extraction, which is memoized only within that view.
-Root wiring shares it with phase and council transforms. Goal placement
-remains trailing-most; the cache-safety harness mirrors this wiring.
+indices once per request. Parts remain live; image identity uses MIME, filename,
+and short signature checks before full extraction. The normalized image view is
+memoized by part identity within the request. Root wiring shares it with phase
+and council transforms. Goal placement remains trailing-most; the cache-safety
+harness mirrors this wiring.
 
 ### Hook Registration
 

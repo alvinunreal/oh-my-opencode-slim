@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { log } from '../utils/logger';
 import { fromNativeModel, sameEntry } from './model-selection';
 import { SessionPresetLocationMismatch } from './preset-rpc';
 import type { V2AgentRuntimeProfiles } from './runtime-profiles';
@@ -126,6 +127,8 @@ export type SessionTeamAdmission = {
   /** Null explicitly leaves execution to the host, never a missing capture. */
   bundle: SessionTeamBundle | null;
   explicitModel: boolean;
+  /** Preset model choice kept for override logging when explicitModel is true. */
+  model?: string;
   inheritedProviderID?: string;
   /** Uses captured routing, checking the catalog only if adopting a team. */
   resolveResumeModel?: () => Promise<string | undefined>;
@@ -159,7 +162,8 @@ export interface SessionPresetAdmissionIdentity {
  * internal cache map stays the single owner; there is no second cached
  * copy. `undefined` when the service is unavailable (reduced host without
  * storage/identity) or when the host reports the id as not found — the
- * advisory absence case; a historical unbound child yields
+ * advisory absence case. A continuation outside the expected parent also
+ * yields `undefined`; a historical unbound child yields
  * `{ record: undefined, identity }`.
  */
 export type SessionPresetAdmission = {
@@ -201,8 +205,6 @@ export function createSessionPresets(options: {
   session: V2Context['session'];
   directory: string;
   current: () => SessionTeamBundle;
-  /** True while `current` is not a valid live config (fallback or failed refresh); roots keep their snapshot. */
-  currentIsFallback?: () => boolean;
   named: (name: string) => Promise<SessionTeamBundle>;
 }) {
   const cache = new Map<string, SessionPresetRecord | undefined>();
@@ -382,24 +384,12 @@ export function createSessionPresets(options: {
     if (existing) {
       if (existing.parentID !== parentID)
         throw new Error('Session preset parent identity mismatch');
-      // A root on the live default follows strict config refreshes; a team
-      // applied by name, or a root during a fallback config, keeps its snapshot.
-      let bundle = existing.bundle;
-      if (
-        !parentID &&
-        existing.selection === 'default' &&
-        !options.currentIsFallback?.()
-      ) {
-        const live = options.current();
-        assertJSON(live);
-        bundle = JSON.parse(JSON.stringify(live));
-      }
+      // 'default' records how the root was bound, not a live subscription.
+      // Only Apply replaces a bound root's team.
       const current =
         existing.explicitLaunch && explicitModel !== undefined
-          ? { ...existing, bundle, explicitLaunch: false as const }
-          : isDeepStrictEqual(existing.bundle, bundle)
-            ? existing
-            : { ...existing, bundle };
+          ? { ...existing, explicitLaunch: false as const }
+          : existing;
       if (
         explicitModel === true &&
         (!current.explicitModel || !current.preserveModel)
@@ -462,7 +452,7 @@ export function createSessionPresets(options: {
     id: string,
     signal?: AbortSignal,
     explicitModel?: boolean,
-    expected?: { parentID: string; agent?: string },
+    expected?: string | { parentID: string; agent?: string },
   ): Promise<SessionPresetAdmission | undefined> {
     check(signal);
     if (!available) return undefined;
@@ -470,19 +460,22 @@ export function createSessionPresets(options: {
       const info = await absentWhenUnknown(id);
       if (!info) return undefined;
       check(signal);
-      if (
+      if (typeof expected === 'string') {
+        // A continuation probe is not a first turn or model selection for an
+        // unrelated session. Leave the refusal to the native executor.
+        if (info.parentID !== expected) return undefined;
+      } else if (
         expected &&
         (info.parentID !== expected.parentID || info.agent !== expected.agent)
-      )
+      ) {
         throw new Error('Subagent resume identity changed');
+      }
       const record = await ensureTransaction(id, signal, explicitModel, info);
       return { record, identity: admissionIdentity(info) };
     });
   }
-  /** Host identity for an id this store may not know yet. The host's
-   * not-found is a tagged error with an EMPTY message; surfacing it from an
-   * advisory read would reject the tool call with no readable reason and
-   * hide the host's own refusal, so absence is reported as absence. */
+  /** Advisory lookup: only the public 2.6 SessionNotFoundError becomes
+   * absence; the native executor owns the missing-ID refusal. */
   async function absentWhenUnknown(
     id: string,
   ): Promise<Record<string, unknown> | undefined> {
@@ -491,7 +484,7 @@ export function createSessionPresets(options: {
     } catch (error) {
       if (
         (error as { _tag?: string } | undefined)?._tag ===
-        'Session.NotFoundError'
+        'SessionNotFoundError'
       )
         return undefined;
       throw error;
@@ -789,9 +782,14 @@ export function wrapSessionPresetSubagent(options: {
     const args = input as Record<string, unknown>;
     const existingID =
       typeof args.sessionID === 'string' ? args.sessionID : undefined;
-    const previous = existingID
-      ? await options.presets.ensureAdmission(existingID, context.signal)
-      : undefined;
+    const resume = (id: string, explicitModel?: boolean) =>
+      options.presets.ensureAdmission(
+        id,
+        context.signal,
+        explicitModel,
+        context.sessionID,
+      );
+    const previous = existingID ? await resume(existingID) : undefined;
     const retained = existingID
       ? options.effectiveBinding?.(existingID)
       : undefined;
@@ -849,7 +847,7 @@ export function wrapSessionPresetSubagent(options: {
                         agent:
                           typeof args.agent === 'string' ? args.agent : agent,
                       }
-                    : undefined,
+                    : context.sessionID,
                 );
                 if (changed && current?.record && !adopted) {
                   // Native selection is already applied. Options retain their
@@ -905,6 +903,21 @@ export function wrapSessionPresetSubagent(options: {
         },
       );
       submitted = true;
+      if (
+        admission.explicitModel &&
+        admission.model &&
+        typeof args.model === 'string' &&
+        args.model.split('#', 1)[0] !== admission.model.split('#', 1)[0]
+      ) {
+        log('[v2] subagent model override', {
+          sessionID: context.sessionID,
+          callID: context.id,
+          agent: args.agent ?? agent,
+          preset: bundle.presetName,
+          presetModel: admission.model,
+          requestedModel: args.model,
+        });
+      }
       if (existingID && adopted) {
         await options.presets.adoptExecution(
           existingID,

@@ -1,10 +1,15 @@
-// Agent names
-export const AGENT_ALIASES: Record<string, string> = {
-  explore: 'explorer',
-  // librarian merged into explorer; legacy config keys/prompts keep working.
-  librarian: 'explorer',
-  'frontend-ui-ux-engineer': 'designer',
-};
+// Agent names. Null-prototype so lookups by arbitrary agent name
+// (`AGENT_ALIASES[name] ?? name`, used across the codebase) never resolve
+// Object.prototype members such as `toString` or `constructor` as aliases.
+export const AGENT_ALIASES: Record<string, string> = Object.assign(
+  Object.create(null),
+  {
+    explore: 'explorer',
+    // librarian merged into explorer; legacy config keys/prompts keep working.
+    librarian: 'explorer',
+    'frontend-ui-ux-engineer': 'designer',
+  },
+);
 
 /** Package/plugin id shared by the server entry and the TUI entries. */
 export const PLUGIN_ID = 'oh-my-opencode-slim';
@@ -87,18 +92,6 @@ export const DEFAULT_DISABLED_AGENTS: string[] = ['observer'];
 export const DEFAULT_MAX_SESSION_METADATA_ENTRIES = 1000;
 
 export type ImageRouting = 'auto' | 'direct';
-
-/** Permission keys that accept only a scalar action — never a pattern map.
- * Mirrors opencode's v1 permission config typing; enforced by the config
- * schema's refinement. */
-export const STRING_ONLY_PERMISSION_KEYS = [
-  'todowrite',
-  'question',
-  'webfetch',
-  'websearch',
-  'codesearch',
-  'doom_loop',
-] as const;
 
 export function resolveImageRouting(
   imageRouting: ImageRouting | undefined,

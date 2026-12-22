@@ -1,12 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { loadJSDOM } from '../../utils/jsdom';
 import {
+  withCssTreeWarningsSuppressed,
+  withJsdomCssParsingErrorsSuppressed,
+} from './html-extraction';
+import {
   cleanFetchedMarkdown,
   detectQualitySignals,
   extractFromHtml,
   extractHeadingsFromMarkdown,
-  withCssTreeWarningsSuppressed,
-  withJsdomCssParsingErrorsSuppressed,
   wordCount,
 } from './utils';
 

@@ -70,8 +70,9 @@ Each tool is implemented as a factory function that returns a `ToolDefinition` r
 
 ### Task Control Flow
 
-`native-task-control.ts` verifies ownership by exact session ID. Status reads
-host transcript and pending permission evidence. Cancel asks the host to
+`native-task-control.ts` searches child titles with one parent-scoped host list
+request. Exact-ID controls verify ownership. Status reads the host transcript
+and pending permission evidence. Cancel asks the host to
 interrupt the active child. Reply sends a verified permission response.
 `task-report.ts` reads the child for ownership and the parent for interruption
 state, then uses native `session.synthetic` with `delivery: "steer"` and the
@@ -150,7 +151,8 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
 ```
 Tools Layer → Background Layer
 ├─ task_cancel → bounded session.get ownership check → session.abort
-├─ task_status → bounded session.get ownership check → live session-status snapshot
+├─ task_status(search) → bounded session.list → child IDs, agents and titles
+├─ task_status(sessionID) → bounded session.get ownership check → transcript and permissions
 └─> Returns lifecycle, transport, or status report (no board, ledger, or lease)
 
 Tools Layer → Config Layer

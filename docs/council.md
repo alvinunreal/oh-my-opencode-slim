@@ -51,7 +51,7 @@ synthesizer runs.
 The council agent receives the collected replies and can inspect the codebase
 with read-only tools before synthesizing. Reply provenance is verified; the
 claims themselves are not. Writes, shell commands, Code Mode and delegation
-stay denied by default; normal per-agent permission overrides still apply.
+stay denied by default; normal native per-agent permission rules still apply.
 
 > The seat hook verifies each exact `ses_` reference against the calling
 > parent before waiting. It attaches only terminal answers from rounds older
@@ -110,18 +110,18 @@ Add a council model and at least one council preset to your plugin config:
   "preset": "openai",
   "presets": {
     "openai": {
-      "council": { "model": "openai/gpt-6" }
-    }
+      "council": { "model": "openai/gpt-6" },
+    },
   },
   "council": {
     "presets": {
       "default": {
         "alpha": { "model": "openai/gpt-6-luna" },
         "beta": { "model": "google/gemini-3-pro" },
-        "gamma": { "model": "openai/gpt-5.3-codex" }
-      }
-    }
-  }
+        "gamma": { "model": "openai/gpt-5.3-codex" },
+      },
+    },
+  },
 }
 ```
 
@@ -168,27 +168,27 @@ What is the safest migration strategy for this schema change? Get a second opini
 
     "presets": {
       "default": {
-        "alpha": { "model": "openai/gpt-6-luna" }
-      }
-    }
-  }
+        "alpha": { "model": "openai/gpt-6-luna" },
+      },
+    },
+  },
 }
 ```
 
-| Setting | Type | Default | Description |
-|---------|------|---------|-------------|
-| `presets` | object | - | **Required.** Named councillor presets |
-| `default_preset` | string | `"default"` | Preset used when none is specified |
+| Setting          | Type   | Default     | Description                            |
+| ---------------- | ------ | ----------- | -------------------------------------- |
+| `presets`        | object | -           | **Required.** Named councillor presets |
+| `default_preset` | string | `"default"` | Preset used when none is specified     |
 
 ### Councillor config
 
 Each entry inside a preset is one councillor:
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `model` | string \| array | Yes | A `provider/model` string, or an ordered fallback chain tried until one responds |
-| `variant` | string | No | Optional variant/reasoning setting (applies to chain entries without their own) |
-| `prompt` | string | No | Optional role guidance appended to the councillor's system prompt |
+| Field     | Type            | Required | Description                                                                      |
+| --------- | --------------- | -------- | -------------------------------------------------------------------------------- |
+| `model`   | string \| array | Yes      | A `provider/model` string, or an ordered fallback chain tried until one responds |
+| `variant` | string          | No       | Optional variant/reasoning setting (applies to chain entries without their own)  |
+| `prompt`  | string          | No       | Optional role guidance appended to the councillor's system prompt                |
 
 ### Council agent (synthesizer) config
 
@@ -200,9 +200,9 @@ Configure it using the normal agent system:
 {
   "presets": {
     "openai": {
-      "council": { "model": "openai/gpt-6", "variant": "high" }
-    }
-  }
+      "council": { "model": "openai/gpt-6", "variant": "high" },
+    },
+  },
 }
 ```
 
@@ -212,9 +212,9 @@ Or with a global override:
 {
   "agents": {
     "council": {
-      "temperature": 0.2
-    }
-  }
+      "temperature": 0.2,
+    },
+  },
 }
 ```
 
@@ -235,13 +235,13 @@ When `model` is an array, the councillor walks the chain in order:
           "model": [
             "openai/gpt-6",
             { "id": "google/gemini-3-pro", "variant": "high" },
-            "anthropic/claude-opus-4-6"
+            "anthropic/claude-opus-4-6",
           ],
-          "prompt": "Focus on bugs, edge cases, and failure modes."
-        }
-      }
-    }
-  }
+          "prompt": "Focus on bugs, edge cases, and failure modes.",
+        },
+      },
+    },
+  },
 }
 ```
 
@@ -257,9 +257,11 @@ Two model layers: the **Council agent** model (`@council`, the final synthesis)
 and the **councillor** models that fan out in parallel. Configure the Council
 agent to change the synthesizer or shared council behavior; configure
 councillors to change who votes, model diversity, or role behavior.
-`agents.councillor` can set shared councillor options (temperature, provider
-`options`, MCPs, skills, color) but **never** the councillor model or variant —
-those come from `council.presets.<preset>.<councillor>` (`model` and `variant`).
+`agents.councillor` can set shared seat options (temperature, provider `options`,
+color) but **never** the councillor model or variant — those come from
+`council.presets.<preset>.<councillor>` (`model` and `variant`). Control each
+seat's Skills and MCP access with native
+`agents.councillor-<seat>.permissions` rules in `opencode.json[c]`.
 
 ---
 
@@ -269,8 +271,8 @@ those come from `council.presets.<preset>.<councillor>` (`model` and `variant`).
 {
   "presets": {
     "openai": {
-      "council": { "model": "openai/gpt-6" }
-    }
+      "council": { "model": "openai/gpt-6" },
+    },
   },
   "council": {
     "default_preset": "balanced",
@@ -278,16 +280,17 @@ those come from `council.presets.<preset>.<councillor>` (`model` and `variant`).
       "balanced": {
         "alpha": { "model": "openai/gpt-6-luna" },
         "beta": { "model": "google/gemini-3-pro" },
-        "gamma": { "model": "anthropic/claude-opus-4-6" }
-      }
-    }
-  }
+        "gamma": { "model": "anthropic/claude-opus-4-6" },
+      },
+    },
+  },
 }
 ```
 
 A single-councillor preset uses the same shape with one entry.
 
 ---
+
 ## Role Prompts
 
 Each councillor can receive its own steering prompt. Prefer inspection scopes
@@ -302,19 +305,19 @@ in subjective scoring; this is guidance, not a validated omos policy.
       "review-board": {
         "reviewer": {
           "model": "openai/gpt-6-luna",
-          "prompt": "Focus on bugs, edge cases, and failure modes."
+          "prompt": "Focus on bugs, edge cases, and failure modes.",
         },
         "architect": {
           "model": "google/gemini-3-pro",
-          "prompt": "Focus on maintainability, boundaries, and long-term design."
+          "prompt": "Focus on maintainability, boundaries, and long-term design.",
         },
         "optimizer": {
           "model": "openai/gpt-5.3-codex",
-          "prompt": "Focus on performance, latency, and resource usage."
-        }
-      }
-    }
-  }
+          "prompt": "Focus on performance, latency, and resource usage.",
+        },
+      },
+    },
+  },
 }
 ```
 
@@ -386,15 +389,15 @@ default report headings to a replacement prompt.
 
 ### Failure behavior
 
-| Scenario | Behavior |
-|----------|----------|
+| Scenario              | Behavior                                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
 | Some councillors fail | After every seat settles, synthesize from the successful ones; failed seats are marked in the report |
-| All councillors fail | The harness returns an error before creating the synthesizer; there is no synthesized answer |
-| Empty seat response | Marked as failed; a call with no usable reply does not start synthesis |
-| Seat still running | The native join waits for completion; no early synthesis or placeholder fallback |
-| Seat state unreadable | The call errors before synthesis; unknown evidence is never treated as a failed seat |
-| Missing `Seats:` line | The call errors before synthesis; the dispatched references must be listed |
-| Parent call cancelled | The join stops; no synthesizer child is created from that call |
+| All councillors fail  | The harness returns an error before creating the synthesizer; there is no synthesized answer         |
+| Empty seat response   | Marked as failed; a call with no usable reply does not start synthesis                               |
+| Seat still running    | The native join waits for completion; no early synthesis or placeholder fallback                     |
+| Seat state unreadable | The call errors before synthesis; unknown evidence is never treated as a failed seat                 |
+| Missing `Seats:` line | The call errors before synthesis; the dispatched references must be listed                           |
+| Parent call cancelled | The join stops; no synthesizer child is created from that call                                       |
 
 ---
 
@@ -411,9 +414,9 @@ Prefer this instead:
 {
   "presets": {
     "openai": {
-      "council": { "model": "openai/gpt-6" }
-    }
-  }
+      "council": { "model": "openai/gpt-6" },
+    },
+  },
 }
 ```
 

@@ -127,6 +127,28 @@ describe('tool-loop-guard', () => {
     }
   });
 
+  test('task_status search warns without blocking until results change', async () => {
+    const args = { search: 'login' };
+    const first = 'ses_child1 fixer Fix login';
+    for (let i = 1; i <= 6; i++) {
+      const { output } = await runToolCall('task_status', `s${i}`, args, first);
+      expect(output).toBe(i < 3 ? first : `${first}\n${LOOP_GUARD_WARNING}`);
+    }
+    const changed = `${first}\nses_child2 explorer Check login`;
+    const next = await runToolCall('task_status', 's7', args, changed);
+    expect(next.output).toBe(changed);
+  });
+
+  test('task_status search does not reset exact-ID polling', async () => {
+    const args = { sessionID: 'ses_child1' };
+    const status = makeTaskStatusOutput();
+    await runToolCall('task_status', 's1', args, status);
+    await runToolCall('task_status', 's2', args, status);
+    await runToolCall('task_status', 'q', { search: '' }, 'ses_child1 fixer');
+    const third = await runToolCall('task_status', 's3', args, status);
+    expect(third.output).toContain(LOOP_GUARD_WARNING);
+  });
+
   test('a new parent turn resets polling counters but not within-turn detection', async () => {
     const statusOutput = makeTaskStatusOutput();
 

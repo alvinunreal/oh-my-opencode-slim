@@ -195,36 +195,6 @@
                     "variant": {
                       "type": "string"
                     },
-                    "skills": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "skills_add": {
-                      "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "skills_remove": {
-                      "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "skills_include_local": {
-                      "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                      "type": "boolean"
-                    },
-                    "mcps": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
                     "prompt": {
                       "type": "string",
                       "minLength": 1
@@ -268,50 +238,6 @@
                     "description": {
                       "type": "string",
                       "minLength": 1
-                    },
-                    "permission": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "enum": [
-                            "ask",
-                            "allow",
-                            "deny"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "propertyNames": {
-                            "type": "string"
-                          },
-                          "additionalProperties": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "enum": [
-                                  "ask",
-                                  "allow",
-                                  "deny"
-                                ]
-                              },
-                              {
-                                "type": "object",
-                                "propertyNames": {
-                                  "type": "string"
-                                },
-                                "additionalProperties": {
-                                  "type": "string",
-                                  "enum": [
-                                    "ask",
-                                    "allow",
-                                    "deny"
-                                  ]
-                                }
-                              }
-                            ]
-                          }
-                        }
-                      ]
                     }
                   },
                   "additionalProperties": false
@@ -442,36 +368,6 @@
                       "variant": {
                         "type": "string"
                       },
-                      "skills": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_add": {
-                        "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_remove": {
-                        "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_include_local": {
-                        "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                        "type": "boolean"
-                      },
-                      "mcps": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
                       "prompt": {
                         "type": "string",
                         "minLength": 1
@@ -515,50 +411,6 @@
                       "description": {
                         "type": "string",
                         "minLength": 1
-                      },
-                      "permission": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    "ask",
-                                    "allow",
-                                    "deny"
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "type": "string",
-                                    "enum": [
-                                      "ask",
-                                      "allow",
-                                      "deny"
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
-                          }
-                        ]
                       }
                     },
                     "additionalProperties": false
@@ -621,36 +473,6 @@
                 "variant": {
                   "type": "string"
                 },
-                "skills": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_add": {
-                  "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_remove": {
-                  "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_include_local": {
-                  "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                  "type": "boolean"
-                },
-                "mcps": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
                 "prompt": {
                   "type": "string",
                   "minLength": 1
@@ -694,50 +516,6 @@
                 "description": {
                   "type": "string",
                   "minLength": 1
-                },
-                "permission": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "ask",
-                        "allow",
-                        "deny"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "type": "string",
-                              "enum": [
-                                "ask",
-                                "allow",
-                                "deny"
-                              ]
-                            }
-                          }
-                        ]
-                      }
-                    }
-                  ]
                 }
               },
               "additionalProperties": false
@@ -829,36 +607,6 @@
                       "variant": {
                         "type": "string"
                       },
-                      "skills": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_add": {
-                        "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_remove": {
-                        "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "skills_include_local": {
-                        "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                        "type": "boolean"
-                      },
-                      "mcps": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
                       "prompt": {
                         "type": "string",
                         "minLength": 1
@@ -902,50 +650,6 @@
                       "description": {
                         "type": "string",
                         "minLength": 1
-                      },
-                      "permission": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    "ask",
-                                    "allow",
-                                    "deny"
-                                  ]
-                                },
-                                {
-                                  "type": "object",
-                                  "propertyNames": {
-                                    "type": "string"
-                                  },
-                                  "additionalProperties": {
-                                    "type": "string",
-                                    "enum": [
-                                      "ask",
-                                      "allow",
-                                      "deny"
-                                    ]
-                                  }
-                                }
-                              ]
-                            }
-                          }
-                        ]
                       }
                     },
                     "additionalProperties": false
@@ -1005,36 +709,6 @@
                 "variant": {
                   "type": "string"
                 },
-                "skills": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_add": {
-                  "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_remove": {
-                  "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "skills_include_local": {
-                  "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-                  "type": "boolean"
-                },
-                "mcps": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
                 "prompt": {
                   "type": "string",
                   "minLength": 1
@@ -1078,50 +752,6 @@
                 "description": {
                   "type": "string",
                   "minLength": 1
-                },
-                "permission": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "ask",
-                        "allow",
-                        "deny"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": [
-                              "ask",
-                              "allow",
-                              "deny"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "propertyNames": {
-                              "type": "string"
-                            },
-                            "additionalProperties": {
-                              "type": "string",
-                              "enum": [
-                                "ask",
-                                "allow",
-                                "deny"
-                              ]
-                            }
-                          }
-                        ]
-                      }
-                    }
-                  ]
                 }
               },
               "additionalProperties": false
@@ -1187,36 +817,6 @@
           "variant": {
             "type": "string"
           },
-          "skills": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "skills_add": {
-            "description": "Skill names to add to this agent's effective skills list. Applied after the resolved `skills` list during config resolution; removal via `skills_remove` wins. Folded into `skills` at resolution time.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "skills_remove": {
-            "description": "Skill names to remove from this agent's effective skills list. Applied after `skills_add` during config resolution, so removal wins over addition. Folded into `skills` at resolution time.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "skills_include_local": {
-            "description": "When true, adds valid skills from the current/ancestor project `.opencode/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` trees to this agent's effective skills before `skills_remove`. Global and external skill sources are excluded.",
-            "type": "boolean"
-          },
-          "mcps": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "prompt": {
             "type": "string",
             "minLength": 1
@@ -1260,50 +860,6 @@
           "description": {
             "type": "string",
             "minLength": 1
-          },
-          "permission": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "ask",
-                  "allow",
-                  "deny"
-                ]
-              },
-              {
-                "type": "object",
-                "propertyNames": {
-                  "type": "string"
-                },
-                "additionalProperties": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "ask",
-                        "allow",
-                        "deny"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {
-                        "type": "string",
-                        "enum": [
-                          "ask",
-                          "allow",
-                          "deny"
-                        ]
-                      }
-                    }
-                  ]
-                }
-              }
-            ]
           }
         },
         "additionalProperties": false
@@ -1324,22 +880,8 @@
         "direct"
       ]
     },
-    "disabled_mcps": {
-      "description": "MCP server names to disable completely. Disabled servers are not started and cannot be used by agents.",
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
     "disabled_tools": {
       "description": "Tool names to disable completely. Disabled tools are not registered with OpenCode and cannot be used by agents.",
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "disabled_skills": {
-      "description": "Skill names to disable completely. Disabled skills are not granted to agents, even when referenced by presets or agent overrides.",
       "type": "array",
       "items": {
         "type": "string"
@@ -1388,7 +930,7 @@
       }
     },
     "disabled_commands": {
-      "description": "Slash-command names to disable completely. Valid values: implement, interview, deepwork, reflect, preset, killall, subagent. Disabled commands are neither registered nor intercepted at execution time, so a user-defined command with the same name is left untouched. The /reflect command is also disabled when \"reflect\" is listed in disabled_skills. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer's list still applies.",
+      "description": "Slash-command names to disable completely. Valid values: implement, interview, deepwork, reflect, preset, killall, subagent. Disabled commands are neither registered nor intercepted at execution time, so a user-defined command with the same name is left untouched. Unknown values are stripped with a warning when the config loads. A value consisting only of unknown names is treated as unset, so a lower config layer's list still applies.",
       "type": "array",
       "items": {
         "type": "string",

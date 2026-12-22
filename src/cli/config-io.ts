@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { mutateJsonFile, writeJsonAtomic } from '../config/json-file';
 import { parseJsonConfigText } from '../config/jsonc';
 import {
@@ -73,16 +74,114 @@ function isLocalPackageRootEntry(entry: string): boolean {
   }
 }
 
+function isPackagePathSegment(segment: string): boolean {
+  return segment === PACKAGE_NAME || segment.startsWith(`${PACKAGE_NAME}@`);
+}
+
+// Entry points a file:// plugin entry for this package can legitimately
+// name, relative to the package root: the root itself, the published
+// main/server entries (package.json "main"/"exports"), and the dev
+// source entries.
+const PACKAGE_ENTRY_SUFFIXES = new Set([
+  '',
+  'dist/index.js',
+  'dist/server/index.js',
+  'src/index.ts',
+  'src/plugin.ts',
+  'index.js',
+  'index.ts',
+]);
+
+function isFilePluginEntry(entry: string): boolean {
+  let decodedPath: string;
+  let isUnc = false;
+  let checkManifest = true;
+  try {
+    const url = new URL(entry);
+    // A hostname other than localhost is a Windows UNC server:
+    // file://server/share/... (also written file:////server/share/...).
+    // Such entries were recognised before file URLs went through
+    // fileURLToPath, which only accepts them on Windows, so rebuild
+    // the UNC path explicitly and identify it like a local entry.
+    const pathSegments = url.pathname.split('/').filter(Boolean);
+    const uncHost =
+      url.hostname && url.hostname !== 'localhost'
+        ? url.hostname
+        : url.pathname.startsWith('//')
+          ? pathSegments[0]
+          : undefined;
+    if (uncHost) {
+      isUnc = true;
+      const shareSegments = (
+        url.hostname ? pathSegments : pathSegments.slice(1)
+      ).map((segment) => decodeURIComponent(segment));
+      const uncSegments = [uncHost, ...shareSegments];
+      decodedPath =
+        process.platform === 'win32'
+          ? `\\\\${uncSegments.join(sep)}`
+          : `//${uncSegments.join('/')}`;
+      // Off Windows the UNC path is not a native path, so its
+      // manifest cannot be consulted; the structural claim stands,
+      // as it does for unavailable local paths. On Windows the
+      // manifest check below still vetoes a different package.
+      checkManifest = process.platform === 'win32';
+    } else {
+      decodedPath = fileURLToPath(url);
+    }
+  } catch {
+    return false;
+  }
+
+  // Inspect only the package root and known entry points. Keep the native
+  // drive/root intact when checking a Windows checkout's manifest.
+  for (const suffix of PACKAGE_ENTRY_SUFFIXES) {
+    const tail = suffix ? sep + suffix.split('/').join(sep) : '';
+    if (!decodedPath.endsWith(tail)) continue;
+    const root = decodedPath.slice(0, decodedPath.length - tail.length);
+    if (!root) continue;
+    // A UNC root needs server, share, and a package directory; the
+    // server or share name alone never identifies this package.
+    if (isUnc && root.split(sep).filter(Boolean).length < 3) continue;
+    if (checkManifest) {
+      try {
+        const manifest = JSON.parse(
+          readFileSync(join(root, 'package.json'), 'utf-8').replace(
+            /^\uFEFF/,
+            '',
+          ),
+        );
+        if (typeof manifest?.name === 'string')
+          return manifest.name === PACKAGE_NAME;
+      } catch {
+        // Stale installs may no longer have a readable manifest.
+      }
+    }
+    if (isPackagePathSegment(basename(root))) return true;
+  }
+  return false;
+}
+
 function isPackageManagerInstall(path: string): boolean {
-  const normalizedPath = normalizePathForMatch(path);
-  return normalizedPath.includes(`/node_modules/${PACKAGE_NAME}`);
+  const segments = normalizePathForMatch(path).split('/');
+  return segments.some(
+    (segment, index) =>
+      segment === 'node_modules' &&
+      segments[index + 1] !== undefined &&
+      isPackagePathSegment(segments[index + 1]),
+  );
 }
 
 function isPluginEntry(entry: string): boolean {
   return (
     entry === PACKAGE_NAME ||
     entry.startsWith(`${PACKAGE_NAME}@`) ||
-    (entry.startsWith('file://') && entry.includes(PACKAGE_NAME)) ||
+    // A file entry is ours only when it positively identifies as this
+    // package's root or entry point; a substring or ancestor-segment
+    // match would also claim (and the installer would then delete)
+    // unrelated entries such as
+    // file:///home/me/oh-my-opencode-slim-extras/index.ts or
+    // file:///home/me/oh-my-opencode-slim/other-plugin/index.js.
+    (entry.startsWith('file://') && isFilePluginEntry(entry)) ||
     isLocalPackageRootEntry(entry)
   );
 }

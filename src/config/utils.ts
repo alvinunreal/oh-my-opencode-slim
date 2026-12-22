@@ -1,4 +1,3 @@
-import { resolveEffectiveSkills } from '../cli/skills';
 import { AGENT_ALIASES, ALL_AGENT_NAMES } from './constants';
 import { mergeAgentOverrides } from './presets';
 import type { AgentOverrideConfig, PluginConfig } from './schema';
@@ -26,10 +25,14 @@ export function lookupWithAliases<T>(
   record: Record<string, T>,
   name: string,
 ): T | undefined {
-  const value = record[name];
+  // Own keys only: an agent named e.g. `toString` must not read
+  // Object.prototype members off a plain config record.
+  const value = Object.hasOwn(record, name) ? record[name] : undefined;
   if (value !== undefined) return value;
   for (const legacyName of legacyAliasesFor(name)) {
-    const legacy = record[legacyName];
+    const legacy = Object.hasOwn(record, legacyName)
+      ? record[legacyName]
+      : undefined;
     if (legacy !== undefined) return legacy;
   }
   return undefined;
@@ -44,10 +47,12 @@ export function mergeWithAliases(
   record: Record<string, AgentOverrideConfig>,
   name: string,
 ): AgentOverrideConfig | undefined {
-  const canonical = record[name];
+  const canonical = Object.hasOwn(record, name) ? record[name] : undefined;
   let merged = canonical;
   for (const legacyName of legacyAliasesFor(name)) {
-    const legacy = record[legacyName];
+    const legacy = Object.hasOwn(record, legacyName)
+      ? record[legacyName]
+      : undefined;
     if (!legacy) continue;
     merged = merged
       ? mergeAgentOverrides({ [name]: legacy }, { [name]: merged })[name]
@@ -87,110 +92,4 @@ export function getCustomAgentNames(
 
     return !(ALL_AGENT_NAMES as readonly string[]).includes(name);
   });
-}
-
-const SKILL_DIRECTIVE_KEYS = [
-  'skills',
-  'skills_add',
-  'skills_remove',
-  'skills_include_local',
-] as const satisfies readonly (keyof AgentOverrideConfig)[];
-
-/**
- * Preserve skill directives carried by a legacy alias when a merged config
- * also contains the canonical agent key. Canonical values remain
- * authoritative when both records explicitly provide the same field.
- *
- * Layered runtime config can legitimately produce both records (for example,
- * a preset using `explore` over root config using `explorer`). Downstream
- * lookup is canonical-first, so without this reconciliation the alias's skill
- * directives would otherwise be silently dropped.
- */
-function reconcileAliasSkillDirectives(
-  agents: Record<string, AgentOverrideConfig>,
-): Record<string, AgentOverrideConfig> {
-  let result = agents;
-
-  for (const [alias, canonical] of Object.entries(AGENT_ALIASES)) {
-    const aliasOverride = agents[alias];
-    const canonicalOverride = result[canonical];
-    if (!aliasOverride || !canonicalOverride) {
-      continue;
-    }
-
-    let mergedCanonical = canonicalOverride;
-    for (const key of SKILL_DIRECTIVE_KEYS) {
-      if (
-        mergedCanonical[key] === undefined &&
-        aliasOverride[key] !== undefined
-      ) {
-        if (mergedCanonical === canonicalOverride) {
-          mergedCanonical = { ...canonicalOverride };
-        }
-        Object.assign(mergedCanonical, { [key]: aliasOverride[key] });
-      }
-    }
-
-    if (mergedCanonical !== canonicalOverride) {
-      if (result === agents) {
-        result = { ...agents };
-      }
-      result[canonical] = mergedCanonical;
-    }
-  }
-
-  return result;
-}
-
-/**
- * Fold per-agent skill directives (`skills_add` / `skills_remove` /
- * `skills_include_local`) into the effective `skills` list so downstream
- * consumers (agent factories, hooks) only ever see a plain `skills` array.
- * Entries without directives keep their original reference; the input record
- * is returned unchanged when no entry needs folding.
- */
-export function normalizeAgentSkillDirectives(
-  agents: Record<string, AgentOverrideConfig>,
-  localSkillNames: readonly string[] = [],
-  defaultSkills: Readonly<Record<string, readonly string[]>> = {},
-): Record<string, AgentOverrideConfig> {
-  const reconciled = reconcileAliasSkillDirectives(agents);
-  let changed = reconciled !== agents;
-  const result: Record<string, AgentOverrideConfig> = {};
-  for (const [name, override] of Object.entries(reconciled)) {
-    if (
-      override.skills_add === undefined &&
-      override.skills_remove === undefined &&
-      override.skills_include_local === undefined
-    ) {
-      result[name] = override;
-      continue;
-    }
-
-    changed = true;
-    const additions =
-      override.skills_include_local === true
-        ? [...(override.skills_add ?? []), ...localSkillNames]
-        : override.skills_add;
-    const effective = resolveEffectiveSkills(
-      name,
-      override.skills,
-      additions,
-      override.skills_remove,
-      defaultSkills[name],
-    );
-    const {
-      skills: _skills,
-      skills_add: _skillsAdd,
-      skills_remove: _skillsRemove,
-      skills_include_local: _skillsIncludeLocal,
-      ...rest
-    } = override;
-    const entry: AgentOverrideConfig = { ...rest };
-    if (effective !== undefined) {
-      entry.skills = effective;
-    }
-    result[name] = entry;
-  }
-  return changed ? result : agents;
 }

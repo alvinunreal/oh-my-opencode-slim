@@ -345,7 +345,6 @@ describe('v2 profile refresh hook', () => {
           explorer: {
             model: 'opencode-go/deepseek-v4.1-flash',
             prompt: 'You are a custom explorer.',
-            permission: { edit: 'deny' },
           },
         },
       },
@@ -374,7 +373,6 @@ describe('v2 profile refresh hook', () => {
               explorer: {
                 model: 'anthropic/claude-sonnet-4-5',
                 prompt: 'You are a DIFFERENT explorer.',
-                permission: { edit: 'allow' },
               },
             },
           },

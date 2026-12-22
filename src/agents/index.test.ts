@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import type { PluginConfig } from '../config';
 import {
   AgentOverrideConfigSchema,
@@ -9,7 +10,6 @@ import {
   PluginConfigSchema,
   SUBAGENT_NAMES,
 } from '../config';
-import { getAgentMcpList } from '../config/agent-mcps';
 import { RuntimeConfig } from '../config/runtime';
 import {
   createCouncilAgent,
@@ -75,7 +75,7 @@ describe('hot-refreshed runtime profiles', () => {
       },
     });
     const agentDefs = createAgents(runtime);
-    const agentConfigs = getAgentConfigsFromDefinitions(runtime, agentDefs);
+    const agentConfigs = getAgentConfigsFromDefinitions(agentDefs);
     const merged = mergeHostAgentConfigs(
       agentConfigs as Record<string, Record<string, unknown>>,
       {
@@ -114,7 +114,7 @@ describe('hot-refreshed runtime profiles', () => {
     });
     const agentDefs = createAgents(runtime);
     const merged = mergeHostAgentConfigs(
-      getAgentConfigsFromDefinitions(runtime, agentDefs) as Record<
+      getAgentConfigsFromDefinitions(agentDefs) as Record<
         string,
         Record<string, unknown>
       >,
@@ -754,13 +754,7 @@ describe('orchestrator agent', () => {
   });
 
   test('marketplace tools are enabled only for the orchestrator by default', () => {
-    const agents = createAgents(
-      runtimeFor({
-        agents: {
-          fixer: { permission: { marketplace_manage: 'allow' } },
-        },
-      }),
-    );
+    const agents = createAgents(runtimeFor({}));
     const orchestrator = agents.find((agent) => agent.name === 'orchestrator');
     const fixer = agents.find((agent) => agent.name === 'fixer');
     expect(orchestrator).toBeDefined();
@@ -774,41 +768,6 @@ describe('orchestrator agent', () => {
         'deny',
       );
     }
-  });
-
-  test.each(['allow', 'ask', 'deny'] as const)(
-    'preserves explicit orchestrator marketplace permission %s',
-    (action) => {
-      const agents = createAgents(
-        runtimeFor({
-          agents: {
-            orchestrator: {
-              permission: {
-                marketplace_inspect: action,
-                marketplace_manage: action,
-              },
-            },
-          },
-        }),
-      );
-      const orchestrator = agents.find(
-        (agent) => agent.name === 'orchestrator',
-      );
-      const permissions = orchestrator?.config.permission as Record<
-        string,
-        unknown
-      >;
-      expect(permissions.marketplace_inspect).toBe(action);
-      expect(permissions.marketplace_manage).toBe(action);
-    },
-  );
-
-  test('preserves shorthand specialist permissions unchanged', () => {
-    const agents = createAgents(
-      runtimeFor({ agents: { fixer: { permission: 'allow' } } }),
-    );
-    const fixer = agents.find((agent) => agent.name === 'fixer');
-    expect(fixer?.config.permission).toBe('allow');
   });
 
   test('interview_submit_state is allowed for the primary agent only', () => {
@@ -859,45 +818,6 @@ describe('orchestrator agent', () => {
       runtimeFor({ council: councilConfig(), backgroundJobs: { mode: 'off' } }),
     );
     expect(permissionsOf(v2Off, 'explorer').task_report).toBe('deny');
-  });
-
-  test('task_report honors explicit agent permissions but nonexistent tools stay unregistered', () => {
-    const agents = createAgents(
-      runtimeFor({
-        agents: {
-          explorer: { permission: { task_report: 'deny' } },
-          orchestrator: { permission: { task_report: 'allow' } },
-        },
-      }),
-    );
-    expect(permissionsOf(agents, 'explorer').task_report).toBe('deny');
-    expect(permissionsOf(agents, 'orchestrator').task_report).toBe('allow');
-
-    // Keep an explicit allow in the definition when the tool is disabled.
-    const explicit = createAgents(
-      runtimeFor({
-        disabled_tools: ['task_report'],
-        agents: {
-          explorer: { permission: { task_report: 'allow' } },
-        },
-      }),
-    );
-    expect(permissionsOf(explicit, 'explorer').task_report).toBe('allow');
-  });
-
-  test('interview_submit_state honors an explicit agent permission', () => {
-    const agents = createAgents(
-      runtimeFor({
-        agents: {
-          explorer: { permission: { interview_submit_state: 'allow' } },
-        },
-      }),
-    );
-    const explorer = agents.find((a) => a.name === 'explorer');
-    expect(
-      (explorer as { config: { permission: Record<string, unknown> } }).config
-        .permission.interview_submit_state,
-    ).toBe('allow');
   });
 
   test('orchestrator accepts overrides', () => {
@@ -1219,23 +1139,6 @@ describe('tool permissions', () => {
     }
   });
 
-  test('explicit task_cancel permission overrides the default gate', () => {
-    const agents = createAgents(
-      runtimeFor({
-        agents: {
-          oracle: {
-            permission: { task_cancel: 'allow' },
-          },
-        },
-      }),
-    );
-    const oracle = agents.find((a) => a.name === 'oracle');
-    expect(
-      (oracle as { config: { permission: Record<string, unknown> } }).config
-        .permission.task_cancel,
-    ).toBe('allow');
-  });
-
   test('subagents are denied access to wait_for_user', () => {
     const agents = createAgents(runtimeFor());
 
@@ -1264,19 +1167,17 @@ describe('tool permissions', () => {
     }
   });
 
-  test('custom subagents follow the question deny default; explicit config wins', () => {
+  test('custom subagents follow the question deny default', () => {
     const config: PluginConfig = {
       agents: {
         reviewer: { model: 'openai/gpt-5.5', prompt: 'You are a reviewer.' },
         asker: {
           model: 'openai/gpt-5.5',
           prompt: 'You ask.',
-          permission: { question: 'allow' },
         },
         verifier: {
           model: 'openai/gpt-5.5',
           prompt: 'You verify.',
-          permission: { question: 'ask' },
         },
       },
     };
@@ -1288,24 +1189,8 @@ describe('tool permissions', () => {
         }
       ).config.permission;
     expect(permissionOf('reviewer').question).toBe('deny');
-    expect(permissionOf('asker').question).toBe('allow');
-    expect(permissionOf('verifier').question).toBe('ask');
-  });
-
-  test('orchestrator explicit question deny is preserved', () => {
-    const agents = createAgents(
-      runtimeFor({
-        agents: { orchestrator: { permission: { question: 'deny' } } },
-      }),
-    );
-    const orchestrator = agents.find((a) => a.name === 'orchestrator');
-    expect(
-      (
-        orchestrator as {
-          config: { permission: Record<string, unknown> };
-        }
-      ).config.permission.question,
-    ).toBe('deny');
+    expect(permissionOf('asker').question).toBe('deny');
+    expect(permissionOf('verifier').question).toBe('deny');
   });
 
   test('council agent has read-only permissions', () => {
@@ -1510,21 +1395,6 @@ describe('generated default permission availability', () => {
     },
   );
 
-  test('explicit reply/report permissions survive disabled V2 native tools', () => {
-    const agents = createAgents(
-      runtimeFor({
-        backgroundJobs: { mode: 'native' },
-        disabled_tools: ['task_reply', 'task_report'],
-        agents: {
-          orchestrator: { permission: { task_reply: 'ask' } },
-          explorer: { permission: { task_report: 'allow' } },
-        },
-      }),
-    );
-    expect(permissionsOf(agents, 'orchestrator').task_reply).toBe('ask');
-    expect(permissionsOf(agents, 'explorer').task_report).toBe('allow');
-  });
-
   test('interview defaults follow the feature gate and disabled command', () => {
     const interviewOff = createAgents(
       runtimeFor({ interview: { enabled: false } }),
@@ -1562,28 +1432,6 @@ describe('generated default permission availability', () => {
     expect(fixer.marketplace_manage).toBe('deny');
   });
 
-  test('explicit user entries survive unavailable defaults untouched', () => {
-    const agents = createAgents(
-      runtimeFor({
-        backgroundJobs: { mode: 'off' },
-        agents: {
-          orchestrator: { permission: { task_status: 'ask' } },
-          reviewer: {
-            model: 'test/reviewer',
-            permission: { task_cancel: 'ask', wait_for_user: 'ask' },
-          },
-        },
-      }),
-    );
-    const orchestrator = permissionsOf(agents, 'orchestrator');
-    expect(orchestrator.task_status).toBe('ask');
-    const reviewer = permissionsOf(agents, 'reviewer');
-    // A subagent's explicit non-primary stance keeps its forced deny: the
-    // runtime fences classify these controls by primary-ness.
-    expect(reviewer.task_cancel).toBe('ask');
-    expect(reviewer.wait_for_user).toBe('deny');
-  });
-
   test('disabled Slim AST tools drop factory allow grants but keep read-only denies', () => {
     const agents = createAgents(
       runtimeFor({
@@ -1616,19 +1464,6 @@ describe('generated default permission availability', () => {
     }
   });
 
-  test('explicit Slim AST permissions survive disabled tools', () => {
-    const agents = createAgents(
-      runtimeFor({
-        disabled_tools: ['ast_grep_search'],
-        council: councilConfig(),
-        agents: {
-          councillor: { permission: { ast_grep_search: 'allow' } },
-        },
-      }),
-    );
-    expect(permissionsOf(agents, 'councillor').ast_grep_search).toBe('allow');
-  });
-
   test('enabled generations keep the role permission stance', () => {
     const agents = createAgents(runtimeFor({ disabled_agents: [] }), {});
     const orchestrator = permissionsOf(agents, 'orchestrator');
@@ -1644,7 +1479,7 @@ describe('generated default permission availability', () => {
 test('council registers as a subagent, not a switchable primary', () => {
   const runtime = runtimeFor({ council: councilConfig() });
   const agents = createAgents(runtime);
-  const configs = getAgentConfigsFromDefinitions(runtime, agents) as Record<
+  const configs = getAgentConfigsFromDefinitions(agents) as Record<
     string,
     { mode?: string; hidden?: boolean }
   >;
@@ -2087,34 +1922,6 @@ describe('dynamic councillor shared overrides', () => {
       expect(view?.config.options).toEqual({ reasoningEffort: 'medium' });
       expect(view?.config.prompt).toBeUndefined();
     }
-  });
-
-  test('shared skills grant seat skills without widening read-only or task roles', () => {
-    const configs = getAgentConfigs(
-      runtimeFor({
-        council: CouncilConfigSchema.parse(seats),
-        agents: {
-          councillor: {
-            skills: ['simplify'],
-            permission: {
-              edit: 'allow',
-              task: { '*': 'allow', explorer: 'allow' },
-            },
-          },
-        },
-      }),
-    );
-    const permission = configs['councillor-alpha'].permission as Record<
-      string,
-      unknown
-    >;
-    expect(permission.skill).toMatchObject({ simplify: 'allow' });
-    expect(permission.read).toBe('allow');
-    expect(permission.edit).toBe('deny');
-    expect(permission.write).toBe('deny');
-    expect(permission.bash).toBe('deny');
-    expect(permission.task).toBe('deny');
-    expect(permission.glob).toBe('allow');
   });
 });
 
@@ -2700,6 +2507,25 @@ describe('disabled_agents', () => {
     );
   });
 
+  test('inference views skip prompt-file reads', () => {
+    const runtime = runtimeFor({
+      agents: {
+        oracle: { prompt: 'inline oracle prompt' },
+        reviewer: { model: 'openai/gpt-5.5', prompt: 'inline reviewer' },
+      },
+    });
+    const exists = spyOn(fs, 'existsSync');
+    const read = spyOn(fs, 'readFileSync');
+    try {
+      createAgentInferenceViews(runtime);
+      expect(exists).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      exists.mockRestore();
+      read.mockRestore();
+    }
+  });
+
   test('omitting the Slim primary leaves unpinned subagent models to the host', () => {
     const runtime = runtimeFor({
       disabled_agents: ['orchestrator'],
@@ -2791,97 +2617,6 @@ describe('observer agent', () => {
   });
 });
 
-describe('AgentOverrideConfigSchema permission validation', () => {
-  test('accepts object-form permission', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: { edit: 'deny', bash: 'ask' },
-    });
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.permission).toEqual({
-        edit: 'deny',
-        bash: 'ask',
-      });
-    }
-  });
-
-  test('accepts shorthand string permission', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: 'ask',
-    });
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.permission).toBe('ask');
-    }
-  });
-
-  test('rejects invalid action value', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: { edit: 'alow' },
-    });
-    expect(result.success).toBe(false);
-  });
-
-  test('rejects object value on action-only key', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: { webfetch: { '*': 'allow' } },
-    });
-    expect(result.success).toBe(false);
-  });
-
-  test('accepts unknown permission key (passthrough)', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: { custom_tool_name: 'ask' },
-    });
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(
-        (result.data.permission as Record<string, unknown>).custom_tool_name,
-      ).toBe('ask');
-    }
-  });
-
-  test('accepts pattern-based bash rule', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: {
-        bash: { 'git status*': 'allow', '*': 'ask' },
-      },
-    });
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.data.permission).toEqual({
-        bash: { 'git status*': 'allow', '*': 'ask' },
-      });
-    }
-  });
-
-  test('rejects invalid action in pattern map', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: {
-        bash: { 'git status*': 'alow' },
-      },
-    });
-    expect(result.success).toBe(false);
-  });
-
-  test('rejects array value for unknown permission key', () => {
-    const result = AgentOverrideConfigSchema.safeParse({
-      model: 'openai/gpt-5.5',
-      permission: {
-        custom_tool: ['foo', 'bar'],
-      },
-    });
-    expect(result.success).toBe(false);
-  });
-});
-
 describe('createAgents with malformed disabled_tools', () => {
   test('does not throw when disabled_tools is not an array', () => {
     const config: PluginConfig = {
@@ -2922,44 +2657,6 @@ describe('visual read instruction injection', () => {
     );
     expect(councillor?.config.permission).toMatchObject({ task: 'deny' });
   });
-
-  test('keeps direct visual reads without overriding delegation permissions', () => {
-    const guidance = 'Read visual files directly when you can.';
-    const config: PluginConfig = {
-      council: councilConfig(),
-      agents: { explorer: { permission: { task: 'deny' } } },
-    };
-    const enabled = createAgents(
-      runtimeFor({ ...config, disabled_agents: [] }),
-    );
-    const disabledSet = createAgents(
-      runtimeFor({ ...config, disabled_agents: ['observer'] }),
-    );
-    for (const name of ['explorer', 'oracle', 'designer', 'councillor-alpha']) {
-      const prompt = enabled.find((agent) => agent.name === name)?.config
-        .prompt;
-      const promptOff = disabledSet.find((agent) => agent.name === name)?.config
-        .prompt;
-      expect(promptOff).not.toContain(guidance);
-      expect(prompt).toContain(`${guidance}\n\n${TASK_REJECTION_INSTRUCTION}`);
-      expect(prompt?.replace(`\n\n${guidance}`, '')).toBe(promptOff);
-      expect(`${prompt}\n${promptOff}`).not.toContain('send @observer');
-    }
-    expect(permissionsOf(enabled, 'explorer').task).toBe('deny');
-    expect(permissionsOf(disabledSet, 'explorer').task).toBe('deny');
-    for (const name of ['oracle', 'designer', 'councillor-alpha']) {
-      expect(permissionsOf(enabled, name).task).toEqual({
-        '*': 'deny',
-        observer: 'allow',
-      });
-    }
-    // Non-advisory roles never gain the line.
-    for (const name of ['orchestrator', 'fixer', 'observer', 'council']) {
-      expect(
-        enabled.find((agent) => agent.name === name)?.config.prompt,
-      ).not.toContain(guidance);
-    }
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2995,10 +2692,9 @@ function instrumentRuntimeDerivations() {
   let arraysCalls = 0;
   RuntimeConfig.prototype.agents = function (
     this: RuntimeConfig,
-    defaultSkills: Parameters<RuntimeConfig['agents']>[0] = {},
   ): ReturnType<RuntimeConfig['agents']> {
     agentsCalls += 1;
-    return agentsMethod.call(this, defaultSkills);
+    return agentsMethod.call(this);
   };
   Object.defineProperty(RuntimeConfig.prototype, 'modelArrays', {
     configurable: true,
@@ -3042,7 +2738,7 @@ function runtimeForRoster(
 }
 
 describe('projection derivation budget', () => {
-  test('createAgents and the SDK projection derive agents() once each, independent of the roster', () => {
+  test('createAgents derives agents() once and the SDK projection reuses definitions, independent of the roster', () => {
     const countsFor = (rostered: boolean) => {
       const runtime = runtimeForRoster(
         rostered
@@ -3052,7 +2748,7 @@ describe('projection derivation budget', () => {
       const instrumented = instrumentRuntimeDerivations();
       try {
         const definitions = createAgents(runtime);
-        getAgentConfigsFromDefinitions(runtime, definitions);
+        getAgentConfigsFromDefinitions(definitions);
       } finally {
         instrumented.restore();
       }
@@ -3062,9 +2758,9 @@ describe('projection derivation budget', () => {
     const baseline = countsFor(false);
     const rostered = countsFor(true);
     expect(rostered).toEqual(baseline);
-    // Pin the constant budget: one merged-override derivation in
-    // createAgents, one in the SDK projection pass.
-    expect(baseline).toEqual({ agentsCalls: 2, arraysCalls: 0 });
+    // Pin the constant budget: the SDK projection reads the constructed
+    // definitions, so only createAgents derives the merged overrides.
+    expect(baseline).toEqual({ agentsCalls: 1, arraysCalls: 0 });
   });
 
   test('projectAgentRuntimeState derives modelArrays once per pass, independent of the roster', () => {
@@ -3078,7 +2774,6 @@ describe('projection derivation budget', () => {
       );
       const agentDefs = createAgents(runtime);
       const agentConfigs = getAgentConfigsFromDefinitions(
-        runtime,
         agentDefs,
       ) as unknown as Record<string, Record<string, unknown>>;
       let projection: AgentModelProjection | undefined;
@@ -3108,26 +2803,20 @@ describe('projection derivation budget', () => {
     expect(rostered.projection?.agentModels.fixer).toBe('provider/fix-a');
   });
 
-  test('SDK projection MCP lists equal fresh per-agent derivations (default and configured paths)', () => {
+  test('SDK projection never carries an MCP selector list', () => {
     const runtime = runtimeFor({
       agents: {
         'custom-analyst': {
           model: 'provider/analyst',
-          mcps: ['analyst-mcp'],
         },
       },
     });
     const agentDefs = createAgents(runtime);
     const configs = getAgentConfigsFromDefinitions(
-      runtime,
       agentDefs,
-    ) as unknown as Record<string, { mcps?: string[] }>;
+    ) as unknown as Record<string, Record<string, unknown>>;
     for (const definition of agentDefs) {
-      expect(configs[definition.name].mcps).toEqual(
-        getAgentMcpList(definition.name, runtime),
-      );
+      expect('mcps' in configs[definition.name]).toBe(false);
     }
-    // The hoisted record keeps the per-agent default table fallback.
-    expect(configs.oracle.mcps).toEqual([]);
   });
 });
