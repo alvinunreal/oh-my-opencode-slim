@@ -1763,6 +1763,60 @@ describe('ForegroundFallbackManager v2 retry hook', () => {
     expect(toastCall?.body?.message).toContain('openai');
   });
 
+  test('relay 404 "Resource not found" switches model through the v2 retry path without a provider-wide skip', async () => {
+    const manager = new ForegroundFallbackManager(
+      makeOptions({
+        chains: { oracle: ['relay/model-a', 'relay/model-b', 'other/model-c'] },
+        maxRetries: 0,
+      }),
+    );
+    const switchModel = mock(async () => {});
+    const retry = {
+      sessionID: 'sess-relay-404',
+      agent: 'oracle',
+      model: { providerID: 'relay', id: 'model-a' },
+      error: {
+        status: 404,
+        data: {
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      },
+      decision: { retry: false } as { retry: boolean; delay?: number },
+    };
+    await manager.handleV2Retry(retry, switchModel);
+
+    // Request scope: only the rejected model is skipped, the same relay's
+    // next model is still tried instead of silently jumping providers.
+    expect(switchModel).toHaveBeenCalledTimes(1);
+    expect(switchModel).toHaveBeenCalledWith('sess-relay-404', {
+      providerID: 'relay',
+      id: 'model-b',
+    });
+    expect(retry.decision.retry).toBe(true);
+  });
+
+  test('bare 404 "Not Found" does not switch models through the v2 retry path', async () => {
+    const manager = new ForegroundFallbackManager(
+      makeOptions({
+        chains: { oracle: ['relay/model-a', 'relay/model-b'] },
+        maxRetries: 0,
+      }),
+    );
+    const switchModel = mock(async () => {});
+    const retry = {
+      sessionID: 'sess-bare-404',
+      agent: 'oracle',
+      model: { providerID: 'relay', id: 'model-a' },
+      error: { status: 404, message: 'Not Found' },
+      decision: { retry: false },
+    };
+    await manager.handleV2Retry(retry, switchModel);
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(retry.decision.retry).toBe(false);
+  });
+
   test('falls back from an out-of-chain live model to the configured chain head', async () => {
     const manager = new ForegroundFallbackManager(
       makeOptions({
@@ -2967,6 +3021,51 @@ describe('isFailoverError', () => {
     expect(
       isFailoverError({ message: 'Model not found: custom/missing-model' }),
     ).toBe(true);
+  });
+
+  test('returns true for relay 404 "Resource not found" errors', () => {
+    // Issue #2045: relays answer a missing routed model with a bare 404
+    // whose body never mentions the word "model".
+    expect(
+      isFailoverError({
+        status: 404,
+        data: {
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isFailoverError({ statusCode: 404, message: 'Resource not found' }),
+    ).toBe(true);
+  });
+
+  test('matches relay 404 with status under data.response and message in the body', () => {
+    expect(
+      isFailoverError({
+        data: {
+          response: { status: 404 },
+          body: {
+            error: { message: 'Resource not found', type: 'not_found_error' },
+          },
+        },
+      }),
+    ).toBe(true);
+  });
+
+  test('matches "Resource not found" with trailing model detail', () => {
+    expect(
+      isFailoverError({
+        status: 404,
+        message: 'Resource not found: relay/model-a',
+      }),
+    ).toBe(true);
+  });
+
+  test('returns false for 404 or "Resource not found" without both signals', () => {
+    expect(isFailoverError({ status: 404, message: 'Not Found' })).toBe(false);
+    expect(isFailoverError({ message: 'Resource not found' })).toBe(false);
   });
 
   test('returns true for model unavailable error', () => {

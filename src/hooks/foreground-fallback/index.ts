@@ -487,6 +487,9 @@ function failoverScope(error: unknown): 'provider' | 'request' | undefined {
     statusCode === 410 ||
     statusCode === 421 ||
     statusCode === 451 ||
+    // Relays answer a missing routed model with a bare 404 "Resource not
+    // found". Gate on the status so unrelated "not found" text stays hard.
+    (statusCode === 404 && /\bresource not found\b/i.test(text)) ||
     REQUEST_ERROR_PATTERNS.some((pattern) => pattern.test(text))
   ) {
     return 'request';
