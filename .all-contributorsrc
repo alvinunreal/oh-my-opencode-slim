@@ -1415,6 +1415,87 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "Bel105",
+      "name": "Bel105",
+      "avatar_url": "https://avatars.githubusercontent.com/u/280348187?v=4",
+      "profile": "https://github.com/Bel105",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "arsalankhan786777",
+      "name": "Arsalan Khan",
+      "avatar_url": "https://avatars.githubusercontent.com/u/56648169?v=4",
+      "profile": "https://aghaz.pk/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "ehsan310",
+      "name": "Ehsan Golpayegani",
+      "avatar_url": "https://avatars.githubusercontent.com/u/9997552?v=4",
+      "profile": "https://github.com/ehsan310",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "sarankumar1325",
+      "name": "sarankumar",
+      "avatar_url": "https://avatars.githubusercontent.com/u/120080287?v=4",
+      "profile": "https://github.com/sarankumar1325",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "mccalpink",
+      "name": "Vadim Didenko",
+      "avatar_url": "https://avatars.githubusercontent.com/u/81862107?v=4",
+      "profile": "https://harnos.app/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "moamen-ui",
+      "name": "Moamen Abdulraouf",
+      "avatar_url": "https://avatars.githubusercontent.com/u/23304602?v=4",
+      "profile": "https://pinsay.dev/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "lumpenop",
+      "name": "LUMPEN",
+      "avatar_url": "https://avatars.githubusercontent.com/u/68418005?v=4",
+      "profile": "https://github.com/lumpenop",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "tannn86",
+      "name": "Nguyen Ngoc Tan",
+      "avatar_url": "https://avatars.githubusercontent.com/u/164230068?v=4",
+      "profile": "https://github.com/tannn86",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "tumbledseea",
+      "name": "Zhang Jing Bin",
+      "avatar_url": "https://avatars.githubusercontent.com/u/121598879?v=4",
+      "profile": "https://github.com/tumbledseea",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"

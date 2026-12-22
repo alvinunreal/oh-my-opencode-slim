@@ -819,8 +819,7 @@ Use this section as a map: start with installation, then jump to features, confi
   <p><sub>Every merged contribution leaves a mark on the realm.</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
-
-[![All Contributors](https://img.shields.io/badge/all_contributors-156-orange.svg?style=flat-square)](#contributors-)
+[![All Contributors](https://img.shields.io/badge/all_contributors-165-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>
 
@@ -1038,6 +1037,19 @@ Use this section as a map: start with installation, then jump to features, confi
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/vitornp"><img src="https://avatars.githubusercontent.com/u/1016814?v=4?s=100" width="100px;" alt="Vitor de Moraes"/><br /><sub><b>Vitor de Moraes</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=vitornp" title="Code">💻</a></td>
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/brixtonpham"><img src="https://avatars.githubusercontent.com/u/117471232?v=4?s=100" width="100px;" alt="Brixton Pham"/><br /><sub><b>Brixton Pham</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=brixtonpham" title="Code">💻</a></td>
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/LucasCarballo"><img src="https://avatars.githubusercontent.com/u/51387518?v=4?s=100" width="100px;" alt="Lucas Carballo"/><br /><sub><b>Lucas Carballo</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=LucasCarballo" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/Bel105"><img src="https://avatars.githubusercontent.com/u/280348187?v=4?s=100" width="100px;" alt="Bel105"/><br /><sub><b>Bel105</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=Bel105" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://aghaz.pk/"><img src="https://avatars.githubusercontent.com/u/56648169?v=4?s=100" width="100px;" alt="Arsalan Khan"/><br /><sub><b>Arsalan Khan</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=arsalankhan786777" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/ehsan310"><img src="https://avatars.githubusercontent.com/u/9997552?v=4?s=100" width="100px;" alt="Ehsan Golpayegani"/><br /><sub><b>Ehsan Golpayegani</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=ehsan310" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/sarankumar1325"><img src="https://avatars.githubusercontent.com/u/120080287?v=4?s=100" width="100px;" alt="sarankumar"/><br /><sub><b>sarankumar</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=sarankumar1325" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://harnos.app/"><img src="https://avatars.githubusercontent.com/u/81862107?v=4?s=100" width="100px;" alt="Vadim Didenko"/><br /><sub><b>Vadim Didenko</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=mccalpink" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://pinsay.dev/"><img src="https://avatars.githubusercontent.com/u/23304602?v=4?s=100" width="100px;" alt="Moamen Abdulraouf"/><br /><sub><b>Moamen Abdulraouf</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=moamen-ui" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/lumpenop"><img src="https://avatars.githubusercontent.com/u/68418005?v=4?s=100" width="100px;" alt="LUMPEN"/><br /><sub><b>LUMPEN</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=lumpenop" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/tannn86"><img src="https://avatars.githubusercontent.com/u/164230068?v=4?s=100" width="100px;" alt="Nguyen Ngoc Tan"/><br /><sub><b>Nguyen Ngoc Tan</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=tannn86" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/tumbledseea"><img src="https://avatars.githubusercontent.com/u/121598879?v=4?s=100" width="100px;" alt="Zhang Jing Bin"/><br /><sub><b>Zhang Jing Bin</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=tumbledseea" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

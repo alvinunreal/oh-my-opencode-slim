@@ -1,8 +1,7 @@
 name: Contributors
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [main, master]
   workflow_dispatch:
     inputs:
@@ -20,12 +19,12 @@ permissions:
   contents: write
   pull-requests: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   add-contributor:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.merged == true &&
-      github.event.pull_request.user.type != 'Bot')
     runs-on: ubuntu-latest
 
     steps:
@@ -33,23 +32,88 @@ jobs:
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.event.pull_request.base.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.ref_name }}
+
+      - name: Resolve contributors to add
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_LOGIN: ${{ inputs.login }}
+          INPUT_CONTRIBUTIONS: ${{ inputs.contributions }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "logins=$INPUT_LOGIN" >> "$GITHUB_OUTPUT"
+            echo "contributions=${INPUT_CONTRIBUTIONS:-code}" >> "$GITHUB_OUTPUT"
+            echo "has_updates=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          shas=$(jq -r '(.commits // [] | map(.id)) | if length > 0 then .[] else empty end' "$GITHUB_EVENT_PATH")
+          if [ -z "$shas" ]; then
+            shas="$GITHUB_SHA"
+          fi
+
+          existing=$(jq -r '.contributors[]? | select((.contributions // []) | index("code")) | .login | ascii_downcase' .all-contributorsrc)
+
+          candidates=()
+          while IFS= read -r sha; do
+            [ -n "$sha" ] || continue
+            pr_logins=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[] | select(.merged_at != null and .user.type != "Bot") | .user.login')
+            while IFS= read -r login; do
+              [ -n "$login" ] || continue
+              lower=$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')
+              if grep -Fxq "$lower" <<< "$existing"; then
+                continue
+              fi
+              seen=false
+              for c in "${candidates[@]+"${candidates[@]}"}"; do
+                if [ "$(printf '%s' "$c" | tr '[:upper:]' '[:lower:]')" = "$lower" ]; then
+                  seen=true
+                  break
+                fi
+              done
+              if [ "$seen" = false ]; then
+                candidates+=("$login")
+              fi
+            done <<< "$pr_logins"
+          done <<< "$shas"
+
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "has_updates=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "logins=${candidates[*]}" >> "$GITHUB_OUTPUT"
+          echo "contributions=code" >> "$GITHUB_OUTPUT"
+          echo "has_updates=true" >> "$GITHUB_OUTPUT"
 
       - name: Setup Bun
+        if: steps.resolve.outputs.has_updates == 'true'
         uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
+        if: steps.resolve.outputs.has_updates == 'true'
         run: bun ci
 
       - name: Add contributor
+        if: steps.resolve.outputs.has_updates == 'true'
         env:
-          CONTRIBUTOR_LOGIN: ${{ github.event_name == 'workflow_dispatch' && inputs.login || github.event.pull_request.user.login }}
-          CONTRIBUTION_TYPES: ${{ github.event_name == 'workflow_dispatch' && inputs.contributions || 'code' }}
-        run: bunx all-contributors add "$CONTRIBUTOR_LOGIN" "$CONTRIBUTION_TYPES"
+          PRIVATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONTRIBUTOR_LOGINS: ${{ steps.resolve.outputs.logins }}
+          CONTRIBUTION_TYPES: ${{ steps.resolve.outputs.contributions }}
+        run: |
+          set -euo pipefail
+          for login in $CONTRIBUTOR_LOGINS; do
+            bunx all-contributors add "$login" "$CONTRIBUTION_TYPES"
+          done
 
       - name: Commit contributors update
+        if: steps.resolve.outputs.has_updates == 'true'
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "docs: update contributors [skip ci]"
           file_pattern: ".all-contributorsrc README.md"
-          branch: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.event.pull_request.base.ref }}
+          branch: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.ref_name }}
