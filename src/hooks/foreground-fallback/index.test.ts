@@ -1509,6 +1509,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
       };
     };
     const resume = await observe('root');
+    manager.observeExternalPromptIntent('root', 'queued-before-terminal');
     await manager.handleEvent({ type: 'session.step.failed', data });
     expect(synthetic).not.toHaveBeenCalled();
     expect(store.size).toBe(0);
@@ -1773,7 +1774,7 @@ describe('ForegroundFallbackManager v2 content-filter refusal', () => {
     const outcome = refuse(manager, failed('epoch'));
     await entered.promise;
     expect(switchModel).toHaveBeenCalledTimes(1);
-    manager.noteV2Prompt('epoch');
+    manager.observeExternalPromptIntent('epoch', 'queued-during-switch');
     pending.resolve();
     await outcome;
     expect(manager.getActiveFallback('epoch')?.model).toBe('test/b');

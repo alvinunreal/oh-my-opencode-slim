@@ -2711,6 +2711,7 @@ describe('createV2Setup e2e', () => {
       expect(await harness.balance()).toBeUndefined();
       child.model = original;
       await harness.primary(childID);
+      await harness.admit(childID, 'queued-before-retry');
       expect(await harness.retry({ error: finish, attempt: 2 })).toEqual({
         retry: true,
         delay: 0,
@@ -2903,6 +2904,7 @@ describe('createV2Setup e2e', () => {
       await harness.primary(childID, effective);
       for (const attempt of [4, 5]) {
         expect(await retry(attempt)).toEqual({ retry: true, delay: 0 });
+        await harness.admit(childID, `queued-before-confirmation-${attempt}`);
         const request = await harness.confirm(
           childID,
           attempt,
@@ -3007,7 +3009,7 @@ describe('createV2Setup e2e', () => {
   test('the child descends when the host ends a step without asking for another retry', async () => {
     const harness = await prepareExplicitFallbackHarness(true, undefined, 10);
     try {
-      const { childID, identities, history, events, ctx } = harness;
+      const { childID, identities, history, events, ctx, admit } = harness;
       const admitted = Promise.withResolvers<unknown>();
       ctx.session.synthetic = async (input) => {
         admitted.resolve(input);
@@ -3070,6 +3072,9 @@ describe('createV2Setup e2e', () => {
         },
       ]);
       events.push({ type: 'session.step.started', data: step });
+      await events.drained();
+      // Preparing another prompt doesn't deliver it or rebuild this request.
+      await admit(childID, 'queued-input');
       events.push({ type: 'session.step.failed', data: { ...step, error } });
       events.push({
         type: 'session.execution.failed',
@@ -3083,6 +3088,55 @@ describe('createV2Setup e2e', () => {
         resume: true,
       });
       expect(await harness.balance()).toMatchObject({ used: 2 });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('an ordinary child terminal can descend without a prior retry, but needs the failed assistant', async () => {
+    const harness = await prepareExplicitFallbackHarness(false);
+    try {
+      const { childID, identities, history, events } = harness;
+      const { agent, model } = identities.get(childID);
+      const error = { type: 'provider.internal', message: 'Bad Gateway' };
+      const fail = async (id: string, failedID: string) => {
+        await harness.primary(childID);
+        events.push({
+          type: 'session.execution.started',
+          data: { sessionID: childID },
+        });
+        events.push({
+          type: 'session.step.started',
+          data: { sessionID: childID, assistantMessageID: id, agent, model },
+        });
+        events.push({
+          type: 'session.step.failed',
+          data: { sessionID: childID, assistantMessageID: failedID, error },
+        });
+        events.push({
+          type: 'session.execution.failed',
+          data: { sessionID: childID, error },
+        });
+        await events.drained();
+      };
+      await fail('current', 'stale');
+      expect(harness.switches).toEqual([]);
+      history.set(childID, [
+        { type: 'assistant', id: 'older', agent, model, error },
+      ]);
+      await fail('unconfirmed', 'unconfirmed');
+      expect(harness.switches).toEqual([]);
+
+      history.set(childID, [
+        { type: 'assistant', id: 'terminal', agent, model, error },
+      ]);
+      await fail('terminal', 'terminal');
+      expect(harness.switches).toEqual([
+        {
+          sessionID: childID,
+          model: { providerID: 'p', id: 'model', variant: 'low' },
+        },
+      ]);
     } finally {
       await harness.dispose();
     }
@@ -7582,9 +7636,14 @@ describe('createV2Setup e2e', () => {
       );
       ctx.session.get = originalSessionGet;
 
-      // 6. Because admission failed, message.updated was never emitted and retry budget was NOT reset.
-      // Subsequent actual retry must SWITCH to fallback model rather than re-absorbing a fresh budget.
+      // 6. The next request fails after a queued prompt is prepared but not
+      // delivered. Its retry can still descend without resetting the budget.
       await primary();
+      await promptHook({
+        sessionID: sid,
+        messageID: 'msg_prompt_queued',
+        prompt: { text: 'queued external prompt' },
+      });
       const subsequentDecision = { retry: true, delay: 500 };
       const subsequentEvent = { ...request, decision: subsequentDecision };
       await retryHook(subsequentEvent);
