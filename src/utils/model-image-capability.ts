@@ -13,6 +13,7 @@
  */
 
 import { withTimeout } from './session';
+import type { TimerSeam } from './timer-seam';
 
 /** In-process registry lookups are fast; anything slower is unknown. */
 const CATALOG_LOOKUP_TIMEOUT_MS = 2_000;
@@ -24,9 +25,9 @@ export interface ModelImageCapabilityRef {
 }
 
 export interface ModelImageCapabilityCache {
-  /** Resolved catalog, or `null` after a failed fetch (unknown — callers
-   *  keep their default). `modelExistsInCatalog` drops the memo on failure
-   *  instead, so stale-pin checks retry on the next capture. */
+  /** Resolved catalog, or `null` after a failed or timed-out image lookup
+   *  (unknown — callers keep their default). `modelExistsInCatalog` drops
+   *  the memo on failure instead, so stale-pin checks retry on the next capture. */
   promise?: Promise<ImageCatalog | null>;
 }
 
@@ -37,6 +38,8 @@ export interface ModelImageCapabilityDeps {
   };
   /** Caller-owned cache slot; each plugin generation passes a fresh one. */
   readonly cache: ModelImageCapabilityCache;
+  /** Image-capability lookup deadline; defaults to platform timers. */
+  readonly timers?: TimerSeam;
 }
 
 type ImageCatalog = ReadonlyMap<
@@ -97,16 +100,16 @@ export async function modelAcceptsImageInput(
   deps: ModelImageCapabilityDeps,
 ): Promise<boolean | undefined> {
   if (!deps.modelDomain?.list) return undefined;
-  try {
-    deps.cache.promise ??= fetchCatalog(deps);
-    return (await deps.cache.promise)?.get(ref.providerID)?.get(ref.id);
-  } catch {
-    // A failed fetch is cached as unknown for the rest of the generation
-    // (no per-request retry); the config hook drops the promise so config
-    // changes retry.
-    deps.cache.promise = Promise.resolve(null);
-    return undefined;
-  }
+  // Cache the bounded outcome, including unknown, so concurrent and later
+  // requests share one fetch/deadline. Never mutate the slot after awaiting:
+  // a config reset may already have installed a newer catalog promise.
+  deps.cache.promise ??= withTimeout(
+    fetchCatalog(deps),
+    CATALOG_LOOKUP_TIMEOUT_MS,
+    'model catalog lookup timed out',
+    deps.timers,
+  ).catch(() => null);
+  return (await deps.cache.promise)?.get(ref.providerID)?.get(ref.id);
 }
 
 /**

@@ -41,14 +41,6 @@ function pathIsSymlink(target: string): boolean {
   }
 }
 
-function isRegularFile(target: string): boolean {
-  try {
-    return lstatSync(target).isFile();
-  } catch {
-    return false;
-  }
-}
-
 function isUnsafeOpencodeGitignorePath(workDir: string): boolean {
   return (
     pathIsSymlink(opencodeDirPath(workDir)) ||
@@ -130,21 +122,16 @@ function writeUniqueFile(
 
   const MAX_ATTEMPTS = 1000;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    // Never treat a symlink as an already-saved image and never write through
-    // it. Advance to the next collision name instead.
-    if (pathIsSymlink(candidate)) {
-      counter += 1;
-      candidate = join(dir, `${base}-${counter}${ext}`);
-      continue;
+    let entry: ReturnType<typeof lstatSync> | undefined;
+    try {
+      entry = lstatSync(candidate);
+    } catch {
+      // The exclusive create below handles missing or unreadable candidates.
     }
-
-    // Existing regular file at this content-addressed name: reuse the path.
-    // A non-file entry (directory, fifo, ...) squatting on the name is not a
-    // saved image; advance to the next collision name instead of reusing it.
-    if (existsSync(candidate)) {
-      if (isRegularFile(candidate)) {
-        return candidate;
-      }
+    if (entry) {
+      // lstat never follows symlinks. Only a regular file is a durable memo;
+      // symlinks and other non-file entries advance to a collision suffix.
+      if (entry.isFile()) return candidate;
       counter += 1;
       candidate = join(dir, `${base}-${counter}${ext}`);
       continue;

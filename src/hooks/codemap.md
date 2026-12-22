@@ -117,7 +117,10 @@ harness mirrors this wiring.
 - **Cache safety**: all injection goes through the tagged/volatile helpers to
   preserve provider prompt-cache prefixes.
 - **Image assets**: auto-routed attachments persist under `.opencode/images/`
-  until the user removes them explicitly; no cleanup timer deletes them.
+  until the user removes them explicitly; no cleanup timer deletes them. Warm
+  content-addressed candidates reuse one `lstat` result (no candidate existence
+  check or rewrite), while fresh historical replays still decode/hash each image.
+  Parent/session symlink guards, exclusive creation and fail-open behavior remain.
 - **Runtime status**: reconciliation runs on timers, not per-event.
 - **Bounded state**: cache monitor and wake gate cap tracked sessions; idle
   reconciliation uses per-session tokens to invalidate stale timers.

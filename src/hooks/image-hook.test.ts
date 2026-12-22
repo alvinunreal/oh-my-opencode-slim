@@ -480,17 +480,80 @@ describe('processImageAttachments routing', () => {
     expect(logMessages.at(-1)).toContain('retained inline');
   });
 
-  it('reuses the content-addressed file without creating a duplicate', () => {
+  it('reuses warm files with one candidate lstat per historical image on fresh replays', async () => {
     const { workDir, saveDir } = makeTestDir('dedup');
-    const first = makeUserMsg([IMG]);
-    const second = makeUserMsg([IMG]);
+    const history = Array.from({ length: 4 }, (_, index) => ({
+      info: { role: 'user', sessionID: 's1', id: `historical-${index}` },
+      parts: [{ ...IMG, filename: `shot-${index}.png` }],
+    }));
+    const durableHistory = JSON.stringify(history);
+    const warm: MessageWithParts[] = JSON.parse(durableHistory);
+    processAuto(warm, workDir);
+    const historicalBytes = JSON.stringify(warm);
+    const candidates = new Set(
+      history.map((_, index) =>
+        path.join(saveDir, 's1', `shot-${index}-${IMG_HASH}.png`),
+      ),
+    );
+    expect(savedFiles(saveDir).sort()).toEqual([...candidates].sort());
+    for (const [index, message] of warm.entries()) {
+      expect(nudgeText(message)).toBe(
+        `[Image saved to:\n- ${path.join(saveDir, 's1', `shot-${index}-${IMG_HASH}.png`)}\nDelegate to @observer.]`,
+      );
+    }
 
-    processAuto([first], workDir);
-    processAuto([second], workDir);
+    const fs = await import('node:fs');
+    const lstat = spyOn(fs, 'lstatSync');
+    const exists = spyOn(fs, 'existsSync');
+    const write = spyOn(fs, 'writeFileSync');
+    try {
+      const laterTurns: MessageWithParts[] = [];
+      for (let replay = 1; replay <= 3; replay++) {
+        laterTurns.push(
+          {
+            info: { role: 'assistant', sessionID: 's1' },
+            parts: [{ type: 'text', text: `Earlier response ${replay}` }],
+          },
+          makeUserMsg([{ type: 'text', text: `Follow-up ${replay}` }]),
+        );
+        // Host replay creates fresh objects; identity memoization cannot help.
+        const messages: MessageWithParts[] = [
+          ...JSON.parse(durableHistory),
+          ...structuredClone(laterTurns),
+        ];
+        processAuto(messages, workDir);
 
-    const files = savedFiles(saveDir);
-    expect(files).toHaveLength(1);
-    expect(nudgeText(second)).toContain(path.basename(files[0] as string));
+        expect(JSON.stringify(messages.slice(0, history.length))).toBe(
+          historicalBytes,
+        );
+        expect(messages.slice(history.length)).toEqual(laterTurns);
+        // Candidate-only counts exclude the unchanged parent/session guards
+        // and .gitignore checks. Previously: 2H lstat + H exists per replay;
+        // now: H lstat. Full image decoding and hashing still run H times.
+        const imagesVisited = replay * history.length;
+        expect(
+          lstat.mock.calls.filter(([target]) => candidates.has(String(target))),
+        ).toHaveLength(imagesVisited);
+        expect(
+          exists.mock.calls.filter(([target]) =>
+            candidates.has(String(target)),
+          ),
+        ).toHaveLength(0);
+        expect(
+          write.mock.calls.filter(([target]) => candidates.has(String(target))),
+        ).toHaveLength(0);
+      }
+    } finally {
+      lstat.mockRestore();
+      exists.mockRestore();
+      write.mockRestore();
+    }
+
+    expect(savedFiles(saveDir).sort()).toEqual([...candidates].sort());
+    for (const candidate of candidates) {
+      expect(readFileSync(candidate)).toEqual(IMG_BYTES);
+    }
+    expect(JSON.stringify(history)).toBe(durableHistory);
   });
 
   it('restores the images gitignore rule when only reused images are saved', () => {

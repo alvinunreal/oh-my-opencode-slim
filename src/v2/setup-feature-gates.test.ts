@@ -758,6 +758,106 @@ describe('v2 setup feature gates', () => {
     20_000,
   );
 
+  test('context image relay bounds a stalled model list and reuses cached unknown', async () => {
+    await writeProjectConfig({
+      backgroundJobs: { mode: 'off' },
+      sessionPresetRouting: false,
+      tui: false,
+      liveConfigRefresh: false,
+      companion: { enabled: false },
+      marketplace: { enabled: false },
+      interview: { enabled: false },
+      disabled_agents: [
+        'orchestrator',
+        'explorer',
+        'oracle',
+        'designer',
+        'fixer',
+      ],
+      disabled_hooks: DISABLED_HOOKS_VALUES,
+      disabled_commands: ['deepwork', 'reflect'],
+      disabled_tools: [
+        'webfetch',
+        'ast_grep_search',
+        'ast_grep_replace',
+        'acp_run',
+      ],
+      image_routing: 'auto',
+    });
+    const { ctx, contextHooks } = makeCtx(projectDir);
+    const catalog = Promise.withResolvers<unknown>();
+    let listCalls = 0;
+    Object.assign(ctx, {
+      model: {
+        list: () => {
+          listCalls += 1;
+          return catalog.promise;
+        },
+      },
+    });
+    const sessionID = 'ses_image_catalog_deadline';
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const imageDir = path.join(projectDir, '.opencode', 'images', sessionID);
+    const request = (name: string): V2SessionContextEvent => ({
+      sessionID,
+      agent: 'build',
+      model: { providerID: 'test', id: 'primary' },
+      system: [],
+      tools: {},
+      messages: [
+        {
+          id: `msg_image_${name}`,
+          role: 'user',
+          content: [
+            {
+              type: 'image',
+              filename: `${name}.png`,
+              url: `data:image/png;base64,${png.toString('base64')}`,
+            },
+          ],
+        },
+      ],
+    });
+
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      expect(contextHooks).toHaveLength(1);
+      const context = contextHooks[0];
+      if (!context) throw new Error('session:context hook not captured');
+      expect(listCalls).toBe(0);
+
+      // Rare real-deadline integration: the production context call exposes
+      // no timer seam. Await the operation itself, not a guessed sleep.
+      for (const [index, name] of ['first', 'second'].entries()) {
+        const event = request(name);
+        const started = performance.now();
+        await context(event as never);
+        const elapsed = performance.now() - started;
+        if (index === 0) expect(elapsed).toBeGreaterThanOrEqual(2_000);
+        expect(listCalls).toBe(1);
+
+        const files = fs.readdirSync(imageDir);
+        expect(files).toHaveLength(index + 1);
+        const file = files.find((filename) => filename.startsWith(`${name}-`));
+        if (!file) throw new Error(`Image ${name} was not persisted`);
+        const savedPath = path.join(imageDir, file);
+        expect(fs.readFileSync(savedPath)).toEqual(png);
+        expect(event.messages[0]?.content).toEqual([
+          {
+            type: 'text',
+            text: `[Image saved to:\n- ${savedPath}\nDelegate to @observer.]`,
+          },
+        ]);
+      }
+    } finally {
+      catalog.resolve({ data: [] });
+      await cleanup();
+    }
+  }, 10_000);
+
   test('Council recovers from a catalog failure without sending an unshaped request', async () => {
     await writeProjectConfig({
       backgroundJobs: { mode: 'off' },
