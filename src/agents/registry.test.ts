@@ -2533,6 +2533,121 @@ describe('nested-dispatch permission stance', () => {
     }
   });
 
+  test('disabled Observer identity stays reserved from Marketplace package names', () => {
+    const runtime = runtimeFor({ disabled_agents: ['observer'] });
+    expect(() =>
+      build(
+        runtime,
+        { mcp: { 'host-mcp': { type: 'local' } } },
+        marketplaceOptions(
+          ['team/observer-collision'],
+          marketplaceStore({
+            'team/observer-collision': marketplacePackage(
+              'team/observer-collision',
+              { agentName: 'observer' },
+            ),
+          }),
+        ),
+      ),
+    ).toThrow(/collision/i);
+  });
+
+  test('unsafe or reserved host Observer display names cannot broaden a generated grant', () => {
+    for (const displayName of ['*', 'observer', 'explorer', 'explore']) {
+      const runtime = runtimeFor({ disabled_agents: [] });
+      expect(() =>
+        build(runtime, { agent: { observer: { displayName } } }),
+      ).toThrow('conflicts with an agent name or alias');
+    }
+    const registry = build(runtimeFor({ disabled_agents: [] }), {
+      agent: { observer: { displayName: 'vision' } },
+    });
+    expect(registry.identities.observer).toBe('vision');
+  });
+
+  test('host Observer display name cannot claim another host agent identity', () => {
+    const runtime = runtimeFor({ disabled_agents: [] });
+    expect(() =>
+      build(runtime, {
+        agent: {
+          observer: { displayName: 'vision' },
+          vision: { mode: 'subagent' },
+        },
+      }),
+    ).toThrow('conflicts with an agent name or alias');
+  });
+
+  test.each(['original', 'reversed'] as const)(
+    'host Observer alias uses finalized display overrides in %s definition order',
+    (order) => {
+      const runtime = runtimeFor({
+        disabled_agents: [],
+        agents: {
+          inspector: { model: 'provider/inspector', displayName: 'vision' },
+        },
+      });
+      const definitions = createAgents(runtime);
+      const registry = buildResolvedAgentRegistry(runtime, {
+        definitions:
+          order === 'reversed' ? [...definitions].reverse() : definitions,
+        hostSnapshot: {
+          agent: {
+            observer: { displayName: 'vision' },
+            inspector: { displayName: 'custom-eye' },
+          },
+        },
+      });
+
+      expect(registry.identities).toMatchObject({
+        observer: 'vision',
+        inspector: 'custom-eye',
+      });
+      for (const configs of [
+        registry.finalAgentConfig,
+        registry.getSdkAgentProjection(),
+      ]) {
+        expect(configs.vision).toMatchObject({ displayName: 'vision' });
+        expect(configs['custom-eye']).toMatchObject({
+          displayName: 'custom-eye',
+          model: 'provider/inspector',
+        });
+        expect(configs.oracle.permission.task).toEqual({
+          '*': 'deny',
+          vision: 'allow',
+        });
+      }
+      expect(registry.nativePolicies.oracle.decide('subagent', 'vision')).toBe(
+        'allow',
+      );
+      for (const target of ['observer', 'inspector', 'custom-eye']) {
+        expect(registry.nativePolicies.oracle.decide('subagent', target)).toBe(
+          'deny',
+        );
+      }
+    },
+  );
+
+  test.each(['original', 'reversed'] as const)(
+    'host Observer alias cannot claim an aliased custom canonical name in %s definition order',
+    (order) => {
+      const runtime = runtimeFor({
+        disabled_agents: [],
+        agents: {
+          vision: { model: 'provider/custom', displayName: 'custom-eye' },
+        },
+      });
+      const definitions = createAgents(runtime);
+
+      expect(() =>
+        buildResolvedAgentRegistry(runtime, {
+          definitions:
+            order === 'reversed' ? [...definitions].reverse() : definitions,
+          hostSnapshot: { agent: { observer: { displayName: 'vision' } } },
+        }),
+      ).toThrow('conflicts with an agent name or alias');
+    },
+  );
+
   test('an absent Observer definition removes only the generated grant', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
     const definitions = createAgents(runtime).filter(

@@ -3,6 +3,7 @@ import { getSkillPermissionsForAgent } from '../cli/skills';
 import {
   AGENT_ALIASES,
   type AgentOverrideConfig,
+  ALL_AGENT_NAMES,
   loadAgentPrompt,
 } from '../config';
 import { DEFAULT_AGENT_MCPS } from '../config/agent-mcps';
@@ -665,12 +666,49 @@ export function buildResolvedAgentRegistry(
       definition.displayName = hostDisplayName;
     }
   }
+  // Validate against the finalized aliases, never a partial host-override pass.
+  const observer = definitions.find(({ name }) => name === 'observer');
+  const hostObserverDisplayName = ownValue(host.agent, 'observer')?.displayName;
+  if (observer && typeof hostObserverDisplayName === 'string') {
+    const normalized = normalizeAgentName(hostObserverDisplayName);
+    const key = normalized.toLowerCase();
+    const conflictsWithIdentity =
+      (ALL_AGENT_NAMES as readonly string[]).some(
+        (name) => name.toLowerCase() === key,
+      ) ||
+      Object.entries(AGENT_ALIASES).some(
+        ([alias, canonical]) =>
+          alias.toLowerCase() === key || canonical.toLowerCase() === key,
+      ) ||
+      Object.entries(host.agent ?? {}).some(([name, config]) => {
+        if (name === 'observer') return false;
+        return (
+          normalizeAgentName(name).toLowerCase() === key ||
+          (typeof config.displayName === 'string' &&
+            normalizeAgentName(config.displayName).toLowerCase() === key)
+        );
+      }) ||
+      definitions.some(
+        (other) =>
+          other !== observer &&
+          (normalizeAgentName(other.name).toLowerCase() === key ||
+            (typeof other.displayName === 'string' &&
+              normalizeAgentName(other.displayName).toLowerCase() === key)),
+      );
+    if (!/^[a-z][a-z0-9_-]*$/i.test(normalized) || conflictsWithIdentity) {
+      throw new Error(
+        `displayName '${normalized}' conflicts with an agent name or alias`,
+      );
+    }
+    observer.displayName = normalized;
+  }
   const marketplaceMetadata = new Map<string, MarketplaceAgentMetadata>();
   let marketplacePackages: MarketplaceLivePackage[] = [];
   let marketplaceRequiredDependencies: MarketplaceDependencyRequirements[] = [];
   if (options.marketplace?.selectedPackageIds.length) {
     const customOwnerNames = new Set(runtime.customAgentNames);
     const reservedAgentNames = new Set<string>([
+      ...(ALL_AGENT_NAMES as readonly string[]),
       ...Object.keys(AGENT_ALIASES),
       ...Object.values(AGENT_ALIASES),
       ...definitions.flatMap((definition) => [
@@ -787,6 +825,7 @@ export function buildResolvedAgentRegistry(
       return agent;
     });
     const reservedIdentityEntries: Array<{ name: string; owner?: string }> = [
+      ...(ALL_AGENT_NAMES as readonly string[]).map((name) => ({ name })),
       ...[...Object.keys(AGENT_ALIASES), ...Object.values(AGENT_ALIASES)].map(
         (name) => ({ name }),
       ),
