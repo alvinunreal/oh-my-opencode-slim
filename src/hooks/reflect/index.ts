@@ -1,3 +1,4 @@
+import { createInternalAgentTextPart } from '../../utils/internal-initiator';
 import { registerCommandHook } from '../command-hook-utils';
 
 const COMMAND_NAME = 'reflect';
@@ -45,7 +46,9 @@ function activationPrompt(
   ].join('\n');
 }
 
-export function createReflectCommandHook(): {
+export function createReflectCommandHook(
+  isSkillAvailable: () => Promise<boolean>,
+): {
   registerCommand: (config: Record<string, unknown>) => void;
   handleCommandExecuteBefore: (
     input: { command: string; sessionID: string; arguments: string },
@@ -66,16 +69,32 @@ export function createReflectCommandHook(): {
 
     handleCommandExecuteBefore: async (input, output) => {
       if (input.command !== COMMAND_NAME || !shouldHandleCommand) return;
+      if (!(await isSkillAvailable())) {
+        const attachments = output.parts.filter((part) => part.type !== 'text');
+        output.parts.length = 0;
+        output.parts.push(
+          createInternalAgentTextPart(
+            'Tell the user that /reflect cannot run because no reflect Skill is available in OpenCode. Check Skill installation and native skill.use policies, or use disabled_commands to hide the command.',
+          ),
+          ...attachments,
+        );
+        return;
+      }
 
       const args = input.arguments.trim();
-      const isSessionMode = args.includes('--sessions');
-      const lastMatch = args.match(/--last\s+(\d+)/);
-      const last = lastMatch ? Math.min(parseInt(lastMatch[1], 10), 100) : 50;
+      // Flags count only as whole tokens: a focus that merely mentions a
+      // flag-like substring (e.g. `my--sessions-notes`) must stay focus
+      // text, not switch modes or lose characters.
+      const isSessionMode = /(?:^|\s)--sessions(?=\s|$)/.test(args);
+      const lastMatch = args.match(/(?:^|\s)--last\s+(\d+)(?=\s|$)/);
+      const last = lastMatch
+        ? Math.min(Math.max(parseInt(lastMatch[1], 10), 1), 100)
+        : 50;
 
       // Remove flags from focus text
       const focus = args
-        .replace(/--sessions/g, '')
-        .replace(/--last\s+\d+/g, '')
+        .replace(/(?:^|\s)--sessions(?=\s|$)/g, ' ')
+        .replace(/(?:^|\s)--last\s+\d+(?=\s|$)/g, ' ')
         .trim();
 
       const attachments = output.parts.filter((part) => part.type !== 'text');

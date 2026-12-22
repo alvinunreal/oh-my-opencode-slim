@@ -258,7 +258,7 @@ test('preset lookup uses runtime model inheritance rules across all layers', () 
   expect(presets.fromUser).toEqual(runtimePresets?.fromUser);
 });
 
-test('repairs user preset MCPs in the catalog without rewriting the file', () => {
+test('effective preset reads drop stale selector fields without rewriting the file', () => {
   const projectDir = path.join(tempDir, 'project');
   const userPath = path.join(
     tempDir,
@@ -278,7 +278,7 @@ test('repairs user preset MCPs in the catalog without rewriting the file', () =>
       preset: 'legacy',
       presets: {
         legacy: {
-          librarian: { mcps: ['context7', 'gh_grep'] },
+          librarian: { mcps: ['context7', 'gh_grep'], skills: ['codemap'] },
           explorer: { mcps: [] },
         },
       },
@@ -287,37 +287,43 @@ test('repairs user preset MCPs in the catalog without rewriting the file', () =>
   fs.writeFileSync(
     projectPath,
     JSON.stringify({
-      presets: { legacy: { oracle: { model: 'test/project' } } },
+      presets: {
+        legacy: { oracle: { model: 'test/project', mcps: ['context7'] } },
+      },
     }),
   );
   const originalBytes = fs.readFileSync(userPath);
 
   const catalog = getAllConfiguredPresets(projectDir);
   const runtime = loadPluginConfig(projectDir, { silent: true });
-  const inherited = ['context7', 'gh_grep'];
-  expect(resolvePreset('legacy', catalog).explorer?.mcps).toEqual(inherited);
-  expect(runtime.presets?.legacy?.explorer?.mcps).toEqual(inherited);
-  expect(getEditablePreset(projectDir, 'legacy').agents.explorer?.mcps).toEqual(
-    [],
-  );
+  expect(resolvePreset('legacy', catalog).explorer).toEqual({});
+  expect(resolvePreset('legacy', catalog).oracle).toEqual({
+    model: 'test/project',
+  });
+  expect(runtime.presets?.legacy?.explorer).toEqual({});
+  expect(runtime.presets?.legacy?.oracle).toEqual({
+    model: 'test/project',
+  });
+  expect(getEditablePreset(projectDir, 'legacy').agents.explorer).toEqual({});
   expect(fs.readFileSync(userPath)).toEqual(originalBytes);
 
-  // A closer explicit explorer.mcps still overrides the repaired user layer.
+  // A closer project layer still merges over the sanitized user layer.
   fs.writeFileSync(
     projectPath,
-    JSON.stringify({ presets: { legacy: { explorer: { mcps: [] } } } }),
+    JSON.stringify({
+      presets: { legacy: { explorer: { model: 'test/explorer' } } },
+    }),
   );
   expect(
-    resolvePreset('legacy', getAllConfiguredPresets(projectDir)).explorer?.mcps,
-  ).toEqual([]);
-  expect(
-    loadPluginConfig(projectDir, { silent: true }).agents?.explorer?.mcps,
-  ).toEqual([]);
+    resolvePreset('legacy', getAllConfiguredPresets(projectDir)).explorer,
+  ).toEqual({
+    model: 'test/explorer',
+  });
   expect(fs.readFileSync(userPath)).toEqual(originalBytes);
 });
 
 describe('switchPresetOnDisk', () => {
-  test('global-scope summary inherits repaired legacy MCPs', () => {
+  test('global-scope summary reports resolved model overrides', () => {
     const projectDir = path.join(tempDir, 'project');
     const userPath = path.join(
       tempDir,
@@ -330,8 +336,7 @@ describe('switchPresetOnDisk', () => {
       JSON.stringify({
         presets: {
           legacy: {
-            librarian: { mcps: ['context7', 'gh_grep'] },
-            explorer: { mcps: [] },
+            explorer: { model: 'test/explorer', variant: 'high' },
           },
         },
       }),
@@ -345,7 +350,9 @@ describe('switchPresetOnDisk', () => {
     );
 
     expect(result.ok).toBe(true);
-    expect(result.summary).toContain('explorer → mcps: context7,gh_grep');
+    expect(result.summary).toContain(
+      'explorer → model: test/explorer → variant: high',
+    );
   });
 
   test('returns a not-found result for an unknown preset', () => {
@@ -1073,7 +1080,7 @@ describe('switchPresetOnDisk', () => {
     }
   });
 
-  test('applies preset with only non-model fields (inheritModelFrom, skills, permission)', () => {
+  test('applies preset with only non-model fields (inheritModelFrom, prompt)', () => {
     const configDir = path.join(tempDir, 'opencode-config');
     fs.mkdirSync(configDir, { recursive: true });
     process.env.OPENCODE_CONFIG_DIR = configDir;
@@ -1084,23 +1091,21 @@ describe('switchPresetOnDisk', () => {
 
     const config: PluginConfig = {
       presets: {
-        skillsOnly: {
+        nonModel: {
           orchestrator: {
             inheritModelFrom: 'oracle',
-            skills: ['code-review'],
-            permission: 'read',
+            prompt: 'Stay concise.',
           },
         },
       },
     };
 
-    const result = switchPresetOnDisk(tempDir, 'skillsOnly', config);
+    const result = switchPresetOnDisk(tempDir, 'nonModel', config);
 
     expect(result.ok).toBe(true);
     expect(result.summary.length).toBeGreaterThan(0);
     expect(result.summary[0]).toContain('inherit: oracle');
-    expect(result.summary[0]).toContain('skills: code-review');
-    expect(result.summary[0]).toContain('permissions: yes');
+    expect(result.summary[0]).toContain('prompt: yes');
 
     const persisted = JSON.parse(
       fs.readFileSync(
@@ -1108,7 +1113,7 @@ describe('switchPresetOnDisk', () => {
         'utf-8',
       ),
     ) as { preset?: string };
-    expect(persisted.preset).toBe('skillsOnly');
+    expect(persisted.preset).toBe('nonModel');
   });
 
   test('rejects switching when project config explicitly sets a different preset', () => {
@@ -1723,7 +1728,7 @@ describe('writePreset', () => {
     expect(fs.readFileSync(configPath, 'utf-8')).toBe(beforeRejectedWrite);
   });
 
-  test('rejects concurrent updates to nested options or permission subtrees', () => {
+  test('rejects concurrent updates to nested options subtrees', () => {
     const configDir = path.join(tempDir, 'opencode-config');
     fs.mkdirSync(configDir, { recursive: true });
     process.env.OPENCODE_CONFIG_DIR = configDir;
@@ -1733,13 +1738,12 @@ describe('writePreset', () => {
         active: {
           orchestrator: {
             options: { thinking: { budget: 100 } },
-            permission: { edit: 'ask' },
           },
         },
       },
     };
 
-    for (const field of ['options', 'permission'] as const) {
+    for (const field of ['options'] as const) {
       fs.writeFileSync(configPath, JSON.stringify(baseConfig));
       const base = getEditablePreset(tempDir, 'active');
       const changedOnDisk = JSON.parse(
@@ -2228,22 +2232,20 @@ describe('buildPresetSummary', () => {
     ]);
   });
 
-  test('formats non-model fields including inherit, skills, mcps, and permissions', () => {
+  test('formats non-model fields including inherit, prompt and description', () => {
     const summary = buildPresetSummary({
       orchestrator: {
         inheritModelFrom: 'oracle',
-        skills: ['code-review', 'ast-grep'],
-        skills_add: ['extra-skill'],
-        skills_remove: ['removed-skill'],
-        skills_include_local: true,
-        mcps: ['github', 'fetch'],
+        temperature: 0.2,
+        options: { thinking: { type: 'enabled' } },
         prompt: 'system instructions',
-        permission: { edit: 'allow' },
+        displayName: 'Lead',
+        description: 'Coordinates the team',
       },
     });
 
     expect(summary).toEqual([
-      'orchestrator → inherit: oracle → skills: code-review,ast-grep → skills_add: extra-skill → skills_remove: removed-skill → skills_include_local: true → mcps: github,fetch → prompt: yes → permissions: yes',
+      'orchestrator → inherit: oracle → temp: 0.2 → options: yes → prompt: yes → displayName: Lead → description: yes',
     ]);
   });
 });

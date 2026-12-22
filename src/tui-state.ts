@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { resolveXdgDir } from './utils/env';
 
 interface ReusableSessionSelection {
   taskID: string;
@@ -96,8 +97,9 @@ interface TuiStateLock {
 }
 
 function dataDir(): string {
-  return (
-    process.env.XDG_DATA_HOME ?? path.join(os.homedir(), '.local', 'share')
+  return resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(os.homedir(), '.local', 'share'),
   );
 }
 
@@ -268,12 +270,12 @@ function parseSnapshot(value: string): TuiSnapshot {
     version: 1,
     updatedAt:
       typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
-    agentModels: parsed.agentModels ?? {},
-    agentVariants: parsed.agentVariants ?? {},
+    agentModels: parseStringRecord(parsed.agentModels),
+    agentVariants: parseStringRecord(parsed.agentVariants),
     sessionModels: parseSessionModels(parsed.sessionModels),
     agentDisplayNames: parseStringRecord(parsed.agentDisplayNames),
     agentColors: parseStringRecord(parsed.agentColors),
-    activeSessions: parsed.activeSessions ?? {},
+    activeSessions: parseStringRecord(parsed.activeSessions),
     activityPids: parsePidRecord(parsed.activityPids),
     sessionParents: parseStringRecord(parsed.sessionParents),
     sessionDetails: parseSessionDetails(parsed.sessionDetails),

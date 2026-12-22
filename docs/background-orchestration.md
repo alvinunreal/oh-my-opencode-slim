@@ -1,6 +1,6 @@
 # Background Orchestration
 
-Slim is a specialist operating model over **native OpenCode 2.3+ subagents**.
+Slim is a specialist operating model over **native OpenCode 2.6.0+ subagents**.
 OpenCode owns child execution, continuation, steering, durable Jobs, completion
 admission and restart recovery. Slim supplies routing/coordination policy and
 optional on-demand controls, not another job ledger.
@@ -24,8 +24,8 @@ See [Configuration](configuration.md#minimal-setup) for a minimal setup.
 There is no Slim reusable-session pool, short alias authority, board injection,
 wall-clock watchdog, concurrency queue or periodic idle TODO wake. Removed
 settings do not configure native equivalents. See
-[Upgrading](installation.md#upgrading) before loading this source on an older
-host/configuration.
+[Upgrading](installation.md#upgrading) before loading this source with older
+configuration.
 
 ## Coordination policy
 
@@ -125,8 +125,9 @@ and a host completion event each prove different things; none proves output
 quality by itself.
 
 `scripts/verify-v2-native-lifecycle.ts` exercises the packed plugin against its
-specified real host with a mock provider, including off-mode Council/Observer.
-That validates routing and request construction, not external model quality or
-all restart race windows. Cache properties and optional-loading checks cover the
-separate invariants described in [Runtime Efficiency](runtime-efficiency.md)
-and [Cache Verification](cache-verification.md).
+specified real host with a mock provider, including off-mode Council/Observer
+and host-default Build → Explorer → Observer depth. That validates routing and
+request construction, not external model quality or all restart race windows.
+Cache properties and optional-loading checks cover the separate invariants
+described in [Runtime Efficiency](runtime-efficiency.md) and
+[Cache Verification](cache-verification.md).

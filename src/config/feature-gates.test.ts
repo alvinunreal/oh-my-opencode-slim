@@ -34,9 +34,65 @@ test('agent names and provider options are not retired keys', () => {
     presets: {
       flat: {
         agents: { model: 'test/model', options: { subagents: [] } },
-        orchestrator: { permission: { task: { '*': 'deny', fixer: 'allow' } } },
+        orchestrator: { options: { permission: { task: 'allow' } } },
       },
       wrapped: { agents: { subagents: { model: 'test/model' } } },
+    },
+  };
+  expect(() => validateExplicitHostConfig(config)).not.toThrow();
+});
+
+test('removed per-agent permission keys report the source path', () => {
+  const permission = {
+    'context*': 'deny',
+    skill: { 'review-*': 'deny' },
+  };
+  const cases = [
+    [{ agents: { orchestrator: { permission } } }, 'agents.orchestrator'],
+    [
+      { presets: { flat: { orchestrator: { permission } } } },
+      'presets.flat.orchestrator',
+    ],
+    [
+      { presets: { wrapped: { agents: { orchestrator: { permission } } } } },
+      'presets.wrapped.agents.orchestrator',
+    ],
+  ] as const;
+  for (const [config, key] of cases) {
+    const validate = () =>
+      validateExplicitHostConfig(config, '/config/slim.json');
+    expect(validate).toThrow(UnsupportedHostConfigError);
+    expect(validate).toThrow(
+      `/config/slim.json: ${key}.permission was removed`,
+    );
+    expect(validate).toThrow('agents.<id>.permissions in opencode.json[c]');
+    expect(validate).toThrow('then run /reload');
+  }
+});
+
+test('custom agents named permission and provider options are not retired keys', () => {
+  const config = {
+    agents: {
+      permission: { model: 'test/permission-agent' },
+      orchestrator: {
+        options: { permission: { task: 'allow' } },
+        prompt: 'Ask the user for permission before edits',
+      },
+    },
+    presets: {
+      flat: {
+        permission: { model: 'test/permission-agent' },
+        orchestrator: {
+          options: { permission: { task: 'allow' } },
+          prompt: 'permission policy',
+        },
+      },
+      wrapped: {
+        agents: {
+          permission: { model: 'test/permission-agent' },
+          orchestrator: { options: { permission: { task: 'allow' } } },
+        },
+      },
     },
   };
   expect(() => validateExplicitHostConfig(config)).not.toThrow();

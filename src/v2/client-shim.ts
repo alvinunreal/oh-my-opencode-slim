@@ -735,6 +735,13 @@ export function buildPluginInput(
     // service, `'opencode'` for the terminal TUI). The Companion uses it to
     // attach the desktop service host, which runs no TUI process (#1993).
     hostAppName: ctx.app?.name,
+    patchHost: {
+      version: ctx.app?.version,
+      directory: ctx.location?.directory,
+      hasCd: ctx.tool?.list
+        ? async () => (await ctx.tool.list?.())?.some(({ id }) => id === 'cd')
+        : undefined,
+    },
     directory,
     worktree: directory,
     ...(extras?.modelDomain ||

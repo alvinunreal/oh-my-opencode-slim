@@ -147,7 +147,9 @@ function imagePayload(part: Record<string, unknown>): {
 }
 
 /** Detect image identity without materializing the entire inline payload. */
-export function hasImageIdentity(part: unknown): boolean {
+export function hasImageIdentity(
+  part: unknown,
+): part is Record<string, unknown> {
   if (!isRecord(part)) return false;
   if (part.type !== 'image' && part.type !== 'file' && part.type !== 'media')
     return false;
@@ -181,26 +183,12 @@ export function hasImageIdentity(part: unknown): boolean {
 }
 
 export function asImagePart(part: unknown): ImagePartView | null {
-  if (!isRecord(part) || typeof part.type !== 'string') return null;
+  if (!hasImageIdentity(part)) return null;
   const filename = partFilename(part);
   const payload = imagePayload(part);
   if (!payload) return null;
-  const { mime } = payload;
   const bytes = decodePayload(payload.data);
-
-  // Identity: is this part an image at all? The unclassified channel
-  // (#1247 rescue — clipboard images the host failed to type) only counts
-  // when the bytes actually sniff into the consumable set, so an untyped
-  // non-image payload never masquerades as an image (no observer-disabled
-  // warning for files the observer could not read anyway). Specific
-  // non-image declarations are never second-guessed.
   const sniffed = bytes ? detectInlineImageMime(bytes) : undefined;
-  const evidence =
-    isImageMime(mime) ||
-    hasImageFileExtension(filename) ||
-    part.type === 'image' ||
-    (isUnclassifiedMime(mime) && sniffed !== undefined);
-  if (!evidence) return null;
 
   // The only save gate: the actual bytes must land in the host read tool's
   // consumable set. Everything else stays inline (remote, never stripped).

@@ -7,7 +7,6 @@ describe('isCommandEnabled', () => {
     expect(
       isCommandEnabled('deepwork', {
         disabledCommands: new Set(['reflect']),
-        disabledSkills: ['reflect'],
       }),
     ).toBe(true);
   });
@@ -16,18 +15,6 @@ describe('isCommandEnabled', () => {
     expect(
       isCommandEnabled('deepwork', { disabledCommands: new Set(['deepwork']) }),
     ).toBe(false);
-  });
-
-  it('disables /reflect when the reflect skill is disabled', () => {
-    expect(isCommandEnabled('reflect', { disabledSkills: ['reflect'] })).toBe(
-      false,
-    );
-    expect(isCommandEnabled('reflect', { disabledSkills: ['deepwork'] })).toBe(
-      true,
-    );
-    expect(isCommandEnabled('deepwork', { disabledSkills: ['reflect'] })).toBe(
-      true,
-    );
   });
 });
 

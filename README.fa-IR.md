@@ -15,7 +15,7 @@
   </p>
 
   <p>
-    <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja-JP.md">日本語</a> | <a href="README.ko-KR.md">한국어</a> | <b>فارسی</b>
+    <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja-JP.md">日本語</a> | <a href="README.ko-KR.md">한국어</a> | <b>فارسی</b> | <a href="README.ar-EG.md">العربية</a>
   </p>
 
   <p><sub>✦ ✦ ✦</sub></p>
@@ -34,28 +34,27 @@
 
 ### ✨ نکات برجسته
 
-* **[شش Agent تخصصی / Six specialized agents](#meet-the-pantheon)** — شامل Orchestrator، Explorer، Oracle، Council، Designer و Fixer است. هر بخش از کار به
+- **[شش Agent تخصصی / Six specialized agents](#meet-the-pantheon)** — شامل Orchestrator، Explorer، Oracle، Council، Designer و Fixer است. هر بخش از کار به
   مناسب‌ترین Agent سپرده می‌شود و می‌توانید مدل‌های مختلف از Providerهای مختلف را با هم ترکیب کنید.
-* **[هماهنگ‌سازی پس‌زمینه / Background orchestration](docs/background-orchestration.md)** — در این حالت
+- **[هماهنگ‌سازی پس‌زمینه / Background orchestration](docs/background-orchestration.md)** — در این حالت
   عامل Orchestrator متخصص‌ها را به‌صورت background task اجرا و پیگیری می‌کند و
   پیش از ادامه، نتایج را یکپارچه می‌کند؛ اجرای موازی نیز به‌صورت پیش‌فرض فعال است.
-* **[مهارت‌های همراه / Bundled skills](#skills)** — شامل workflowهای مبتنی بر Prompt مانند `deepwork`،
+- **[مهارت‌های همراه / Bundled skills](#skills)** — شامل workflowهای مبتنی بر Prompt مانند `deepwork`،
   همچنین `codemap`، `verification-planning` و `reflect` است که برای هر Agent قابل تخصیص هستند.
-* **[شورای مدل‌ها / Council](docs/council.md)** — چند مدل را به‌صورت موازی روی یک
+- **[شورای مدل‌ها / Council](docs/council.md)** — چند مدل را به‌صورت موازی روی یک
   سؤال اجرا می‌کند و با `@council` از نتایج یک پاسخ واحد می‌سازد.
-* **[همراه میزکار / Companion](docs/companion.md)** — یک پنجره شناور اختیاری روی Desktop است
+- **[همراه میزکار / Companion](docs/companion.md)** — یک پنجره شناور اختیاری روی Desktop است
   که Agentهای فعال، از جمله متخصص‌های در حال اجرای موازی در پس‌زمینه، را نمایش می‌دهد.
-* **[یکپارچه‌سازی Multiplexer / Multiplexer integration](docs/multiplexer-integration.md)** — امکان مشاهده کار Agentها را
+- **[یکپارچه‌سازی Multiplexer / Multiplexer integration](docs/multiplexer-integration.md)** — امکان مشاهده کار Agentها را
   به‌صورت زنده در paneهای Tmux، Zellij، Herdr، cmux، kitty یا WezTerm فراهم می‌کند.
-* **[تغییر Preset / Preset switching](docs/presets/preset-switching.md)** — مدل‌های کل تیم را
+- **[تغییر Preset / Preset switching](docs/presets/preset-switching.md)** — مدل‌های کل تیم را
   هنگام اجرا با `/preset` تغییر می‌دهد.
-* **[ابزارهای هوشمند کد / Code intelligence tools](docs/tools.md)** — شامل ابزارهای LSP و جست‌وجوی آگاه از AST است
+- **[ابزارهای هوشمند کد / Code intelligence tools](docs/tools.md)** — شامل ابزارهای LSP و جست‌وجوی آگاه از AST است
   و برای ۲۵ زبان، همراه با MCPهای داخلی برای مستندات و جست‌وجوی کد GitHub،
   امکانات لازم را در اختیار شما قرار می‌دهد.
-* **[سفارشی‌سازی کامل / Fully customizable](docs/configuration.md)** — شامل Agentهای سفارشی و Prompt
+- **[سفارشی‌سازی کامل / Fully customizable](docs/configuration.md)** — شامل Agentهای سفارشی و Prompt
   و همچنین override، دسترسی Skill/MCP برای هر Agent و
   [سفارشی‌سازی در سطح پروژه / Project-local customization](docs/configuration.md) است.
-
 
 ### نظر کاربران
 
@@ -70,29 +69,23 @@
 >
 > \- `stephanschielke`
 
-
 > «من omo-slim را دوست دارم و دیگر نمی‌توانم اجرای OpenCode بدون آن را تصور کنم. اینکه
-می‌توانم ترکیبی Frankenstein‌وار از مدل‌ها بسازم فوق‌العاده است... این setup را واقعاً قدرتمند می‌کند.»
+> می‌توانم ترکیبی Frankenstein‌وار از مدل‌ها بسازم فوق‌العاده است... این setup را واقعاً قدرتمند می‌کند.»
 >
 > \- `Capital-One3039`
-
-
 
 > «این پلاگین workflow من را به‌شکل محسوسی بهتر کرده است... حالا خیلی
 > روان کار می‌کند و واقعاً دوستش دارم.»
 >
 > \- `xenstar1`
 
-
 ### راه‌اندازی سریع
 
 این Prompt را کپی کنید و در LLM Agent خود (Claude Code، AmpCode، Cursor و غیره) قرار دهید:
 
-
 ```
 Install and configure oh-my-opencode-slim: https://raw.githubusercontent.com/alvinunreal/oh-my-opencode-slim/refs/heads/master/README.md
 ```
-
 
 ### نصب دستی
 
@@ -145,11 +138,13 @@ bun run build
    ```bash
    opencode auth login
    ```
+
 2. **فهرست مدل‌هایی را که OpenCode می‌بیند refresh و نمایش دهید**:
 
    ```bash
    opencode models
    ```
+
 3. **فایل تنظیمات Plugin را باز کنید**: `~/.config/opencode/oh-my-opencode-slim.json`
 
 4. **مدل موردنظر برای هر Agent را تنظیم کنید**
@@ -168,13 +163,13 @@ bun run build
   "preset": "openai",
   "presets": {
     "openai": {
-      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium", "skills": ["*"] },
-      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high", "skills": ["simplify"] },
-      "explorer": { "model": "openai/gpt-6-luna", "variant": "low", "skills": [] },
-      "designer": { "model": "openai/gpt-6-luna", "variant": "medium", "skills": [] },
-      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low", "skills": [] }
-    }
-  }
+      "orchestrator": { "model": "openai/gpt-6.1-sol", "variant": "medium" },
+      "oracle": { "model": "openai/gpt-6.1-sol", "variant": "high" },
+      "explorer": { "model": "openai/gpt-6-luna", "variant": "low" },
+      "designer": { "model": "openai/gpt-6-luna", "variant": "medium" },
+      "fixer": { "model": "openai/gpt-6.1-sol", "variant": "low" },
+    },
+  },
 }
 ```
 
@@ -219,6 +214,7 @@ ping all agents
 <a id="meet-the-pantheon"></a>
 
 ## 🏛️ آشنایی با Pantheon
+
 > مجمع خدایان
 
 <h3 dir="rtl" align="right">01. Orchestrator: مظهر نظم</h3>
@@ -488,7 +484,6 @@ ping all agents
 > [!NOTE]
 > **چرا یک Agent جداگانه؟** اگر مدل Orchestrator شما قابلیت multimodal ندارد، می‌توانید Observer را برای پردازش تصویرها، اسکرین‌شات‌ها و فایل‌های تصویری فعال کنید. Observer به‌صورت پیش‌فرض غیرفعال است و بدون اینکه لازم باشد مدل اصلی Orchestrator را تغییر دهید، یک Agent جداگانه برای تحلیل محتوای تصویری در اختیار آن قرار می‌دهد. برای فعال‌کردنش، `observer` را به یک مدل مناسب متصل کنید و `disabled_agents` را طوری تنظیم کنید که Observer غیرفعال نباشد. در Preset مربوط به `opencode-go` این تنظیم به‌صورت خودکار انجام می‌شود، چون مدل GLM مورد استفاده برای Orchestrator قابلیت multimodal ندارد. اگر `image_routing` را مشخص نکنید، رفتار پیش‌فرض حفظ می‌شود. با `image_routing: "auto"` فایل‌های تصویری در صورت فعال بودن Observer به آن ارسال می‌شوند؛ اگر می‌خواهید همیشه مستقیماً به Orchestrator بروند، مقدار آن را روی `"direct"` قرار دهید.
 
-
 <table>
   <tr>
     <td width="30%" align="center" valign="top">
@@ -508,6 +503,7 @@ ping all agents
 ذخیره‌سازی خودکار فقط شامل تصویرهای چسبانده‌شده PNG/JPEG/GIF/WebP است؛ PDFها و تصویرهای ساخته‌شده توسط ابزارها به‌صورت خودکار منتقل نمی‌شوند و باید با مسیر به Observer سپرده شوند.
 
     </td>
+
   </tr>
   <tr>
     <td colspan="2" dir="rtl" align="right">
@@ -603,9 +599,9 @@ auto-updateهای Plugin آن‌ها را به‌روز نگه می‌دارد؛
 </table>
 
 تخصیص Skill در واقع اعطای permission است؛ یک Agent فقط Skillهایی را می‌تواند فعال کند که
-به آن داده شده‌اند. آن‌ها را برای هر Agent با آرایه `skills` در
-`~/.config/opencode/oh-my-opencode-slim.json` تنظیم کنید: یک فهرست صریح، `"*"` برای
-همه Skillها یا `"!skill-name"` برای منع یک Skill.
+به آن داده شده‌اند. برای هر Agent دسترسی پیش‌فرض نقش تعیین شده است؛ آن را با قواعد بومی
+قواعد بومی `agents.<id>.permissions` (با `action: "skill"`) در `opencode.json[c]` برای همان Agent تنظیم کنید و برای منع سراسری یک Skill از سیاست
+`skill.use` در OpenCode در `opencode.json[c]` استفاده کنید.
 
 مستندات کامل را در **[Skills](docs/skills.md)** ببینید، یا نمای تصویری
 آن را در
@@ -708,7 +704,7 @@ bunx oh-my-opencode-slim@latest companion install
   </tr>
   <tr>
     <td dir="rtl" align="right"><strong><a href="src/v2/codemap.md">سازگاری با OpenCode v2</a></strong></td>
-    <td dir="rtl" align="right">اجرای همان Plugin روی <code>opencode</code>: ماتریس featureها، baseline سازگاری با v2.4.3+ و pin کردن version</td>
+    <td dir="rtl" align="right">اجرای همان Plugin روی <code>opencode</code>: ماتریس featureها، baseline سازگاری با v2.6.0+ و pin کردن version</td>
   </tr>
   <tr>
     <td><strong><a href="docs/configuration.md">Configuration</a></strong></td>
@@ -732,7 +728,7 @@ bunx oh-my-opencode-slim@latest companion install
   </tr>
   <tr>
     <td><strong><a href="docs/mcps.md">MCPها</a></strong></td>
-    <td dir="rtl" align="right"><code>context7</code>، <code>gh_grep</code> و نحوه کار permissionهای MCP برای هر Agent</td>
+    <td dir="rtl" align="right"><code>context7</code>، <code>gh_grep</code> و نحوه کنترل دسترسی MCP هر Agent با permission و policy بومی</td>
   </tr>
   <tr>
     <td><strong><a href="docs/tools.md">Tools</a></strong></td>
@@ -751,6 +747,7 @@ bunx oh-my-opencode-slim@latest companion install
   <p dir="rtl" align="right"><sub>هر contribution که merge شود، اثری در این قلمرو بر جا می‌گذارد.</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+
 [![همه مشارکت‌کنندگان](https://img.shields.io/badge/all_contributors-115-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>

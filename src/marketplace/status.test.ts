@@ -99,7 +99,6 @@ describe('marketplace runtime status', () => {
           example: {
             prompt: 'generation A prompt',
             model: 'provider/model-a',
-            permission: { read: 'ask' },
             displayName: 'Example A',
           },
         },
@@ -145,7 +144,6 @@ describe('marketplace runtime status', () => {
           example: {
             prompt: 'generation B prompt',
             model: 'provider/model-b',
-            permission: { read: 'deny' },
             displayName: 'Example B',
           },
         },

@@ -849,35 +849,62 @@ describe('runDoctorCheck', () => {
     expect(result.configs[1].path).toContain('.jsonc');
   });
 
-  test('old generated preset pair stays ok with a repair warning', () => {
+  test('stale skill and mcps selector fields are dropped with warnings and no file write', () => {
     const projectDir = path.join(tempDir, 'project');
     const configDir = path.join(projectDir, '.opencode');
     fs.mkdirSync(configDir, { recursive: true });
+    const configPath = path.join(configDir, 'oh-my-opencode-slim.json');
     fs.writeFileSync(
-      path.join(configDir, 'oh-my-opencode-slim.json'),
+      configPath,
       JSON.stringify({
         preset: 'team-legacy',
         presets: {
           'team-legacy': {
-            librarian: { mcps: ['context7', 'gh_grep'] },
+            librarian: {
+              mcps: ['context7', 'gh_grep'],
+              skills: ['codemap'],
+            },
             explorer: { mcps: [] },
           },
+          structured: {
+            agents: {
+              skills: { model: 'test/skills-agent' },
+              mcps: { model: 'test/mcps-agent' },
+            },
+          },
+        },
+        agents: {
+          oracle: { mcps: ['context7'], skills_add: ['simplify'] },
         },
       }),
     );
+    const originalBytes = fs.readFileSync(configPath);
 
     const result = runDoctorCheck(projectDir);
     const projectCheck = result.configs.find((c) => c.scope === 'project');
     expect(result.ok).toBe(true);
     expect(projectCheck?.ok).toBe(true);
-    const warning = projectCheck?.warnings?.join('\n');
-    expect(warning).toContain('presets.team-legacy.explorer.mcps');
-    expect(warning).toContain('matches the old generated preset shape');
-    expect(warning).toContain('Config files are not rewritten');
+    expect(projectCheck?.error).toBeUndefined();
+    const warnings = projectCheck?.warnings?.join('\n');
+    expect(warnings).toContain('presets.team-legacy.librarian.mcps');
+    expect(warnings).toContain('presets.team-legacy.librarian.skills');
+    expect(warnings).toContain('presets.team-legacy.explorer.mcps');
+    expect(warnings).toContain('agents.oracle.mcps');
+    expect(warnings).toContain('agents.oracle.skills_add');
+    expect(warnings).not.toContain('presets.structured.agents.skills');
+    expect(warnings).not.toContain('presets.structured.agents.mcps');
     expect(projectCheck?.config?.presets?.['team-legacy']).toEqual({
-      librarian: { mcps: ['context7', 'gh_grep'] },
+      librarian: {},
       explorer: {},
     });
+    expect(projectCheck?.config?.presets?.structured).toEqual({
+      agents: {
+        skills: { model: 'test/skills-agent' },
+        mcps: { model: 'test/mcps-agent' },
+      },
+    });
+    expect(projectCheck?.config?.agents?.oracle).toEqual({});
+    expect(fs.readFileSync(configPath)).toEqual(originalBytes);
   });
 });
 

@@ -487,6 +487,9 @@ function failoverScope(error: unknown): 'provider' | 'request' | undefined {
     statusCode === 410 ||
     statusCode === 421 ||
     statusCode === 451 ||
+    // Relays answer a missing routed model with a bare 404 "Resource not
+    // found". Gate on the status so unrelated "not found" text stays hard.
+    (statusCode === 404 && /\bresource not found\b/i.test(text)) ||
     REQUEST_ERROR_PATTERNS.some((pattern) => pattern.test(text))
   ) {
     return 'request';
@@ -611,6 +614,21 @@ export function isInlineFailoverError(error: unknown): boolean {
 
 /** Longer host backoffs should use the configured model chain instead. */
 const MAX_HOST_RETRY_DELAY_MS = 30 * 60_000;
+
+/**
+ * The host caps its own retry delay (15 min), so a provider that reports a
+ * longer reset via `retryAfterMs` would otherwise look like a short wait.
+ * NaN is ignored; Infinity means "never resets" and switches immediately.
+ */
+function providerRetryDelay(error: unknown, hostDelay?: number): number {
+  const retryAfter =
+    isRecord(error) &&
+    typeof error.retryAfterMs === 'number' &&
+    !Number.isNaN(error.retryAfterMs)
+      ? error.retryAfterMs
+      : 0;
+  return Math.max(hostDelay ?? 0, retryAfter);
+}
 const PROVIDER_MARK_TTL_MS = 30 * 60_000;
 /** Ceiling on host calls: a hung transport must not stall fallback. */
 const HOST_CALL_TIMEOUT_MS = 2_000;
@@ -2204,7 +2222,10 @@ export class ForegroundFallbackManager {
           !isPermanentQuotaBillingError(event.error) &&
           !isSpentQuotaError(event.error) &&
           scope !== 'request' &&
-          this.absorbHostRetry(sessionID, event.decision.delay)
+          this.absorbHostRetry(
+            sessionID,
+            providerRetryDelay(event.error, event.decision.delay),
+          )
         )
           return;
       }

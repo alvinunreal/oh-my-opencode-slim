@@ -54,6 +54,29 @@ function recordLuna(): void {
 }
 
 describe('tui-state persistence', () => {
+  test('whitespace-only XDG_DATA_HOME falls back to ~/.local/share', () => {
+    process.env.XDG_DATA_HOME = '   ';
+    const expectedRoot = path.join(os.homedir(), '.local', 'share', 'opencode');
+    expect(getTuiStatePath(tempDir).startsWith(expectedRoot)).toBe(true);
+  });
+
+  test('relative XDG_DATA_HOME falls back to ~/.local/share', () => {
+    process.env.XDG_DATA_HOME = 'relative/share';
+    const expectedRoot = path.join(os.homedir(), '.local', 'share', 'opencode');
+    expect(getTuiStatePath(tempDir).startsWith(expectedRoot)).toBe(true);
+  });
+
+  test('trailing spaces in absolute XDG_DATA_HOME are preserved', () => {
+    process.env.XDG_DATA_HOME = '/tmp/xdg-data  ';
+    expect(getTuiStatePath(tempDir).startsWith('/tmp/xdg-data  /')).toBe(true);
+  });
+
+  test('empty XDG_DATA_HOME falls back to ~/.local/share', () => {
+    process.env.XDG_DATA_HOME = '';
+    const expectedRoot = path.join(os.homedir(), '.local', 'share', 'opencode');
+    expect(getTuiStatePath(tempDir).startsWith(expectedRoot)).toBe(true);
+  });
+
   test('bounds session observations while retaining active sessions', () => {
     updateSnapshot(tempDir, (snapshot) => {
       snapshot.sessionModels = Object.fromEntries(
@@ -693,6 +716,38 @@ describe('tui-state persistence', () => {
 
     const snapshot = readTuiSnapshot(tempDir);
     expect(snapshot.reusableByAgent).toEqual({});
+  });
+
+  test('parseSnapshot drops malformed model/session records', () => {
+    const filePath = getTuiStatePath(tempDir);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        updatedAt: Date.now(),
+        agentModels: 'not-an-object',
+        agentVariants: { oracle: 42, fixer: 'high' },
+        activeSessions: 'not-an-object',
+      }),
+    );
+
+    const snapshot = readTuiSnapshot(tempDir);
+    expect(snapshot.agentModels).toEqual({});
+    expect(snapshot.agentVariants).toEqual({ fixer: 'high' });
+    expect(snapshot.activeSessions).toEqual({});
+
+    // A malformed activeSessions section must not crash later activity
+    // recording (assigning into a string primitive throws).
+    expect(() =>
+      recordTuiAgentActivity(
+        { sessionID: 'ses_1', agentName: 'oracle', active: true },
+        tempDir,
+      ),
+    ).not.toThrow();
+    expect(readTuiSnapshot(tempDir).activeSessions).toEqual({
+      ses_1: 'oracle',
+    });
   });
 
   test('snapshotSectionsEqual includes reusableByAgent', () => {

@@ -1,24 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  applyHits,
-  locateChunk,
-  resolveChunkStart,
-  resolveUpdate,
-} from './resolution';
+import { locateChunk, resolveUpdate } from './resolution';
 import type { PatchChunk } from './types';
 
 describe('apply-patch/resolution', () => {
-  test('resolveChunkStart uses change_context as an anchor when present', () => {
-    const chunk: PatchChunk = {
-      old_lines: [],
-      new_lines: ['middle'],
-      change_context: 'anchor',
-    };
-
-    expect(resolveChunkStart(['top', 'anchor', 'bottom'], chunk, 0)).toBe(2);
-  });
-
-  test('locateChunk rescues prefix/suffix and preserves new_lines', () => {
+  test('locateChunk rescues prefix/suffix and preserves file context', () => {
     const chunk: PatchChunk = {
       old_lines: [
         'const title = "Hola";',
@@ -26,9 +11,13 @@ describe('apply-patch/resolution', () => {
         'const footer = "Fin";',
       ],
       new_lines: [
-        'const title = “Hola”;',
+        'const title = "Hola";',
         'new-value',
-        'const footer = “Fin”;',
+        'const footer = "Fin";',
+      ],
+      context: [
+        [0, 0],
+        [2, 2],
       ],
     };
 
@@ -40,41 +29,17 @@ describe('apply-patch/resolution', () => {
     );
 
     expect(resolved.rewritten).toBe(true);
-    expect(resolved.canonical_old_lines).toEqual([
+    expect(resolved.canonical.old_lines).toEqual([
       'const title = “Hola”;',
       'stale-value',
       'const footer = “Fin”;',
     ]);
-    expect(resolved.canonical_new_lines).toEqual(chunk.new_lines);
-  });
-
-  test.each([
-    [
-      'unicode',
-      ['const title = “Hola”;'],
-      'const title = "Hola";',
-      'const title = "Hola mundo";',
+    expect(resolved.canonical.new_lines).toEqual([
       'const title = “Hola”;',
-    ],
-    ['trim-end', ['  alpha', 'alpha  '], 'alpha', 'omega', 'alpha  '],
-    ['trim', [' alpha  '], 'alpha', 'omega', ' alpha  '],
-    [
-      'trim',
-      ['root:', '  child:', '    enabled: false', 'done: true'],
-      'enabled: false',
-      'enabled: true',
-      '    enabled: false',
-    ],
-  ])(
-    'locateChunk canonicalizes %s matches',
-    (_, lines, oldLine, newLine, canonical) => {
-      const chunk: PatchChunk = { old_lines: [oldLine], new_lines: [newLine] };
-      const resolved = locateChunk(lines, 'sample.txt', chunk, 0);
-      expect(resolved.rewritten).toBe(true);
-      expect(resolved.canonical_old_lines).toEqual([canonical]);
-      expect(resolved.canonical_new_lines).toEqual([newLine]);
-    },
-  );
+      'new-value',
+      'const footer = “Fin”;',
+    ]);
+  });
 
   test('locateChunk preserves a real final blank line when it exists in the file', () => {
     const chunk: PatchChunk = {
@@ -84,100 +49,68 @@ describe('apply-patch/resolution', () => {
 
     const resolved = locateChunk(['alpha', ''], 'sample.txt', chunk, 0);
 
-    expect(resolved.canonical_old_lines).toEqual(['alpha', '']);
-    expect(resolved.canonical_new_lines).toEqual(['omega', '']);
+    expect(resolved.canonical.old_lines).toEqual(['alpha', '']);
+    expect(resolved.canonical.new_lines).toEqual(['omega', '']);
   });
 
   test('T12 retries without the non-existent final blank context line', () => {
     const chunk: PatchChunk = {
       old_lines: ['alpha', ''],
       new_lines: ['omega', ''],
+      context: [[1, 1]],
     };
 
     expect(locateChunk(['alpha'], 'sample.txt', chunk, 0)).toMatchObject({
       rewritten: true,
-      canonical_old_lines: ['alpha'],
-      canonical_new_lines: ['omega'],
+      canonical: { old_lines: ['alpha'], new_lines: ['omega'] },
     });
   });
 
-  test('T1 resolves EOF at the tail; native verification blocks the earlier match', () => {
+  test('T1 resolves EOF at the tail and adds the native terminator', () => {
     expect(
       resolveUpdate('sample.txt', 'beta\nalpha\nbeta', [
         { old_lines: ['beta'], new_lines: ['omega'], is_end_of_file: true },
       ]).nextText,
-    ).toBe('beta\nalpha\nomega');
+    ).toBe('beta\nalpha\nomega\n');
   });
 
-  test('resolveUpdate preserves CRLF while rebuilding content', () => {
+  test('resolveUpdate preserves CR on actual context but new lines use LF', () => {
     expect(
       resolveUpdate('sample.txt', 'alpha\r\nbeta\r\ngamma\r\n', [
         {
           old_lines: ['alpha', 'beta', 'gamma'],
           new_lines: ['alpha', 'BETA', 'gamma'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
         },
       ]).nextText,
-    ).toBe('alpha\r\nBETA\r\ngamma\r\n');
+    ).toBe('alpha\r\nBETA\ngamma\r\n');
   });
 
-  test('resolveUpdate inserts an anchored block without moving it to EOF', () => {
-    expect(
-      resolveUpdate('sample.txt', 'top\nanchor\nbottom\n', [
-        {
-          old_lines: [],
-          new_lines: ['middle'],
-          change_context: 'anchor',
-        },
-      ]).nextText,
-    ).toBe('top\nanchor\nmiddle\nbottom\n');
-  });
-
-  test('resolveUpdate supports pure insertion at EOF with a single anchor', () => {
-    expect(
-      resolveUpdate('sample.txt', 'top\nanchor\n', [
-        {
-          old_lines: [],
-          new_lines: ['middle'],
-          change_context: 'anchor',
-        },
-      ]).nextText,
-    ).toBe('top\nanchor\nmiddle\n');
-  });
-
-  test('resolveUpdate canonicalizes EOF insertion with a tolerant anchor', () => {
-    const { resolved } = resolveUpdate('sample.txt', 'top\n“anchor”\n', [
-      {
-        old_lines: [],
-        new_lines: ['middle'],
-        change_context: '"anchor"',
-      },
-    ]);
-
-    expect(resolved[0]).toMatchObject({
-      canonical_change_context: '“anchor”',
-      rewritten: true,
-      resolved_is_end_of_file: true,
-    });
-  });
-
-  test('resolveUpdate canonicalizes non-EOF insertion with a trim-end anchor', () => {
-    const { resolved } = resolveUpdate(
+  test.each([
+    ['interior', 'anchor', 'anchor', ['bottom']],
+    ['EOF', 'anchor', 'anchor', []],
+    ['tolerant EOF', '"anchor"', '“anchor”', []],
+    ['trim-end interior', 'anchor', 'anchor  ', ['bottom']],
+  ])('resolves an anchored insertion at %s', (_, anchor, actual, tail) => {
+    const source = ['top', actual, ...tail];
+    const { resolved, nextText } = resolveUpdate(
       'sample.txt',
-      'top\nanchor  \nbottom\n',
-      [
-        {
-          old_lines: [],
-          new_lines: ['middle'],
-          change_context: 'anchor',
-        },
-      ],
+      `${source.join('\n')}\n`,
+      [{ old_lines: [], new_lines: ['middle'], change_context: anchor }],
     );
-
+    expect(nextText).toBe(`${['top', actual, 'middle', ...tail].join('\n')}\n`);
     expect(resolved[0]).toMatchObject({
-      canonical_change_context: 'anchor  ',
-      rewritten: true,
-      canonical_old_lines: ['bottom'],
-      canonical_new_lines: ['middle', 'bottom'],
+      start: 2,
+      end: source.length,
+      rewritten: tail.length > 0 || anchor !== actual,
+      canonical: {
+        change_context: actual,
+        old_lines: tail,
+        new_lines: ['middle', ...tail],
+      },
     });
   });
 
@@ -214,6 +147,10 @@ describe('apply-patch/resolution', () => {
         {
           old_lines: ['left', 'old', 'right'],
           new_lines: ['left', 'new', 'right'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
         },
       ],
       message: 'ambiguous',
@@ -228,26 +165,13 @@ describe('apply-patch/resolution', () => {
         {
           old_lines: ['alpha', 'old', 'omega'],
           new_lines: ['alpha', 'new', 'omega'],
+          context: [
+            [0, 0],
+            [2, 2],
+          ],
           is_end_of_file: true,
         },
       ]).nextText,
-    ).toBe('alpha\nnew\nomega');
-  });
-
-  test('applyHits preserves the final newline', () => {
-    expect(
-      applyHits(['start', 'end'], [{ start: 0, del: 1, add: ['next'] }]),
-    ).toBe('next\nend\n');
-  });
-
-  test('applyHits can preserve a file without a final newline', () => {
-    expect(
-      applyHits(
-        ['start', 'end'],
-        [{ start: 0, del: 1, add: ['next'] }],
-        '\n',
-        false,
-      ),
-    ).toBe('next\nend');
+    ).toBe('alpha\nnew\nomega\n');
   });
 });

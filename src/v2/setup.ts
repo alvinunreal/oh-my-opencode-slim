@@ -59,7 +59,7 @@ import {
   withImmediateMarketplaceLeases,
 } from '../marketplace/lease';
 import { loadMergedOpenCodeConfig } from '../marketplace/preflight';
-import { skillIdsFromResponse } from '../marketplace/skills';
+import { nativeIdsFromResponse } from '../marketplace/skills';
 import type { McpConfig } from '../mcp/types';
 import { isPluginDisabledByEnv } from '../utils/env';
 import { createEventDirectoryScope } from '../utils/event-directory-scope';
@@ -75,7 +75,6 @@ import {
   adaptTool,
   applyAgentToDraft,
   snapshotNativeAgentForRegistry,
-  v1PermKeyToV2,
 } from './adapters';
 import { sessionAdmissionProfiles } from './admission-view';
 import {
@@ -111,7 +110,6 @@ import {
   applyRuntimeProfileOptions,
   createSessionProfileBridge,
   reconcileRuntimeProfileOptionKeys,
-  resolveV2EventPayload,
   type SessionProfileBridge,
   type V2AgentRuntimeProfiles,
 } from './runtime-profiles';
@@ -894,115 +892,8 @@ export function createSessionCompactionBridge(
   };
 }
 
-/** Wildcard characters the OpenCode-core permission evaluator treats
- * as pattern syntax. User-declared wildcard PATTERNS (nested
- * `{tool: {'rm -rf *': ...}}` entries) are never emitted — pattern
- * matching semantics are host-side detail this bridge must not rely
- * on. The one sanctioned wildcard is the whole-tool `'*'` RESOURCE
- * emitted below: it is the host's own canonical form for a
- * whole-tool effect (packages/core/src/tool.ts `whollyDisabled` and
- * the Agent default ruleset both key on it). */
-function containsWildcard(value: string): boolean {
-  return value.includes('*') || value.includes('?');
-}
-
-/**
- * Derive exact-match v2 permission rules from a v1 agent permission map
- * (the child agent's task-policy — the same map `adaptPermissions`
- * consumes for static agent registration).
- *
- * Entries that can be expressed WITHOUT wildcards survive:
- * - the string shorthand and the `'*'` catch-all key apply to every
- *   action and are skipped (the static agent rules carry them);
- * - wildcard-suffixed keys (e.g. MCP-derived `github_*`) are skipped by
- *   the wildcard gate;
- * - nested `{tool: {pattern: effect}}` entries emit
- *   `{action, resource: pattern, effect}` when `pattern` is
- *   wildcard-free (e.g. `skill: {codemap: 'allow'}`,
- *   `bash: {'git push': 'ask'}`);
- * - whole-tool string effects (e.g. `read: 'allow'`, `edit: 'deny'`)
- *   emit `{action, resource: '*', effect}` — the host-canonical form of
- *   the declaration's true scope, identical in shape to the static
- *   agent registration (`adaptPermissions`) and the Agent default
- *   ruleset. On the literal tool-key resource these denies never fired:
- *   `whollyDisabled` requires the last action-match to carry
- *   `resource: '*'` before it strips a tool, and the evaluator matches
- *   the rule resource against the real call resource.
- *
- * Why whole-tool derivation matters: v2 children inherit their parent's
- * session-scoped rules, and the host merges session rules AFTER the
- * agent's static permissions (last-match-wins) — so inherited rules
- * override what the child's agent registration allows, and an unmatched
- * call falls back to `ask` (a permission form, poison for background
- * children: the input-wait suppresses orchestrator wakes). A non-empty
- * derived ruleset makes the bridge REPLACE the inherited list, after
- * which the child's static agent permissions govern every resource the
- * exact rules do not match. Without this, read-only agents whose maps
- * carry only whole-tool effects (the read class: read/glob/grep/…)
- * derived zero rules and kept the parent's inherited list verbatim.
- *
- * The result remains defense-in-depth: the child's static agent-level
- * permissions (from `applyAgentToDraft`) keep governing everything the
- * exact-match ruleset cannot express.
- */
-export function deriveExactPermissionRules(perm: unknown): V2PermissionRule[] {
-  const rules: V2PermissionRule[] = [];
-  if (!perm || typeof perm !== 'object' || Array.isArray(perm)) return rules;
-  for (const [tool, value] of Object.entries(perm as Record<string, unknown>)) {
-    if (containsWildcard(tool)) continue;
-    const actions = v1PermKeyToV2(tool).map((rule) => rule.action);
-    if (typeof value === 'string') {
-      // Whole-tool effect: one rule per v2 action with the host-canonical
-      // `'*'` resource — the declaration's TRUE scope (the literal tool-key
-      // resource never matched a real call resource, so denies neither
-      // stripped tools from the schema nor gated execution; issue #1244).
-      if (value !== 'allow' && value !== 'deny' && value !== 'ask') continue;
-      for (const action of actions) {
-        rules.push({ action, resource: '*', effect: value });
-      }
-      continue;
-    }
-    // Nested pattern maps carry an explicit resource; only wildcard-free
-    // patterns may survive.
-    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-    for (const [pattern, effect] of Object.entries(
-      value as Record<string, unknown>,
-    )) {
-      if (effect !== 'allow' && effect !== 'deny' && effect !== 'ask') {
-        continue;
-      }
-      if (containsWildcard(pattern)) continue;
-      for (const action of actions) {
-        if (containsWildcard(action)) continue; // structural invariant
-        rules.push({ action, resource: pattern, effect });
-      }
-    }
-  }
-  return rules;
-}
-
-/**
- * One-time degradation notice for hosts whose session domain lacks
- * `update` (reduced v2 host contexts). Same contract as the
- * client-shim notices established by commit 2bf290ad: ONE
- * deterministic warning per setup generation (module-level latch,
- * rearmed by resetV2GenerationWarnings — `opencode reload` reuses the
- * process, so a new generation must not inherit silence; fixed text,
- * no timestamps or per-call ids) so a missing host capability is
- * observable in the plugin log without per-child noise. Never fakes
- * success — the rules are simply not applied and the static agent
- * permissions keep governing the child.
- */
-const PERMISSION_RULES_UNAVAILABLE_WARNING =
-  '[v2][permission-rules] child permission bridge disabled: native agent ' +
-  'snapshot and ctx.session.update are required';
-const PERMISSION_IDENTITY_UNAVAILABLE_WARNING =
-  '[v2][permission-rules] child identity unavailable; its permission policy ' +
-  'cannot be verified';
 const PERMISSION_RULES_OPERATION_TIMEOUT_MS = 5_000;
 const MAX_PENDING_PERMISSION_UPDATES = 128;
-let permissionRulesUnavailableWarned = false;
-let permissionIdentityUnavailableWarned = false;
 
 /**
  * Rearm the one-time degradation warnings for a new setup generation.
@@ -1015,8 +906,6 @@ let permissionIdentityUnavailableWarned = false;
  */
 export function resetV2GenerationWarnings(): void {
   modelRequestOrderingWarned = false;
-  permissionRulesUnavailableWarned = false;
-  permissionIdentityUnavailableWarned = false;
   resetClientShimGenerationWarnings();
 }
 
@@ -1080,184 +969,6 @@ function removeHostBuiltinSubagents(
   }
 }
 
-/** Deps for the per-session permission rules bridge. */
-export interface V2PermissionRulesOptions {
-  /** Task-policy lookup: the permission rules governing a child agent. May
-   * resolve asynchronously from the host's finalized agent registry. */
-  permissionForAgent: (agent: string) => unknown | Promise<unknown>;
-  /** Plugin-defined agent ids — the plugin-managed child gate. A child
-   * whose agent is not in this set was not spawned by the plugin's task
-   * pipeline and must never have its session rules replaced. */
-  pluginAgents: ReadonlySet<string>;
-  /** Marketplace child policies are a security ceiling: prompt admission
-   * must not proceed until the session identity is known and its rules have
-   * been installed. Baseline configured agents retain fail-soft behavior. */
-  requireKnownIdentity?: boolean | (() => boolean);
-  /** Canonical and visible identities owned by finalized marketplace agents. */
-  marketplaceAgentNames?: () => ReadonlySet<string>;
-  /** All finalized host/plugin agent identities, including foreign agents. */
-  knownAgentNames?: () => ReadonlySet<string>;
-  /** Live host agent ids, read at prompt time. Unlike `knownAgentNames`
-   * (a snapshot latched on the first transform pass), this sees agents that a
-   * foreign plugin registered later. */
-  hostAgentNames?: () => Promise<ReadonlySet<string>>;
-  /** Effective default agent for agentless root sessions (`opencode run`
-   * without `--agent`). Resolved only after a host session lookup confirms
-   * the stored session record exists and has no `parentID`. */
-  defaultAgent?: () => string | undefined | Promise<string | undefined>;
-  /** Injectable degradation sink (tests observe the one-time warning
-   * without mocking the logger). */
-  onUnavailable?: () => void;
-}
-
-type PermissionIdentityState = 'managed' | 'unmanaged' | 'unknown';
-type PermissionSessionIdentity = {
-  parentKnown: boolean;
-  parentID?: string;
-  agent?: string;
-  state: PermissionIdentityState;
-};
-
-/**
- * Read one agent's ordered permission rules from the host's finalized agent
- * registry (after every transform, including host config rules). Returns
- * undefined when the host does not list the agent; throws on malformed rules
- * so a partial policy is never installed.
- */
-async function readFinalizedAgentPermissions(
-  agentApi: Partial<Pick<V2Context['agent'], 'list'>> | undefined,
-  agent: string,
-): Promise<V2PermissionRule[] | undefined> {
-  if (typeof agentApi?.list !== 'function') return undefined;
-  const response = await agentApi.list();
-  const listed =
-    isRecord(response) && Array.isArray(response.data)
-      ? response.data
-      : response;
-  if (!Array.isArray(listed)) return undefined;
-  const native = listed.find((entry) => isRecord(entry) && entry.id === agent);
-  if (!isRecord(native)) return undefined;
-  const permission = native.permissions;
-  if (!Array.isArray(permission)) {
-    throw new Error(
-      `native agent '${agent}' exposed a malformed permissions field`,
-    );
-  }
-  return permission.map((rule) => {
-    if (
-      !isRecord(rule) ||
-      typeof rule.action !== 'string' ||
-      typeof rule.resource !== 'string' ||
-      (rule.effect !== 'allow' &&
-        rule.effect !== 'ask' &&
-        rule.effect !== 'deny')
-    ) {
-      throw new Error(
-        `native agent '${agent}' exposed a malformed permission rule`,
-      );
-    }
-    return {
-      action: rule.action,
-      resource: rule.resource,
-      effect: rule.effect,
-    };
-  });
-}
-
-function isPermissionEffect(
-  value: unknown,
-): value is V2PermissionRule['effect'] {
-  return value === 'allow' || value === 'ask' || value === 'deny';
-}
-
-function parseOpenCodePermissionRules(raw: unknown): V2PermissionRule[] {
-  if (isPermissionEffect(raw)) {
-    return [{ action: '*', resource: '*', effect: raw }];
-  }
-  if (Array.isArray(raw)) {
-    return raw.flatMap((entry) =>
-      isRecord(entry) &&
-      typeof entry.action === 'string' &&
-      typeof entry.resource === 'string' &&
-      isPermissionEffect(entry.effect)
-        ? [
-            {
-              action: entry.action,
-              resource: entry.resource,
-              effect: entry.effect,
-            },
-          ]
-        : [],
-    );
-  }
-  if (!isRecord(raw)) return [];
-  const rules: V2PermissionRule[] = [];
-  for (const [tool, value] of Object.entries(raw)) {
-    if (isPermissionEffect(value)) {
-      for (const target of v1PermKeyToV2(tool)) {
-        rules.push({ ...target, effect: value });
-      }
-    } else if (isRecord(value)) {
-      for (const [resource, effect] of Object.entries(value)) {
-        if (!isPermissionEffect(effect)) continue;
-        for (const target of v1PermKeyToV2(tool)) {
-          rules.push({ action: target.action, resource, effect });
-        }
-      }
-    }
-  }
-  return rules;
-}
-
-function readHostConfigPermissionContext(
-  directory: string,
-  agent: string,
-  identities: Readonly<Record<string, string>>,
-): {
-  globalRules: V2PermissionRule[];
-  perAgentRules: V2PermissionRule[];
-} {
-  try {
-    const merged = loadMergedOpenCodeConfig(directory);
-    const globalRules = [
-      ...parseOpenCodePermissionRules(merged.permission),
-      ...parseOpenCodePermissionRules(merged.permissions),
-    ];
-    if (globalRules.length === 0) {
-      return { globalRules: [], perAgentRules: [] };
-    }
-    // Canonical agent rules come before display-alias rules so the visible
-    // agent's own override wins under last-match-wins without leaking back
-    // onto the canonical identity.
-    const candidateNames: string[] = [];
-    for (const [canonical, display] of Object.entries(identities)) {
-      if (
-        display === agent &&
-        canonical !== agent &&
-        !candidateNames.includes(canonical)
-      ) {
-        candidateNames.push(canonical);
-      }
-    }
-    if (!candidateNames.includes(agent)) candidateNames.push(agent);
-    const perAgentRules: V2PermissionRule[] = [];
-    for (const section of [merged.agent, merged.agents]) {
-      if (!isRecord(section)) continue;
-      for (const name of candidateNames) {
-        const entry = section[name];
-        if (!isRecord(entry)) continue;
-        perAgentRules.push(
-          ...parseOpenCodePermissionRules(entry.permission),
-          ...parseOpenCodePermissionRules(entry.permissions),
-        );
-      }
-    }
-    return { globalRules, perAgentRules };
-  } catch {
-    return { globalRules: [], perAgentRules: [] };
-  }
-}
-
 /** Finalized host agent inventory, in native default-first order. */
 async function listHostAgents(
   agentApi: Partial<Pick<V2Context['agent'], 'list'>> | undefined,
@@ -1285,524 +996,233 @@ function isVisiblePrimary(agent: Record<string, unknown>): boolean {
   );
 }
 
-function classifyPermissionIdentity(
-  parentKnown: boolean,
-  parentID: string | undefined,
-  agent: string | undefined,
-  pluginAgents: ReadonlySet<string>,
-): PermissionIdentityState {
-  if (parentKnown && !parentID && agent) return 'unmanaged';
-  if (!parentKnown || !agent) return 'unknown';
-  if (!parentID) return 'unknown';
-  return pluginAgents.has(agent) ? 'managed' : 'unmanaged';
+export interface V2PermissionRulesOptions {
+  permissionForAgent(
+    agent: string,
+    sessionRules: readonly V2PermissionRule[],
+  ): Promise<readonly V2PermissionRule[]>;
+  marketplaceAgentNames(): ReadonlySet<string>;
 }
 
-/**
- * Per-session permission rules bridge (`ctx.session.update`,
- * capability-probed, fail-soft).
- *
- * v2 children inherit their parent's session-scoped rules at creation
- * and were previously governed ONLY by the static agent-level permission
- * list mapped at agent-transform time (`adaptPermissions`). This bridge
- * observes the RAW v2 `session.created` event from the setup event pump
- * and, for each plugin-managed child session (parentID present AND the
- * child's agent is plugin-defined — the v2-local equivalent of the
- * event-router's `shouldManageSession(parent)` gate, since session agent
- * metadata lives inside the plugin factory), installs the child agent's
- * task-policy as ordered session-scoped rules via
- * `session.update({sessionID, permissions})` exactly once per sessionID
- * (duplicate event delivery is idempotent).
- *
- * `permissions` REPLACES the whole session-scoped rule list (identical
- * replace-semantics to the removed `permission.rules` — both call the
- * host's sessions.setPermissions), so root sessions and foreign-agent
- * children are never touched. Hosts without the capability degrade
- * with the one-time warning above. Failures are logged, never thrown
- * into the event pump.
- */
+const MARKETPLACE_PERMISSION_KEY =
+  'oh-my-opencode-slim.marketplace-permissions';
+
+function permissionRules(value: unknown): V2PermissionRule[] {
+  if (
+    !Array.isArray(value) ||
+    value.some(
+      (rule) =>
+        !isRecord(rule) ||
+        typeof rule.action !== 'string' ||
+        typeof rule.resource !== 'string' ||
+        (rule.effect !== 'allow' &&
+          rule.effect !== 'deny' &&
+          rule.effect !== 'ask'),
+    )
+  ) {
+    throw new Error('Malformed native permission rules');
+  }
+  return value.map(({ action, resource, effect }) => ({
+    action,
+    resource,
+    effect,
+  }));
+}
+
+async function readFinalizedAgentPermissions(
+  agentApi: V2Context['agent'],
+  agent: string,
+): Promise<V2PermissionRule[]> {
+  const response = await agentApi.list();
+  const listed =
+    isRecord(response) && Array.isArray(response.data)
+      ? response.data
+      : response;
+  if (!Array.isArray(listed))
+    throw new Error('Native agent catalog unavailable');
+  const entry = listed.find((entry) => isRecord(entry) && entry.id === agent);
+  if (!entry)
+    throw new Error(`Finalized host policy unavailable for '${agent}'`);
+  return permissionRules(entry.permissions);
+}
+
+/** Native session rules remain native. Only package children receive a ceiling;
+ * their original rules live in host metadata and are restored on leaving it. */
 export function createPermissionRulesBridge(
-  session: V2Context['session'] | undefined,
+  session: V2Context['session'],
   options: V2PermissionRulesOptions,
-): {
-  /** Observe one raw event, cache identity before any awaited permission
-   * projection, and invalidate stale session identities. Never throws. */
-  observeEvent(event: Record<string, unknown>): Promise<void>;
-  /** Compatibility seam for focused bridge tests and child creation paths. */
-  observeSessionCreated(event: Record<string, unknown>): Promise<void>;
-  /** Reclassify identities observed before the finalized plugin-agent roster
-   * was available. Runs inside the agent transform, so it must not resolve
-   * policy: the prompt barrier installs rules for newly managed children
-   * once the host has finalized every agent. */
-  refreshPluginAgents(): void;
-  /** Cache-first prompt barrier. Unknown identities degrade if lookup is
-   * unavailable; known managed identities fail closed on update failures.
-   * Marketplace setups also require identity and policy resolution. */
-  ensurePromptPermission(sessionID: string): Promise<void>;
-  /** null means a verified root; undefined means ancestry is unknown. */
-  parentOf(sessionID: string): Promise<string | null | undefined>;
-  verifyRequestAgent(sessionID: string, agent: string): Promise<void>;
-  dispose(): Promise<void>;
-} {
-  /** sessionIDs whose rules application was handled (strictly once per
-   * child; FIFO-bounded like every per-session bridge map). */
-  const applied = new Map<string, true>();
-  const identities = new Map<string, PermissionSessionIdentity | null>();
-  const pendingIdentityLookups = new Map<
+) {
+  const admitted = new Map<string, string>();
+  const pending = new Map<
     string,
-    { invalidated: boolean; operation?: Promise<void> }
-  >();
-  const applying = new Map<
-    string,
-    { operation: Promise<void>; timedOut: boolean }
+    { operation: Promise<void>; expired: boolean }
   >();
   let disposed = false;
-  let disposal: Promise<void> | undefined;
 
-  function cacheIdentity(
+  async function read(sessionID: string) {
+    const response = await session.get?.({ sessionID });
+    const record =
+      isRecord(response) && isRecord(response.data) ? response.data : response;
+    if (!isRecord(record) || (record.id ?? record.sessionID) !== sessionID)
+      throw new Error(`Native session identity unavailable for '${sessionID}'`);
+    return record;
+  }
+  function active(attempt?: { expired: boolean }) {
+    if (attempt?.expired) throw new Error('Permission admission expired');
+    if (disposed) throw new Error('permission rules bridge is disposed');
+  }
+  async function update(
     sessionID: string,
-    identity: PermissionSessionIdentity | null,
-    lookup?: { invalidated: boolean; operation?: Promise<void> },
-  ): void {
-    const pendingLookup = pendingIdentityLookups.get(sessionID);
-    if (pendingLookup && pendingLookup !== lookup) {
-      pendingLookup.invalidated = true;
-    }
-    identities.set(sessionID, identity);
-    pruneSessionMap(identities);
+    fields: {
+      permissions?: V2PermissionRule[];
+      metadata?: Record<string, unknown>;
+    },
+    attempt: { expired: boolean },
+  ) {
+    active(attempt);
+    if (!session.update) throw new Error('ctx.session.update unavailable');
+    await session.update({ sessionID, ...fields });
+    active(attempt);
   }
-
-  function identityFromPayload(
-    payload: Record<string, unknown>,
-    mode: 'created' | 'lookup' | 'selected',
-    previous?: PermissionSessionIdentity | null,
-  ): PermissionSessionIdentity {
-    const parentProvided = Object.hasOwn(payload, 'parentID');
-    const parentKnown =
-      mode === 'created' ||
-      mode === 'lookup' ||
-      parentProvided ||
-      previous?.parentKnown === true;
-    const parentValue = parentProvided
-      ? payload.parentID
-      : mode === 'lookup'
-        ? undefined
-        : previous?.parentID;
-    const parentID =
-      typeof parentValue === 'string' && parentValue ? parentValue : undefined;
-    const agentValue = payload.agent ?? previous?.agent;
-    const agent =
-      typeof agentValue === 'string' && agentValue ? agentValue : undefined;
-    return {
-      parentKnown,
-      ...(parentID ? { parentID } : {}),
-      ...(agent ? { agent } : {}),
-      state: classifyPermissionIdentity(
-        parentKnown,
-        parentID,
-        agent,
-        options.pluginAgents,
-      ),
-    };
-  }
-
-  function warnUnknownIdentity(): void {
-    if (permissionIdentityUnavailableWarned) return;
-    permissionIdentityUnavailableWarned = true;
-    log(PERMISSION_IDENTITY_UNAVAILABLE_WARNING);
-  }
-
-  function rejectUnknownIdentity(): never {
-    warnUnknownIdentity();
-    throw new Error(
-      'child session identity is unknown; prompt blocked until its permission policy is installed',
-    );
-  }
-
-  function marketplacePolicyRequired(): boolean {
-    return typeof options.requireKnownIdentity === 'function'
-      ? options.requireKnownIdentity()
-      : options.requireKnownIdentity === true;
-  }
-
-  function isClassifiedAgent(agent: string | undefined): boolean {
-    return Boolean(
-      agent &&
-        (options.pluginAgents.has(agent) ||
-          options.knownAgentNames?.().has(agent)),
-    );
-  }
-
-  /** Admits a child whose agent is plugin-classified, or a foreign-plugin
-   * agent the host lists live. Marketplace names never take the host path,
-   * so the marketplace ceiling holds; a failed host read stays unadmitted. */
-  async function isAdmittedChildAgent(
-    agent: string | undefined,
-  ): Promise<boolean> {
-    if (isClassifiedAgent(agent)) return true;
-    if (!agent || options.marketplaceAgentNames?.().has(agent)) return false;
-    try {
-      return Boolean((await options.hostAgentNames?.())?.has(agent));
-    } catch (error) {
-      log('[v2][permission-rules] host agent list failed; child not admitted', {
-        agent,
-        err: String(error),
-      });
-      return false;
-    }
-  }
-
-  function rejectDirectRootMarketplaceAgent(agent: string): never {
-    throw new Error(
-      `direct root marketplace agent '${agent}' cannot be admitted because its permission ceiling cannot be enforced without replacing root session permissions`,
-    );
-  }
-
-  function rejectDirectRootMarketplaceAgentIfNeeded(
-    identity: PermissionSessionIdentity,
-  ): void {
+  async function apply(sessionID: string, attempt: { expired: boolean }) {
+    active(attempt);
+    admitted.delete(sessionID);
+    const record = await read(sessionID);
+    active(attempt);
+    const metadata = isRecord(record.metadata) ? record.metadata : {};
+    const marker = metadata[MARKETPLACE_PERMISSION_KEY];
     if (
-      identity.parentKnown &&
-      !identity.parentID &&
-      identity.agent &&
-      options.marketplaceAgentNames?.().has(identity.agent)
-    ) {
-      rejectDirectRootMarketplaceAgent(identity.agent);
+      marker !== undefined &&
+      (!isRecord(marker) || typeof marker.sessionID !== 'string')
+    )
+      throw new Error('Malformed Marketplace permission marker');
+    // An inherited marker belongs to the ancestor. Its original rules must
+    // never replace this child's actual inherited (possibly narrower) rules.
+    const ownsMarker = isRecord(marker) && marker.sessionID === sessionID;
+    const agent = typeof record.agent === 'string' ? record.agent : undefined;
+    if (!agent || !options.marketplaceAgentNames().has(agent)) {
+      admitted.delete(sessionID);
+      if (!ownsMarker) return;
+      await update(
+        sessionID,
+        { permissions: permissionRules(marker.permissions) },
+        attempt,
+      );
+      const rest = { ...metadata };
+      delete rest[MARKETPLACE_PERMISSION_KEY];
+      await update(sessionID, { metadata: rest }, attempt);
+      return;
     }
-  }
-
-  async function applyChildSessionRules(
-    sessionID: string,
-    agent: string,
-    identity: PermissionSessionIdentity,
-  ): Promise<void> {
-    if (disposed) {
-      throw new Error('permission rules bridge is disposed');
-    }
-    if (applied.has(sessionID)) return;
-    const inFlight = applying.get(sessionID);
-    if (inFlight) {
-      return await withTimeout(
-        inFlight.operation,
-        PERMISSION_RULES_OPERATION_TIMEOUT_MS,
-        'Child permission update timed out',
+    if (!record.parentID) {
+      throw new Error(
+        `direct root marketplace agent '${agent}' cannot be admitted`,
       );
     }
-    if (applying.size >= MAX_PENDING_PERMISSION_UPDATES) {
-      throw new Error('too many unresolved child permission updates');
+    const original = ownsMarker
+      ? permissionRules(marker.permissions)
+      : permissionRules(record.permissions ?? []);
+    const compiled = [...(await options.permissionForAgent(agent, original))];
+    active(attempt);
+    if (!ownsMarker) {
+      // Persist the native baseline before the replacing write; either failure
+      // remains recoverable through the same marker on the next admission.
+      await update(
+        sessionID,
+        {
+          metadata: {
+            ...metadata,
+            [MARKETPLACE_PERMISSION_KEY]: { sessionID, permissions: original },
+          },
+        },
+        attempt,
+      );
     }
-    const task = { operation: Promise.resolve(), timedOut: false };
-    task.operation = applyRules(sessionID, agent, identity, task);
-    applying.set(sessionID, task);
-    // Observe raw completion independently of the bounded admission wait.
-    // A timed-out host call stays in the map until it really settles so a
-    // duplicate never issues a second write over an unresolved original.
-    void task.operation.then(
-      () => {
-        if (applying.get(sessionID) === task) applying.delete(sessionID);
-      },
-      () => {
-        if (applying.get(sessionID) === task) applying.delete(sessionID);
-      },
-    );
+    if (JSON.stringify(record.permissions) !== JSON.stringify(compiled)) {
+      await update(sessionID, { permissions: compiled }, attempt);
+    }
+    admitted.set(sessionID, agent);
+    pruneSessionMap(admitted);
+  }
+  async function ensurePromptPermission(sessionID: string) {
+    let task = pending.get(sessionID);
+    if (!task) {
+      if (pending.size >= MAX_PENDING_PERMISSION_UPDATES) {
+        throw new Error('too many unresolved child permission updates');
+      }
+      task = { operation: Promise.resolve(), expired: false };
+      task.operation = apply(sessionID, task);
+      pending.set(sessionID, task);
+      const admittedTask = task;
+      const clear = () => {
+        if (pending.get(sessionID) === admittedTask) pending.delete(sessionID);
+      };
+      void task.operation.then(clear, clear);
+    }
     try {
       await withTimeout(
         task.operation,
         PERMISSION_RULES_OPERATION_TIMEOUT_MS,
-        'Child permission update timed out',
+        'Permission admission timed out',
       );
-    } catch (err) {
-      if (err instanceof OperationTimeoutError) task.timedOut = true;
-      throw err;
+    } catch (error) {
+      if (error instanceof OperationTimeoutError) task.expired = true;
+      throw error;
     }
   }
-
-  async function applyRules(
-    sessionID: string,
-    agent: string,
-    identity: PermissionSessionIdentity,
-    attempt: { operation: Promise<void>; timedOut: boolean },
-  ): Promise<void> {
-    const updateFn = session?.update;
-    if (typeof updateFn !== 'function') {
-      if (!permissionRulesUnavailableWarned) {
-        permissionRulesUnavailableWarned = true;
-        (
-          options.onUnavailable ??
-          (() => log(PERMISSION_RULES_UNAVAILABLE_WARNING))
-        )();
-      }
-      throw new Error('ctx.session.update unavailable');
-    }
-    const permission = await options.permissionForAgent(agent);
-    if (permission === undefined) {
-      throw new Error(`permission policy unavailable for agent '${agent}'`);
-    }
-    const rules = Array.isArray(permission)
-      ? permission.filter(
-          (rule): rule is V2PermissionRule =>
-            isRecord(rule) &&
-            typeof rule.action === 'string' &&
-            typeof rule.resource === 'string' &&
-            (rule.effect === 'allow' ||
-              rule.effect === 'ask' ||
-              rule.effect === 'deny'),
-        )
-      : deriveExactPermissionRules(permission);
-    if (rules.length === 0) {
-      // Legacy permission maps may contain only wildcard-only shapes; an
-      // empty replace would add nothing over static agent permissions.
-      // Marked handled here — an empty derivation is a final
-      // answer that cannot change between duplicate events.
+  return {
+    ensurePromptPermission,
+    async verifyRequestAgent(sessionID: string, agent: string) {
+      active();
+      const expected = admitted.get(sessionID);
+      if (expected === agent) return;
       if (
-        disposed ||
-        attempt.timedOut ||
-        identities.get(sessionID) !== identity
+        expected === undefined &&
+        options.marketplaceAgentNames().has(agent)
       ) {
-        throw new Error('permission identity changed before policy completion');
-      }
-      applied.set(sessionID, true);
-      pruneSessionMap(applied);
-      log(
-        '[v2][permission-rules] no exact-match rules derivable for child session',
-        { sessionID, agent },
-      );
-      return;
-    }
-    if (
-      disposed ||
-      attempt.timedOut ||
-      identities.get(sessionID) !== identity
-    ) {
-      throw new Error('permission identity changed before policy update');
-    }
-    await updateFn.call(session, { sessionID, permissions: rules });
-    if (
-      disposed ||
-      attempt.timedOut ||
-      identities.get(sessionID) !== identity
-    ) {
-      throw new Error('permission update settled after its barrier expired');
-    }
-    // Latch only after the host call resolves: a rejected call leaves
-    // the slot free, so a replayed or duplicate session.created retries
-    // instead of stranding the child on inherited session rules
-    // (review on #1194). Concurrent duplicates at worst re-send the
-    // same replace payload — idempotent on the host side.
-    applied.set(sessionID, true);
-    pruneSessionMap(applied);
-    log('[v2][permission-rules] applied compiled rules to child session', {
-      sessionID,
-      agent,
-      count: rules.length,
-    });
-  }
-
-  async function enforceKnownIdentity(
-    sessionID: string,
-    identity: PermissionSessionIdentity | null | undefined,
-  ): Promise<void> {
-    if (identity?.state !== 'managed' || !identity.agent) return;
-    await applyChildSessionRules(sessionID, identity.agent, identity);
-  }
-
-  async function observeEvent(event: Record<string, unknown>): Promise<void> {
-    try {
-      if (!isRecord(event) || typeof event.type !== 'string') return;
-      const payload = resolveV2EventPayload(event);
-      const sessionID =
-        typeof payload.sessionID === 'string'
-          ? payload.sessionID
-          : typeof payload.id === 'string'
-            ? payload.id
-            : undefined;
-      if (!sessionID) return;
-
-      if (event.type === 'session.deleted') {
-        cacheIdentity(sessionID, null);
-        applied.delete(sessionID);
-        return;
-      }
-
-      if (
-        event.type !== 'session.created' &&
-        event.type !== 'session.agent.selected'
-      ) {
-        return;
-      }
-      const previous = identities.get(sessionID);
-      const identity = identityFromPayload(
-        payload,
-        event.type === 'session.created' ? 'created' : 'selected',
-        previous,
-      );
-      const unchanged =
-        event.type === 'session.created' &&
-        previous !== undefined &&
-        previous !== null &&
-        previous.parentKnown === identity.parentKnown &&
-        previous.parentID === identity.parentID &&
-        previous.agent === identity.agent &&
-        previous.state === identity.state;
-      const nextIdentity = unchanged ? previous : identity;
-      if (!unchanged) {
-        cacheIdentity(sessionID, nextIdentity);
-        applied.delete(sessionID);
-      }
-      await enforceKnownIdentity(sessionID, nextIdentity);
-    } catch (err) {
-      // The event pump stays fail-soft; a later prompt or duplicate event may
-      // retry a rejected/expired projection.
-      log('[v2][permission-rules] bridge failed', String(err));
-    }
-  }
-
-  async function loadSessionIdentity(sessionID: string) {
-    const getSession = session?.get;
-    if (disposed || typeof getSession !== 'function') return;
-    let pendingLookup = pendingIdentityLookups.get(sessionID);
-    if (!pendingLookup) {
-      if (pendingIdentityLookups.size >= MAX_PENDING_PERMISSION_UPDATES) return;
-      pendingLookup = { invalidated: false };
-      pendingIdentityLookups.set(sessionID, pendingLookup);
-      const lookup = pendingLookup;
-      lookup.operation = (async () => {
-        try {
-          const response = await withTimeout(
-            getSession.call(session, { sessionID }),
-            PERMISSION_RULES_OPERATION_TIMEOUT_MS,
-            'Child session identity lookup timed out',
+        // Restart recovery can resume a host Job without a new prompt. Verify
+        // its durable ceiling as loaded; never change an already-built catalog.
+        const record = await read(sessionID);
+        const metadata = isRecord(record.metadata) ? record.metadata : {};
+        const marker = metadata[MARKETPLACE_PERMISSION_KEY];
+        if (
+          record.parentID &&
+          record.agent === agent &&
+          isRecord(marker) &&
+          marker.sessionID === sessionID
+        ) {
+          const rules = await options.permissionForAgent(
+            agent,
+            permissionRules(marker.permissions),
           );
-          if (lookup.invalidated || disposed) return;
-          const record =
-            isRecord(response) && isRecord(response.data)
-              ? response.data
-              : response;
-          const hasStoredSessionId =
-            isRecord(record) &&
-            ((typeof record.id === 'string' && record.id.length > 0) ||
-              (typeof record.sessionID === 'string' &&
-                record.sessionID.length > 0));
-          if (!isRecord(record)) return;
-          const identity = identityFromPayload(record, 'lookup');
-          if (!identity.parentID && !identity.agent) {
-            if (!hasStoredSessionId) return;
-            identity.state = 'unmanaged';
-          }
-          cacheIdentity(sessionID, identity, lookup);
-        } catch (err) {
-          if (!lookup.invalidated && !disposed) {
-            log(
-              '[v2][permission-rules] session identity lookup failed',
-              String(err),
-            );
-          }
-        } finally {
-          if (pendingIdentityLookups.get(sessionID) === lookup) {
-            pendingIdentityLookups.delete(sessionID);
+          active();
+          if (JSON.stringify(record.permissions) === JSON.stringify(rules)) {
+            admitted.set(sessionID, agent);
+            pruneSessionMap(admitted);
+            return;
           }
         }
-      })();
-    }
-    await pendingLookup.operation;
-    return identities.get(sessionID);
-  }
-
-  async function parentOf(sessionID: string) {
-    const known = identities.get(sessionID);
-    const identity =
-      known?.parentKnown || known === null
-        ? known
-        : await loadSessionIdentity(sessionID);
-    return identity?.parentKnown ? (identity.parentID ?? null) : undefined;
-  }
-
-  async function ensurePromptPermission(sessionID: string): Promise<void> {
-    if (disposed) throw new Error('permission rules bridge is disposed');
-    const known = identities.get(sessionID);
-    const current =
-      known && known.state !== 'unknown'
-        ? known
-        : await loadSessionIdentity(sessionID);
-    if (disposed) throw new Error('permission rules bridge is disposed');
-    if (current) rejectDirectRootMarketplaceAgentIfNeeded(current);
-    if (current?.state === 'managed') {
-      await enforceKnownIdentity(sessionID, current);
-    } else if (current?.state === 'unknown' || current === null || !current) {
-      if (marketplacePolicyRequired()) rejectUnknownIdentity();
-      warnUnknownIdentity();
-    } else if (marketplacePolicyRequired()) {
-      if (!current.parentID && current.agent) return;
-      const admitted = current.parentID
-        ? await isAdmittedChildAgent(current.agent)
-        : await options.defaultAgent?.();
-      if (disposed) throw new Error('permission rules bridge is disposed');
-      const latest = identities.get(sessionID);
-      if (latest !== current) {
-        if (!latest && marketplacePolicyRequired()) rejectUnknownIdentity();
-        return ensurePromptPermission(sessionID);
       }
-      if (!admitted) rejectUnknownIdentity();
-      if (!current.parentID && typeof admitted === 'string') {
-        // The native default is a live selection, never a stored identity.
-        rejectDirectRootMarketplaceAgentIfNeeded({
-          ...current,
-          agent: admitted,
-        });
+      if (
+        options.marketplaceAgentNames().has(agent) ||
+        expected !== undefined
+      ) {
+        throw new Error(
+          `Marketplace policy not admitted for '${agent}'; prompt the session again`,
+        );
       }
-    }
-  }
-
-  function refreshPluginAgents(): void {
-    for (const [sessionID, identity] of identities) {
-      if (!identity) continue;
-      const state = classifyPermissionIdentity(
-        identity.parentKnown,
-        identity.parentID,
-        identity.agent,
-        options.pluginAgents,
-      );
-      if (state === identity.state) continue;
-      identities.set(sessionID, { ...identity, state });
-    }
-  }
-
-  return {
-    observeEvent,
-    observeSessionCreated: observeEvent,
-    ensurePromptPermission,
-    refreshPluginAgents,
-    parentOf,
-    async verifyRequestAgent(sessionID, agent) {
-      if (!options.marketplaceAgentNames?.().has(agent)) return;
-      const parent = await parentOf(sessionID);
-      if (parent === undefined) rejectUnknownIdentity();
-      if (parent === null) rejectDirectRootMarketplaceAgent(agent);
     },
-    dispose() {
-      if (disposal) return disposal;
+    async parentOf(sessionID: string): Promise<string | null> {
+      const record = await read(sessionID);
+      return typeof record.parentID === 'string' ? record.parentID : null;
+    },
+    async dispose() {
       disposed = true;
-      const active = [...applying.values()];
-      disposal = withTimeout(
-        Promise.allSettled(active.map((attempt) => attempt.operation)).then(
-          () => undefined,
-        ),
+      await withTimeout(
+        Promise.allSettled([...pending.values()].map((task) => task.operation)),
         PERMISSION_RULES_OPERATION_TIMEOUT_MS,
-        'Timed out draining child permission updates during shutdown',
-      )
-        .catch((err) => {
-          for (const attempt of active) attempt.timedOut = true;
-          log(
-            '[v2][permission-rules] bounded shutdown drain ended',
-            String(err),
-          );
-        })
-        .then(() => {
-          applying.clear();
-          identities.clear();
-          pendingIdentityLookups.clear();
-          applied.clear();
-        });
-      return disposal;
+        'Permission bridge shutdown timed out',
+      );
+      admitted.clear();
     },
   };
 }
@@ -2557,7 +1977,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             permissions: Record<string, V2PermissionRule[]>;
           }
         | undefined;
-      let permissionRulesBridgeEnabled = false;
       const pluginAgents = new Set<string>();
       // Startup request settings per agent. Primaries apply these in every
       // routing mode (a captured child profile supersedes them); `off` has no
@@ -2566,7 +1985,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         string,
         { options: Record<string, unknown>; temperature?: number }
       >();
-      let marketplaceAgentsRequirePromptPolicy = false;
       let permissionRulesBridge:
         | ReturnType<typeof createPermissionRulesBridge>
         | undefined;
@@ -2580,12 +1998,23 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           'Marketplace agents require session model request hooks',
         );
       }
-      registryBridge.setMarketplaceSkillReader(async () => {
+      const nativeSkillReader = async (): Promise<readonly string[]> => {
         if (typeof ctx.skill?.list !== 'function') {
           throw new Error('Native skill inventory unavailable');
         }
-        return skillIdsFromResponse(await ctx.skill.list(), 'id');
-      });
+        return nativeIdsFromResponse(await ctx.skill.list(), 'id');
+      };
+      const nativeMcpReader = async (): Promise<readonly string[]> => {
+        if (typeof ctx.mcp?.list !== 'function') {
+          throw new Error('Native MCP inventory unavailable');
+        }
+        return nativeIdsFromResponse(
+          await ctx.mcp.list({ location: { directory } }),
+          'name',
+        );
+      };
+      registryBridge.setNativeSkillReader(nativeSkillReader);
+      registryBridge.setNativeMcpReader(nativeMcpReader);
       const configCommands: Record<string, unknown> = {};
       registryBridge.prepareCommands(configCommands);
       const command = configCommands.command as
@@ -2652,16 +2081,15 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           return;
         }
         finalizedRegistry = registry;
-        marketplaceAgentsRequirePromptPolicy =
-          registry.marketplaceAgentNames.length > 0;
         // Deferred agent finalization is the first point where marketplace
         // agents are known. Latch capability failures for the readiness barrier.
         if (
           registry.marketplaceAgentNames.length &&
-          typeof ctx.session?.update !== 'function'
+          (typeof ctx.session?.update !== 'function' ||
+            typeof ctx.session?.get !== 'function')
         ) {
           permissionSnapshotFailure = new Error(
-            'Marketplace agents require ctx.session.update to enforce child permission ceilings',
+            'Marketplace agents require ctx.session.update and ctx.session.get to enforce child permission ceilings',
           );
           resolvePermissionSnapshotReady();
           return;
@@ -2672,9 +2100,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         >;
         pluginAgents.clear();
         for (const name of Object.keys(resolvedAgents)) pluginAgents.add(name);
-        if (permissionRulesBridge) {
-          permissionRulesBridge.refreshPluginAgents();
-        }
         for (const [name, cfg] of Object.entries(resolvedAgents)) {
           if (
             !registry.agentNames.includes(name) &&
@@ -2852,12 +2277,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         registryBridge.retire();
         throw err;
       }
-      permissionRulesBridgeEnabled = typeof ctx.session?.update === 'function';
-      if (!permissionRulesBridgeEnabled && !permissionRulesUnavailableWarned) {
-        permissionRulesUnavailableWarned = true;
-        log(PERMISSION_RULES_UNAVAILABLE_WARNING);
-      }
-
       // ── Runtime profiles + config-file watcher ──
       // Watches every config candidate (user + project, .json + .jsonc,
       // including not-yet-created files/directories). On a settled change the
@@ -2874,7 +2293,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // Dropped on every profile refresh so a retired/added model is re-read.
       const modelCatalogCache: ModelImageCapabilityCache = {};
       let currentBundle: SessionTeamBundle | undefined;
-      let currentBundleFallback = false;
       let profilesRegistry: typeof finalizedRegistry;
       const runtimeProfilesNeeded =
         presetRoutingEnabled ||
@@ -2892,7 +2310,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 ok: true;
                 profiles: V2AgentRuntimeProfiles;
                 bundle: SessionTeamBundle;
-                fallback: boolean;
               }
             | { ok: false; reason: string }
           >)
@@ -2912,12 +2329,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             result.profiles,
           );
           currentBundle = { ...result.bundle, profiles };
-          currentBundleFallback = result.fallback;
           profilesRegistry = registryAtResolution;
-        } else {
-          // A rejected refresh keeps the last-good bundle; default roots must
-          // not adopt it while the live config is invalid.
-          currentBundleFallback = true;
         }
         return result;
       };
@@ -2937,7 +2349,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               throw new Error('Session team snapshot unavailable');
             return currentBundle;
           },
-          currentIsFallback: () => currentBundleFallback,
           named: async (presetName) => {
             await withTimeout(
               permissionSnapshotReadiness,
@@ -3068,19 +2479,17 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         >;
         const toolEntries = Object.entries(tools);
         if (toolEntries.length > 0) {
-          // Precompute JSON schemas from zod shapes (zod is bundled in v2 build).
-          const zod = (await import('zod')) as unknown as {
-            object?: (s: unknown) => unknown;
-            toJSONSchema?: (s: unknown) => unknown;
-          };
+          // Use the schema creator's converter to preserve its metadata.
+          const zod = (await import('@opencode-ai/plugin')).tool.schema;
           const schemaFor = (def: Record<string, unknown>): unknown => {
             const args = def.args;
             if (!args || typeof args !== 'object') {
               return { type: 'object', properties: {} };
             }
             try {
-              const obj = zod.object?.(args);
-              if (zod.toJSONSchema && obj) return zod.toJSONSchema(obj);
+              return zod.toJSONSchema(
+                zod.object(args as Parameters<typeof zod.object>[0]),
+              );
             } catch {
               /* fall through */
             }
@@ -3220,10 +2629,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             );
           } else {
             const packageRoot = path.dirname(runtimePackageJson);
-            const disabled = [...(pluginConfig.disabled_skills ?? [])];
             const infos = buildBundledSkillInfos(
               packageRoot,
-              disabled,
               pluginConfig.autoinvoke_skills,
             );
             if (infos.length > 0 || hasLegacySkillSyncState()) {
@@ -3243,23 +2650,18 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 for (const info of infos) draft.add(info);
                 log('[v2] bundled skills registered in-process', {
                   count: infos.length,
-                  disabled: disabled.length,
                 });
                 if (!legacyMigrated) {
                   try {
-                    const legacy = removeLegacySkillSyncState(
-                      undefined,
-                      disabled,
-                    );
+                    const legacy = removeLegacySkillSyncState();
                     // Latch only on success: a throwing cleanup is transient and
                     // must be retried by a later rebuild. An unreadable manifest
                     // returns normally, so it still latches and is not retried.
                     legacyMigrated = true;
-                    if (legacy.kept.length > 0 || legacy.backedUp.length > 0) {
-                      log(
-                        '[v2] legacy skill copies: kept customized (shadow the in-process registration), backed up disabled',
-                        { kept: legacy.kept, backedUp: legacy.backedUp },
-                      );
+                    if (legacy.kept.length > 0) {
+                      log('[v2] legacy skill copies: kept customized', {
+                        kept: legacy.kept,
+                      });
                     }
                     if (legacy.manifestUnreadable) {
                       log(
@@ -3688,7 +3090,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     event.agent,
                   );
                 }
-                await registryBridge.verifyMarketplaceSkills();
+                await registryBridge.verifyMarketplaceDependencies(event.agent);
               }
               await headers?.(event);
             },
@@ -3825,9 +3227,13 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                   // identity before classifying its owner; named native
                   // targets keep the no-read passthrough below.
                   if (!agentType && typeof args.task_id === 'string') {
-                    agentType =
-                      (await presets.ensureAdmission(args.task_id))?.identity
-                        .agent ?? '';
+                    const target = await presets.ensureAdmission(
+                      args.task_id,
+                      undefined,
+                      undefined,
+                      parentSessionID,
+                    );
+                    agentType = target?.identity.agent ?? '';
                   }
                   // Legacy configuration aliases do not own native agents.
                   // Even passthrough calls need a handoff to the wrapper.
@@ -4046,92 +3452,32 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             | ((i: { event: Record<string, unknown> }) => Promise<void>)
             | undefined;
           if (eventHook || interviewBridge) {
-            // ── Per-session permission rules (ctx.session.update) ──
-            // Plugin-managed child sessions get their agent's task-policy
-            // installed as ordered session-scoped rules at creation
-            // (session.update's `permissions` REPLACES the session-scoped
-            // list). Fail-soft inside the bridge; the v1 event dispatch
-            // below never depends on it (capability-absent hosts degrade
-            // with a one-time deterministic warning).
-            if (permissionRulesBridgeEnabled) {
+            // Native session metadata retains only the original package baseline.
+            // Ordinary admissions perform no permission writes.
+            if (typeof ctx.session.get === 'function') {
               permissionRulesBridge = createPermissionRulesBridge(ctx.session, {
-                permissionForAgent: async (agent) => {
+                permissionForAgent: async (agent, sessionRules) => {
                   const registry = finalizedRegistry;
-                  const registered = registry?.nativePolicies[agent]?.rules;
-                  if (!registry || !registered) return registered;
-                  // The host appends global and per-agent config rules AFTER
-                  // plugin agent transforms (#1374), so the registered policy
-                  // lacks them. Session rules are evaluated after agent rules:
-                  // installing the registered policy would override the
-                  // user's globals. Project the finalized agent instead and
-                  // re-apply only plugin-owned ceilings.
-                  try {
-                    if (agentRebuild) await agentRebuild;
-                    const finalized = await readFinalizedAgentPermissions(
-                      ctx.agent,
-                      agent,
-                    );
-                    if (finalized) {
-                      const hostPermissionContext =
-                        readHostConfigPermissionContext(
-                          directory,
-                          agent,
-                          registry.identities,
-                        );
-                      return registry.compileChildPermissions(
-                        agent,
-                        finalized,
-                        hostPermissionContext,
-                      );
-                    }
-                  } catch (err) {
-                    log(
-                      '[v2][permission-rules] finalized agent policy unavailable; using registered policy',
-                      { agent, err: String(err) },
-                    );
-                  }
-                  return registered;
+                  if (!registry) throw new Error('Agent registry unavailable');
+                  if (agentRebuild) await agentRebuild;
+                  const finalized = await readFinalizedAgentPermissions(
+                    ctx.agent,
+                    agent,
+                  );
+                  return registry.compileChildPermissions(agent, [
+                    ...finalized,
+                    ...sessionRules,
+                  ]);
                 },
-                pluginAgents,
-                requireKnownIdentity: () =>
-                  marketplaceAgentsRequirePromptPolicy,
                 marketplaceAgentNames: () => {
                   const registry = finalizedRegistry;
-                  if (!registry) return new Set();
                   return new Set(
-                    registry.marketplaceAgentNames.flatMap((name) => [
+                    registry?.marketplaceAgentNames.flatMap((name) => [
                       name,
                       registry.identities[name] ?? name,
-                    ]),
+                    ]) ?? [],
                   );
                 },
-                hostAgentNames: async () =>
-                  new Set(
-                    (await listHostAgents(ctx.agent)).map(({ id }) => id),
-                  ),
-                knownAgentNames: () => {
-                  const names = new Set<string>(pluginAgents);
-                  for (const [name, config] of Object.entries(
-                    nativeAgentSnapshot?.agents ?? {},
-                  )) {
-                    names.add(name);
-                    if (typeof config.displayName === 'string') {
-                      names.add(config.displayName);
-                    }
-                  }
-                  const registry = finalizedRegistry;
-                  if (registry) {
-                    for (const [name, identity] of Object.entries(
-                      registry.identities,
-                    )) {
-                      names.add(name);
-                      names.add(identity);
-                    }
-                  }
-                  return names;
-                },
-                defaultAgent: async () =>
-                  (await listHostAgents(ctx.agent)).find(isVisiblePrimary)?.id,
               });
               const permissionBridge = permissionRulesBridge;
               disposers.push(() => permissionBridge.dispose());
@@ -4195,7 +3541,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                             await sessionPresets.remove(id);
                         }
                       }
-                      await permissionRulesBridge?.observeEvent(next.value);
                       if (eventHook) {
                         for (const ev of mapV2EventToV1(next.value)) {
                           await eventHook({ event: ev });
