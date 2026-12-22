@@ -165,10 +165,11 @@ On Windows, psmux 3.4.0 or newer uses this adapter with `type: "tmux"` or
 in PowerShell, so keep psmux's `default-shell` set to PowerShell.
 
 **Zellij** — requires Zellij **0.44.1 or newer**. Detected via
-`ZELLIJ_PANE_ID`; every command is addressed with `--session <name>` from
-`ZELLIJ_SESSION_NAME`. Child panes always open in the tab containing the parent
-pane — there is no dedicated agents tab and no tab switching. On **0.45.0 or
-newer**, automatic viewer creation leaves focus unchanged.
+`ZELLIJ_PANE_ID`. On **0.46.1 or newer**, Slim uses `ZELLIJ_SESSION_ID` when
+available so viewers follow session renames. If that ID stops resolving, Slim
+does not retry by name. Older versions and clients without an ID use the
+explicit `ZELLIJ_SESSION_NAME` instead. Each new viewer targets the parent
+pane's current tab. On **0.45.0 or newer**, creation leaves focus unchanged.
 
 **Herdr Desktop** — detected via `HC_TERMINAL_ID`. The adapter checks the
 current core terminal's `herdr.space` and `herdr.tab` labels, starts each
@@ -525,7 +526,7 @@ a structured, distinguishable reason:
 | `host-unreachable` | Embedded host (no listener / sentinel URL) or the server probe failed |
 | `readiness-timeout` | The child appeared neither in the directory's newest session page nor in the running set within the bounded retry budget |
 | `adapter-unavailable` | The adapter cannot run here (binary missing, old version, protocol self-check failed, no control plane, or the platform/shell cannot support the viewer-secret bridge) |
-| `adapter-not-found` | The adapter could not resolve its anchor target; **no multiplexer command is issued** |
+| `adapter-not-found` | The adapter could not resolve a usable parent pane or tab; no viewer is created |
 | `adapter-hard` | The multiplexer command failed for another reason |
 
 Every successful creation logs the full identity: child session, parent
@@ -722,12 +723,17 @@ removed or changed behavior, with migration guidance:
   tab inside that
   pane for cmux-tui. Move the parent session to another pane/multiplexer first;
   a rebuild after the child turns busy follows the new position.
-- Missing anchor (`adapter-not-found`) means no multiplexer command was issued
-  at all — the client could not resolve its own anchor from the environment.
 
 **Zellij**
 
 - Older than 0.44.1 → the adapter reports unavailable and is skipped.
+- For `adapter-not-found`, check the TUI log for a failed `list-panes` query,
+  a missing parent, or a parent that is not a live tile. For `main-vertical`,
+  return the parent to a visible tiled pane. Slim can then reopen viewers for
+  active children of the displayed session.
+- On 0.45.0+, if you move the parent to another tab, `main-vertical` won't
+  start a second column while its viewers are still open in the old tab.
+  Close those viewers or move the parent back beside them.
 - On 0.45.0+ with `main-vertical`, there is no fallback if the right-column
   split does not fit. Other placements retry without a direction, in the same
   tab, if Zellij reports that a directed split failed.
