@@ -227,7 +227,8 @@ adopts the parent's updated inference settings while retaining its ID and
 history. This is best-effort: a failed continuation can leave the native
 model changed without saving the new team snapshot. Main-session models,
 prompts, tools, skills and MCPs are not switched by the session action.
-The sidebar shows the current session's saved team models and variants;
+The sidebar shows the current session's saved team models and variants.
+A `! live` line flags active subagents using a different provider or model.
 `/preset` marks its bound preset separately from the global default. In Web
 and Desktop, bare `/preset` displays the session binding and configured defaults.
 V2 defaults to `backgroundJobs.mode: "native"`: OpenCode owns the child Job

@@ -1365,6 +1365,17 @@ describe('createV2Setup e2e', () => {
       const explicitRecord = stored.get(`session-preset/v1/${explicitChild}`);
       expect(explicitRecord.explicitModel).toBe(true);
       expect(explicitRecord.bundle.presetName).toBe('B');
+      expect(nativeInputs.at(-1)?.model).toBe('manual/chosen#low');
+      await launch('matching-model', 'root', { model: 'test/b#high' });
+      await flushLoggerForTesting();
+      const overrides = readPluginLog()
+        .split('\n')
+        .filter((line) => line.includes('subagent model override'));
+      expect(overrides).toHaveLength(2);
+      expect(overrides[0]).toContain('agentless-resume');
+      expect(overrides[1]).toContain('explicit-call');
+      expect(overrides[1]).toContain('test/b#low');
+      expect(overrides[1]).toContain('manual/chosen#low');
       const beforeExplicitRetry = switches.length;
       await retry(explicitChild, 'manual', 'chosen');
       expect(switches).toHaveLength(beforeExplicitRetry);
