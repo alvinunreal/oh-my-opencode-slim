@@ -949,7 +949,7 @@ export class ForegroundFallbackManager {
     const launch = this.readLaunch?.(sessionID);
     const liveAgent = this.sessionAgent.get(sessionID);
     return (
-      this.isCurrentTurn(sessionID, primary.epoch) &&
+      this.isExecutingTurn(sessionID, primary.epoch) &&
       !primary.selectionChanged &&
       !this.inProgress.has(sessionID) &&
       this.isRegisteredAgent(this.resolveAgentName(primary.agent)) &&
@@ -1001,9 +1001,11 @@ export class ForegroundFallbackManager {
     const native = this.nativeContinue;
     if (!native) return;
     const live = () =>
+      this.isCurrentTurn(sessionID, primary.epoch) &&
       this.primaryAttempts.get(sessionID) === primary &&
       this.canContinue(sessionID, primary);
     return serializeContinue(sessionID, async () => {
+      if (!live()) return;
       const previous = await this.continueBalance(sessionID);
       if (
         previous?.used === 2 ||
@@ -1055,7 +1057,7 @@ export class ForegroundFallbackManager {
         parseModelReference(selection.id)?.providerID === event.model.providerID
       )
         primary.selection = selection;
-      if (previous?.epoch !== primary.epoch) return;
+      if (previous?.epoch.turn !== primary.epoch.turn) return;
       let messageID = pending?.terminal;
       if (messageID) {
         if (wake !== messageID) return;
@@ -1117,8 +1119,10 @@ export class ForegroundFallbackManager {
     model: ChainEntry | undefined,
   ) {
     const primary = this.primaryAttempts.get(sessionID);
+    // A prompt intent fences pending switches, not the executing request.
     if (
-      primary?.epoch === epoch &&
+      primary &&
+      primary.epoch.turn === epoch.turn &&
       this.sameAgentOwner(primary.agent, agent) &&
       sameEntry(primary.model, model)
     )
@@ -1127,6 +1131,7 @@ export class ForegroundFallbackManager {
 
   private async preparePrimaryFailure(
     sessionID: string,
+    epoch: TurnEpoch,
     primary: PrimaryAttempt,
     failure: Failure,
     attempt: number | undefined,
@@ -1135,6 +1140,10 @@ export class ForegroundFallbackManager {
     const native = this.nativeContinue;
     if (!native) return;
     const filtered = failure.type === 'provider.content-filter';
+    const live = () =>
+      this.isCurrentTurn(sessionID, epoch) &&
+      !primary.selectionChanged &&
+      this.primaryAttempts.get(sessionID) === primary;
     try {
       const [previous, history] = await Promise.all([
         filtered ? this.continueBalance(sessionID) : undefined,
@@ -1142,15 +1151,37 @@ export class ForegroundFallbackManager {
       ]);
       // Summaries share the retry hook, and selection events can lag storage.
       if (
+        !live() ||
         compacting(history) ||
         !(await this.verifyContinueSelection(sessionID, primary)) ||
-        !this.isCurrentTurn(sessionID, primary.epoch) ||
-        primary.selectionChanged ||
-        this.primaryAttempts.get(sessionID) !== primary ||
+        !live() ||
         this.pendingContinues.get(sessionID)?.primary === primary ||
         (terminal &&
           previous?.messageID === terminal &&
           previous.attempt === attempt)
+      )
+        return 'leave';
+      const assistant =
+        terminal || filtered
+          ? history.findLast((row) => row.type === 'assistant')
+          : undefined;
+      if (
+        terminal &&
+        (this.v2Steps.has(sessionID) ||
+          (assistant
+            ? assistant.id !== terminal ||
+              nestedField(assistant.error, 'type') !== failure.type ||
+              (assistant.agent !== undefined &&
+                !this.sameAgentOwner(
+                  normalizeAgentHint(assistant.agent),
+                  primary.agent,
+                )) ||
+              (assistant.model !== undefined &&
+                !sameEntry(
+                  readNativeModel(assistant.model, true),
+                  primary.model,
+                ))
+            : filtered))
       )
         return 'leave';
       if (!terminal) primary.retryOffered = true;
@@ -1162,15 +1193,7 @@ export class ForegroundFallbackManager {
         !this.canContinue(sessionID, primary)
       )
         return 'leave';
-      const assistant = history.findLast((row) => row.type === 'assistant');
-      if (
-        terminal &&
-        (this.v2Steps.has(sessionID) ||
-          assistant?.id !== terminal ||
-          nestedField(assistant.error, 'type') !== 'provider.content-filter')
-      )
-        return 'leave';
-      this.pendingContinues.set(sessionID, {
+      const pending = {
         primary,
         attempt,
         terminal,
@@ -1179,7 +1202,8 @@ export class ForegroundFallbackManager {
           nestedField(assistant.retry, 'attempt') === attempt
             ? assistant.id
             : undefined,
-      });
+      };
+      this.pendingContinues.set(sessionID, pending);
       if (terminal) {
         // Wake the host without committing any text before it resolves the route.
         await admitInternalSynthetic(
@@ -1195,12 +1219,18 @@ export class ForegroundFallbackManager {
             throw new Error('Invalid content-filter continuation admission');
           },
         );
+        if (!live()) {
+          if (this.pendingContinues.get(sessionID) === pending)
+            this.pendingContinues.delete(sessionID);
+          return 'leave';
+        }
       }
       return 'retry';
     } catch (error) {
       if (
         terminal &&
-        nestedField(error, '_tag') === 'Session.SyntheticConflictError' &&
+        (!live() ||
+          nestedField(error, '_tag') === 'Session.SyntheticConflictError') &&
         this.pendingContinues.get(sessionID)?.terminal === terminal
       )
         this.pendingContinues.delete(sessionID);
@@ -2518,15 +2548,14 @@ export class ForegroundFallbackManager {
       step &&
       failure.type !== undefined &&
       step.failureType === failure.type &&
-      primary?.attempt !== undefined &&
+      primary &&
       !primary.retryOffered &&
       !primary.selectionChanged &&
-      this.isCurrentTurn(sessionID, step.epoch) &&
+      this.isExecutingTurn(sessionID, step.epoch) &&
       failure.scope &&
       (mode !== 'explicit' || failure.explicitAdvance)
     ) {
-      // The previous native retry was replayed, but the host ended this
-      // attempt without offering a decision. Resume the existing descent.
+      // The failed step identifies the request when no retry decision ran.
       this.v2Steps.delete(sessionID);
       await this.refusalOutcome(sessionID, step, failure);
       return;
@@ -3015,13 +3044,15 @@ export class ForegroundFallbackManager {
       if (primary) {
         const continuation = await this.preparePrimaryFailure(
           sessionID,
+          epoch,
           primary,
           failure,
           event.attempt,
         );
+        if (!this.isCurrentTurn(sessionID, epoch)) return;
         if (continuation === 'retry')
           event.decision = { retry: true, delay: 0 };
-        if (continuation || !this.isCurrentTurn(sessionID, epoch)) return;
+        if (continuation) return;
       }
       const mode = this.interventionMode(sessionID);
       if (!mode || this.inProgress.has(sessionID)) return;
@@ -3106,7 +3137,7 @@ export class ForegroundFallbackManager {
           probe?.retained,
           operational,
         );
-        if (nextModel)
+        if (nextModel && this.isCurrentTurn(sessionID, epoch))
           event.decision = { retry: true, delay: this.retryDelayMs };
       } finally {
         this.inProgress.delete(sessionID);
@@ -3456,16 +3487,23 @@ export class ForegroundFallbackManager {
     step: V2RefusalStep,
     failure: Failure,
   ): Promise<string | undefined> {
-    const epoch = step.epoch;
+    if (!this.isExecutingTurn(sessionID, step.epoch)) return;
+    const epoch = this.epochFor(sessionID);
     const primary = this.primaryFor(sessionID, epoch, step.agent, step.model);
     const policy = this.hydratePolicy(sessionID);
     if ((policy && !(await policy)) || !this.isCurrentTurn(sessionID, epoch))
       return;
+    if (
+      this.nativeContinue &&
+      !primary &&
+      failure.type === 'provider.content-filter'
+    )
+      return;
     // No-route is anchored to the execution before a primary request exists.
-    if (this.nativeContinue && failure.type !== 'provider.no-route') {
-      if (!primary) return;
+    if (primary && failure.type !== 'provider.no-route') {
       const continuation = await this.preparePrimaryFailure(
         sessionID,
+        epoch,
         primary,
         failure,
         (primary.attempt ?? 0) + 1,
@@ -3519,6 +3557,7 @@ export class ForegroundFallbackManager {
       const data: unknown = result.data;
       const launch = this.readLaunch?.(sessionID);
       if (
+        !this.isCurrentTurn(sessionID, epoch) ||
         !policyLive() ||
         !this.retryEnabledFor(sessionID, launch) ||
         !isRecord(data)
@@ -3543,7 +3582,6 @@ export class ForegroundFallbackManager {
           !sameEntry(observed, selection))
       )
         return;
-      if (!this.isCurrentTurn(sessionID, epoch)) return;
       if (operational && !launch) return;
       if (agent) this.acceptAgent(sessionID, agent);
       const continuationPolicyLive = this.policyFence(sessionID);
@@ -3561,14 +3599,21 @@ export class ForegroundFallbackManager {
             selection,
             failure,
             switchModel,
-            // The selection is durable across turns, but not session deletion.
+            // An issued native switch remains durable across turns.
             () =>
-              !this.disposed &&
-              this.turnEpoch.get(sessionID)?.lifetime === epoch.lifetime,
+              operational
+                ? this.isCurrentTurn(sessionID, epoch)
+                : !this.disposed &&
+                  this.turnEpoch.get(sessionID)?.lifetime === epoch.lifetime,
             probe?.retained,
             operational,
           );
-      if (!nextModel || !continuationPolicyLive()) return;
+      if (
+        !nextModel ||
+        !this.isCurrentTurn(sessionID, epoch) ||
+        !continuationPolicyLive()
+      )
+        return;
       if (
         await this.sendV2Continuation(
           sessionID,
@@ -3576,8 +3621,10 @@ export class ForegroundFallbackManager {
           failure.type,
           epoch,
         )
-      )
+      ) {
+        if (!this.isCurrentTurn(sessionID, epoch)) return;
         return nextModel;
+      }
     } catch (err) {
       // A timed-out admission may still land; only its busy event releases
       // the continuation fence, never this uncertain failure.
