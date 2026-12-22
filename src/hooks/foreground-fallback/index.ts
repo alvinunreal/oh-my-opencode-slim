@@ -426,9 +426,9 @@ function httpStatusesInMessages(messages: string[]): Set<number> {
       continue;
     }
     for (const match of message.matchAll(
-      /\b(?:(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+|status(?:\s+code)?[\s:=]+)(\d{3})\b|upstream request failed:?\s*\[(\d{3})\])/gi,
+      /\b(?:(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+|status(?:\s+code)?[\s:=]+)(\d{3})\b|upstream request failed:?\s*\[(\d{3})\]|(401)(?=\s+unauthorized\b)|(403)(?=\s+forbidden\b))/gi,
     )) {
-      statuses.add(Number(match[1] ?? match[2]));
+      statuses.add(Number(match[1] ?? match[2] ?? match[3] ?? match[4]));
     }
   }
   return statuses;

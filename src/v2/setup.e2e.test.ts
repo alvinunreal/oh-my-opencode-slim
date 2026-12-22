@@ -2528,6 +2528,7 @@ describe('createV2Setup e2e', () => {
     ]);
     try {
       for (const body of [
+        '{"error":{"message":"401 Unauthorized"}}',
         'HTTP/1.1 401 Unauthorized',
         'upstream status code 403',
       ]) {
@@ -2545,7 +2546,7 @@ describe('createV2Setup e2e', () => {
       await harness.retry({
         error: {
           type: 'provider.free-limit',
-          message: 'The usage limit has been reached. Retry in 401 seconds.',
+          message: 'The usage limit has been reached. Retry in 401.25s.',
         },
         decision: { retry: true },
       });
