@@ -121,6 +121,13 @@ export interface RegistryBuildOptions {
   };
 }
 
+function ownValue<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function clone<T>(value: T): T {
   if (Array.isArray(value)) return value.map(clone) as T;
   if (value && typeof value === 'object') {
@@ -498,7 +505,7 @@ function appendMarketplaceRouting(
       return `- @${runtimeName}`;
     });
   if (routes.length === 0) return;
-  const target = config[agentName];
+  const target = ownValue(config, agentName);
   if (!target || typeof target !== 'object') return;
   const promptConfig = target as Record<string, unknown>;
   if (typeof promptConfig.prompt !== 'string') return;
@@ -576,7 +583,7 @@ function roleMcpDefaults(
   const canonical = AGENT_ALIASES[agentName] ?? agentName;
   const mcps = agentName.startsWith('councillor-')
     ? DEFAULT_AGENT_MCPS.councillor
-    : (DEFAULT_AGENT_MCPS[canonical as keyof typeof DEFAULT_AGENT_MCPS] ?? []);
+    : (ownValue(DEFAULT_AGENT_MCPS, canonical) ?? []);
   const filter = splitListFilter(mcps);
   return Object.fromEntries(
     availableMcpNames.map((name) => [
@@ -651,7 +658,7 @@ export function buildResolvedAgentRegistry(
         projectDirectory: options.projectDirectory,
       });
   for (const definition of definitions) {
-    const hostDisplayName = host.agent?.[definition.name]?.displayName;
+    const hostDisplayName = ownValue(host.agent, definition.name)?.displayName;
     if (typeof hostDisplayName === 'string') {
       definition.displayName = hostDisplayName;
     }
@@ -753,8 +760,8 @@ export function buildResolvedAgentRegistry(
     }
     const marketplaceAgents = constructed.agents.map((sourceAgent) => {
       const agent = clone(sourceAgent);
-      const owner = runtimeAgentOverrides[agent.name];
-      const hostOwner = host.agent?.[agent.name];
+      const owner = ownValue(runtimeAgentOverrides, agent.name);
+      const hostOwner = ownValue(host.agent, agent.name);
       const displayName =
         (typeof hostOwner?.displayName === 'string'
           ? hostOwner.displayName
@@ -910,10 +917,10 @@ export function buildResolvedAgentRegistry(
     // support (runtime overrides, presets, identity mirroring) is handled
     // separately.
     const hostEntry =
-      hostEntries[name] ??
-      hostEntries[displayName] ??
+      ownValue(hostEntries, name) ??
+      ownValue(hostEntries, displayName) ??
       hostLegacyAgent(hostEntries, name);
-    let entry = sdk[name] as
+    let entry = ownValue(sdk, name) as
       | (SDKAgentConfig & Record<string, unknown>)
       | undefined;
     if (!entry) throw new Error(`Missing SDK projection for agent '${name}'`);
@@ -925,7 +932,8 @@ export function buildResolvedAgentRegistry(
       Object.assign(entry, clone(hostEntry));
     }
 
-    const configured = modelArrays[name] ?? definition._modelArray ?? [];
+    const configured =
+      ownValue(modelArrays, name) ?? definition._modelArray ?? [];
     if (configured.length === 0 && configuredScalarModel) {
       candidateMap[name] = [
         {
@@ -961,7 +969,9 @@ export function buildResolvedAgentRegistry(
         ? normalizeAgentName(orchestratorDefinition.displayName)
         : 'orchestrator';
       const orchestratorConfig =
-        (hostEntries[visibleName] as Record<string, unknown> | undefined) ??
+        (ownValue(hostEntries, visibleName) as
+          | Record<string, unknown>
+          | undefined) ??
         (finalAgentConfig.orchestrator as Record<string, unknown> | undefined);
       const canonicalOrchestrator = finalAgentConfig.orchestrator as
         | Record<string, unknown>
@@ -1002,7 +1012,7 @@ export function buildResolvedAgentRegistry(
         );
       }
       const roleName = packageMetadata.extension.builtin;
-      const roleConfig = finalAgentConfig[roleName] as
+      const roleConfig = ownValue(finalAgentConfig, roleName) as
         | Record<string, unknown>
         | undefined;
       const roleDefinition = definitions.find(
@@ -1011,7 +1021,7 @@ export function buildResolvedAgentRegistry(
       const roleVisibleName = roleDefinition?.displayName
         ? normalizeAgentName(roleDefinition.displayName)
         : roleName;
-      const visibleRoleConfig = hostEntries[roleVisibleName] as
+      const visibleRoleConfig = ownValue(hostEntries, roleVisibleName) as
         | Record<string, unknown>
         | undefined;
       if (typeof entry.model !== 'string') {
@@ -1019,8 +1029,8 @@ export function buildResolvedAgentRegistry(
           entry.model = visibleRoleConfig.model;
         } else if (typeof roleConfig?.model === 'string')
           entry.model = roleConfig.model;
-        else if (candidateMap[roleName]?.[0]) {
-          entry.model = candidateMap[roleName][0].id;
+        else if (ownValue(candidateMap, roleName)?.[0]) {
+          entry.model = ownValue(candidateMap, roleName)?.[0].id;
         }
       }
       const roleVariant =
@@ -1028,7 +1038,7 @@ export function buildResolvedAgentRegistry(
           ? visibleRoleConfig.variant
           : typeof roleConfig?.variant === 'string'
             ? roleConfig.variant
-            : candidateMap[roleName]?.[0]?.variant;
+            : ownValue(candidateMap, roleName)?.[0]?.variant;
       if (
         typeof entry.variant !== 'string' &&
         typeof roleVariant === 'string'
@@ -1056,7 +1066,7 @@ export function buildResolvedAgentRegistry(
     const displayName = definition.displayName
       ? normalizeAgentName(definition.displayName)
       : name;
-    const entry = finalAgentConfig[name] as Record<string, unknown>;
+    const entry = ownValue(finalAgentConfig, name) as Record<string, unknown>;
     const modelOverride = overrideFor(name);
     const followsSession = followsSessionWithoutScalar(modelOverride);
     if (followsSession) {
@@ -1069,7 +1079,7 @@ export function buildResolvedAgentRegistry(
     const displayModel = followsSession
       ? undefined
       : ((typeof entry.model === 'string' ? entry.model : undefined) ??
-        candidateMap[name]?.[0]?.id ??
+        ownValue(candidateMap, name)?.[0]?.id ??
         (typeof definition.config.model === 'string'
           ? definition.config.model
           : undefined));
@@ -1086,7 +1096,7 @@ export function buildResolvedAgentRegistry(
     runtimePreset: runtime.getRuntimePreset(),
   });
   for (const definition of definitions) {
-    const finalized = finalAgentConfig[definition.name];
+    const finalized = ownValue(finalAgentConfig, definition.name);
     if (finalized) {
       sdk[definition.name] = clone(finalized) as SDKAgentConfig &
         Record<string, unknown>;
@@ -1095,7 +1105,10 @@ export function buildResolvedAgentRegistry(
 
   for (const definition of definitions) {
     const name = definition.name;
-    const finalEntry = finalAgentConfig[name] as Record<string, unknown>;
+    const finalEntry = ownValue(finalAgentConfig, name) as Record<
+      string,
+      unknown
+    >;
     const packageMetadata = marketplaceMetadata.get(name);
     let permission = normalizePermission(finalEntry.permission);
     const sourcePermission = clone(permission);
@@ -1154,7 +1167,7 @@ export function buildResolvedAgentRegistry(
       : undefined;
     // Same host-config boundary as above: host native rules keyed by a
     // legacy alias (e.g. `explore`) must not apply to the plugin agent.
-    const hostRuleSet = nativeRules[name] ?? visibleNativeRules ?? [];
+    const hostRuleSet = ownValue(nativeRules, name) ?? visibleNativeRules ?? [];
     const finalizedPolicy = finalizeAgentPolicy({
       permission,
       sourcePermission,
@@ -1170,22 +1183,23 @@ export function buildResolvedAgentRegistry(
   }
 
   for (const [alias, canonical] of Object.entries(AGENT_ALIASES)) {
-    if (!finalAgentConfig[canonical]) continue;
-    identities[alias] = identities[canonical] ?? canonical;
-    candidateMap[alias] = clone(candidateMap[canonical] ?? []);
-    effective[alias] = clone(effective[canonical] ?? {});
-    if (policyMap[canonical]) policyMap[alias] = policyMap[canonical];
+    if (!ownValue(finalAgentConfig, canonical)) continue;
+    identities[alias] = ownValue(identities, canonical) ?? canonical;
+    candidateMap[alias] = clone(ownValue(candidateMap, canonical) ?? []);
+    effective[alias] = clone(ownValue(effective, canonical) ?? {});
+    const canonicalPolicy = ownValue(policyMap, canonical);
+    if (canonicalPolicy) policyMap[alias] = canonicalPolicy;
     if (Object.hasOwn(childPolicyConstraints, canonical))
       childPolicyConstraints[alias] = childPolicyConstraints[canonical];
   }
   for (const definition of definitions) {
-    const display = identities[definition.name];
+    const display = ownValue(identities, definition.name);
     if (display && display !== definition.name) {
-      const canonicalConfig = finalAgentConfig[definition.name] as Record<
-        string,
-        unknown
-      >;
-      const aliasHost = hostEntries[display];
+      const canonicalConfig = ownValue(
+        finalAgentConfig,
+        definition.name,
+      ) as Record<string, unknown>;
+      const aliasHost = ownValue(hostEntries, display);
       identities[display] = display;
       const visibleConfig: Record<string, unknown> = {
         ...clone(canonicalConfig),
@@ -1213,9 +1227,11 @@ export function buildResolvedAgentRegistry(
       const packageMetadata = marketplaceMetadata.get(definition.name);
       const sourceVisiblePermission = {
         ...normalizePermission(
-          hostEntries[definition.name]?.permission ??
-            hostEntries[identities[definition.name] ?? definition.name]
-              ?.permission ??
+          ownValue(hostEntries, definition.name)?.permission ??
+            ownValue(
+              hostEntries,
+              ownValue(identities, definition.name) ?? definition.name,
+            )?.permission ??
             definition.config.permission,
         ),
         ...normalizePermission(aliasHost?.permission),
@@ -1269,10 +1285,14 @@ export function buildResolvedAgentRegistry(
       if (!aliasHost || !('hidden' in aliasHost)) {
         delete (sdk[display] as Record<string, unknown>).hidden;
       }
-      candidateMap[display] = clone(candidateMap[definition.name] ?? []);
+      candidateMap[display] = clone(
+        ownValue(candidateMap, definition.name) ?? [],
+      );
       effective[display] = effectiveScalars(visibleConfig);
       const visibleRules =
-        nativeRules[display] ?? nativeRules[definition.name] ?? [];
+        ownValue(nativeRules, display) ??
+        ownValue(nativeRules, definition.name) ??
+        [];
       const visiblePolicy = finalizeAgentPolicy({
         permission: visiblePermission,
         sourcePermission: sourceVisiblePermission,
@@ -1306,36 +1326,37 @@ export function buildResolvedAgentRegistry(
   const frozenPluginMcps = freeze(clone(pluginMcps));
   const managedAgentConfig: Record<string, unknown> = {};
   for (const definition of definitions) {
-    const display = identities[definition.name] ?? definition.name;
+    const display = ownValue(identities, definition.name) ?? definition.name;
     for (const key of new Set([definition.name, display])) {
-      if (finalAgentConfig[key] !== undefined) {
-        managedAgentConfig[key] = clone(finalAgentConfig[key]);
+      const entry = ownValue(finalAgentConfig, key);
+      if (entry !== undefined) {
+        managedAgentConfig[key] = clone(entry);
       }
     }
   }
   const frozenManagedAgents = freeze(managedAgentConfig);
   const frozenMarketplacePackages = marketplacePackages.map((item) => {
-    const visibleName = identities[item.runtimeName];
+    const visibleName = ownValue(identities, item.runtimeName);
     return {
       ...item,
       configFingerprint: marketplaceConfigFingerprint({
         id: item.id,
         runtimeName: item.runtimeName,
         identity: visibleName,
-        canonicalConfig: finalAgentConfig[item.runtimeName],
+        canonicalConfig: ownValue(finalAgentConfig, item.runtimeName),
         visibleConfig:
           visibleName && visibleName !== item.runtimeName
-            ? finalAgentConfig[visibleName]
+            ? ownValue(finalAgentConfig, visibleName)
             : undefined,
-        canonicalPolicy: policyMap[item.runtimeName],
+        canonicalPolicy: ownValue(policyMap, item.runtimeName),
         visiblePolicy:
           visibleName && visibleName !== item.runtimeName
-            ? policyMap[visibleName]
+            ? ownValue(policyMap, visibleName)
             : undefined,
-        canonicalModelCandidates: candidateMap[item.runtimeName],
+        canonicalModelCandidates: ownValue(candidateMap, item.runtimeName),
         visibleModelCandidates:
           visibleName && visibleName !== item.runtimeName
-            ? candidateMap[visibleName]
+            ? ownValue(candidateMap, visibleName)
             : undefined,
       }),
     };

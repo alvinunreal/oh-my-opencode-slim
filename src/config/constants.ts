@@ -1,10 +1,15 @@
-// Agent names
-export const AGENT_ALIASES: Record<string, string> = {
-  explore: 'explorer',
-  // librarian merged into explorer; legacy config keys/prompts keep working.
-  librarian: 'explorer',
-  'frontend-ui-ux-engineer': 'designer',
-};
+// Agent names. Null-prototype so lookups by arbitrary agent name
+// (`AGENT_ALIASES[name] ?? name`, used across the codebase) never resolve
+// Object.prototype members such as `toString` or `constructor` as aliases.
+export const AGENT_ALIASES: Record<string, string> = Object.assign(
+  Object.create(null),
+  {
+    explore: 'explorer',
+    // librarian merged into explorer; legacy config keys/prompts keep working.
+    librarian: 'explorer',
+    'frontend-ui-ux-engineer': 'designer',
+  },
+);
 
 /** Package/plugin id shared by the server entry and the TUI entries. */
 export const PLUGIN_ID = 'oh-my-opencode-slim';

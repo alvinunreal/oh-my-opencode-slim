@@ -601,7 +601,10 @@ export class RuntimeConfig {
 
   /** The host's opencode.json agent entry for one agent. */
   hostAgent(name: string): HostAgentConfig | undefined {
-    return this.hostSnapshot?.agent?.[name];
+    const agents = this.hostSnapshot?.agent;
+    // Own keys only: `constructor`/`toString` agent names must not read
+    // inherited Object.prototype members as host entries.
+    return agents && Object.hasOwn(agents, name) ? agents[name] : undefined;
   }
 
   private hostLegacyAgent(name: string): HostAgentConfig | undefined {

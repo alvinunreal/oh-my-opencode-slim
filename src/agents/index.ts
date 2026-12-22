@@ -334,7 +334,10 @@ export function mergeHostAgentConfigs(
 ): Record<string, Record<string, unknown>> {
   const merged: Record<string, Record<string, unknown>> = {};
   for (const [name, pluginAgent] of Object.entries(agents)) {
-    const existing = hostAgents?.[name] ?? hostLegacyAgent(hostAgents, name);
+    const existing =
+      (hostAgents && Object.hasOwn(hostAgents, name)
+        ? hostAgents[name]
+        : undefined) ?? hostLegacyAgent(hostAgents, name);
     if (existing && typeof existing.model === 'string') {
       onUserModelSwitch?.(name, existing.model);
     }
@@ -350,10 +353,18 @@ export function mergeHostAgentConfigs(
     const displayName = pluginAgent.displayName;
     if (typeof displayName !== 'string') continue;
     const visibleName = normalizeAgentName(displayName);
-    const displayOverride = hostAgents?.[visibleName];
-    const displayConfig = merged[visibleName];
-    const canonicalOverride = hostAgents?.[name];
-    const canonical = merged[name];
+    const displayOverride =
+      hostAgents && Object.hasOwn(hostAgents, visibleName)
+        ? hostAgents[visibleName]
+        : undefined;
+    const displayConfig = Object.hasOwn(merged, visibleName)
+      ? merged[visibleName]
+      : undefined;
+    const canonicalOverride =
+      hostAgents && Object.hasOwn(hostAgents, name)
+        ? hostAgents[name]
+        : undefined;
+    const canonical = Object.hasOwn(merged, name) ? merged[name] : undefined;
     if (!displayOverride || !displayConfig || !canonical) continue;
     // A canonical host entry is authoritative as a whole; falling back to
     // display-name fields individually can mix incompatible model settings.
