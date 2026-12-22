@@ -1342,6 +1342,11 @@ describe('plugin reload generation cleanup', () => {
       directory: projectDir,
       worktree: projectDir,
       serverUrl: new URL('http://127.0.0.1:4096'),
+      patchHost: {
+        version: '2.6.3',
+        directory: projectDir,
+        hasCd: async () => false,
+      },
       ...pluginConfig,
     } as never);
 
