@@ -1165,9 +1165,19 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
         const statusSchema = object(statusTool?.function?.parameters);
         assert.deepEqual(object(statusSchema.properties).sessionID, {
           type: 'string',
+        });
+        assert.deepEqual(object(statusSchema.properties).search, {
+          type: 'string',
+        });
+        const cancelTool = parentRequest?.body.tools?.find(
+          (tool) => tool.function?.name === 'task_cancel',
+        );
+        const cancelSchema = object(cancelTool?.function?.parameters);
+        assert.deepEqual(object(cancelSchema.properties).sessionID, {
+          type: 'string',
           description: 'Exact child session ID',
         });
-        assert.deepEqual(statusSchema.required, ['sessionID']);
+        assert.deepEqual(cancelSchema.required, ['sessionID']);
         const childRequests = model.requests.filter(
           (request) => request.body.model === 'child' && request.plan,
         ).length;
