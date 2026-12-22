@@ -97,7 +97,7 @@ conservatively passes the path through. Disable with
 
 | Tool | Description |
 |------|-------------|
-| `task_status` | Read a child's state and latest result by exact session ID |
+| `task_status` | Find child session IDs by title or read one child's state and latest result by exact ID |
 | `task_report` | (V2 native) Steer a bounded progress update or blocker from a running subagent to its owning parent |
 | `task_reply` | Answer a child's pending control request by exact session ID and request ID. On V2 it is a permission-only host bridge; answer questions in the host UI |
 | `task_cancel` | Ask the host to interrupt the child's active execution while retaining its session |
@@ -106,12 +106,25 @@ conservatively passes the path through. Disable with
 continuation, completion delivery, and restart recovery to the host and
 registers these controls:
 `task_status`, `task_cancel`, and `task_reply` on the parent, plus the
-child-only `task_report`. They take an exact child `sessionID` and verify `parentID` with a bounded host read. `mode: "off"` registers no OMOS task tool at all.
+child-only `task_report`. `mode: "off"` registers no OMOS task tools.
 
-`task_status` reports what the host round and trailing transcript prove. On V2
-that evidence is reconstructed from the child transcript, so an unfinished round
-is `unconfirmed` rather than a live status claim. It also lists pending
-permission requests for that exact child, bounded, when the host exposes
+If compaction dropped the ID for a follow-up, use `task_status({search: "webhook"})`
+to search child titles or `task_status({search: ""})` to browse recent children.
+The host filters unarchived direct children by title before applying the
+50-row limit. Slim then hides automation and Code Mode workers without fetching
+another page. If all 50 are internal workers, browsing shows only a prompt to
+narrow the search. Search by part of the title to reach older children.
+
+The candidate list fits in 4 KiB and shows IDs, agents and titles. If a page
+contains malformed records, Slim returns the usable matches with one warning
+or reports an error if none remain. A match neither selects nor resumes a child.
+
+When you know the ID, skip the search. Pass `sessionID` **instead of** `search`.
+Status, cancellation and permission replies verify ownership by exact ID.
+`task_status({sessionID})` reports `running` when host timestamps show an
+active execution. Otherwise it checks the host outcome against the transcript
+and reports `unknown` if the evidence is inconclusive. It also lists a bounded
+set of pending permission requests for that child when the host exposes
 `permission.list`; a host without the capability reports `unavailable` instead
 of inventing an empty list. This is an on-demand pull after a missing notice,
 not a poll loop. `task_cancel` sends the host's own interrupt without a status
@@ -158,7 +171,8 @@ The count is confirmed in `tool.execute.after`, so overlapping parallel
 calls cannot inflate it before their results are known.
 
 `task` and `task_cancel` are exempt from the guard. Repeated `task_status`
-reads can trigger a warning, but the guard never blocks result retrieval.
+searches compare arguments and results. Exact-ID reads track the child's
+lifecycle state. Both can trigger a warning, but neither is blocked.
 
 Disable with `disabled_hooks: ["tool-loop-guard"]` (see
 [Hooks](configuration.md#hooks)).

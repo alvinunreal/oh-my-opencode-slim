@@ -490,6 +490,59 @@ describe('createV2Setup e2e', () => {
     await rm(fixtureRoot, { recursive: true, force: true });
   });
 
+  test('task_status recovers follow-up IDs from one native page without reading child state', async () => {
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    const child = {
+      id: 'ses_child',
+      parentID: 'ses_parent',
+      title: 'Fix\n  login',
+      agent: 'fixer',
+      time: { created: 1, updated: 2, busy: 2 },
+    };
+    const metadata = {
+      codemodeAgent: { childID: 'ses_code', structured: false },
+    };
+    const list = jest.fn(async () => ({
+      data: [
+        { ...child, metadata }, // An inherited marker is not this child's.
+        { ...child, id: 'ses_ext.1' },
+        { ...child, id: 'ses_second' },
+        { ...child, id: 'ses_other', parentID: 'ses_foreign' },
+        { ...child, id: 'ses_old', time: { ...child.time, archived: 0 } },
+        { ...child, id: 'ses_aut_job_1' },
+        { ...child, id: 'ses_code', metadata },
+      ],
+      cursor: { next: 'opaque' },
+    }));
+    ctx.session.list = list;
+    ctx.session.get = jest.fn(async () => child);
+    ctx.session.context = jest.fn(async () => []);
+    ctx.permission = { list: jest.fn(async () => []), reply: jest.fn() };
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const status = calls.toolAdds.find((tool) => tool.name === 'task_status');
+      if (!status) throw new Error('task_status not registered');
+      const context = { sessionID: child.parentID };
+      expect(await status.execute({ search: 'Fix' }, context)).toEqual({
+        content: 'ses_child fixer Fix login\nses_second fixer Fix login',
+      });
+      expect(list).toHaveBeenCalledWith({
+        parentID: child.parentID,
+        archived: false,
+        search: 'Fix',
+        limit: 50,
+      });
+      expect(ctx.session.get).not.toHaveBeenCalled();
+      expect(ctx.session.context).not.toHaveBeenCalled();
+      expect(ctx.permission.list).not.toHaveBeenCalled();
+      await status.execute({ sessionID: child.id }, context);
+      expect(ctx.session.get).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanup();
+    }
+  });
+
   test('ast-grep tools follow the moved child session directory', async () => {
     // Isolate real CLI execution from process-wide mocks in other suites.
     if (!process.env.OMOS_AST_MOVE_CHILD) {
@@ -703,6 +756,14 @@ describe('createV2Setup e2e', () => {
         return registered.input;
       };
       expect(input('task_status')).toMatchObject({
+        type: 'object',
+        properties: {
+          sessionID: { type: 'string' },
+          search: { type: 'string' },
+        },
+        additionalProperties: false,
+      });
+      expect(input('task_cancel')).toMatchObject({
         type: 'object',
         properties: {
           sessionID: {

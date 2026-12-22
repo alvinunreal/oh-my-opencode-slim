@@ -43,11 +43,11 @@ For delegated work:
 3. Make each brief self-contained: goal, constraints, paths/lines, allowed edits,
    validation owner and expected evidence. Preserve a user-directed specialist
    request verbatim, separate from the caller's interpretation.
-4. Keep each returned session ID and continue only independent work. Submission
-   is not completion; use native completion delivery rather than polling.
-5. Inspect results/artifacts against the request. Missing scope and out-of-scope
-   changes are defects. Continue the same child for repairs rather than create a
-   fresh lane to reload its context.
+4. Name each delegation for the work it covers (e.g. `Billing webhook retries`)
+   and keep the returned session ID. Wait for native completion rather than polling.
+5. Check results against the request. For fixes and follow-ups, continue the
+   child that did the work, not just the last child with the same role. If the
+   ID is missing, [look it up by title](tools.md#background-task-control).
 6. Reconcile every writer before final checks. Lanes run focused checks; final
    verification runs once at the settled state, proportionate to risk. Require
    commands, exit statuses, evidence and explicit skips; revalidate after edits.
@@ -82,8 +82,8 @@ produced artifacts. Slim adds no duplicate completion message.
 [Tools](tools.md#background-task-control) owns the argument and result contracts
 for optional controls. Their ownership is narrower than native APIs:
 
-- Status is an exact owned-child read after a missing result, not a poll loop;
-  missing or ambiguous evidence stays `unknown`.
+- A title search lists candidates. Reading status after a missing result requires
+  an exact child ID; missing or ambiguous evidence stays `unknown`.
 - Cancellation asks native interruption while retaining the session. Acceptance
   is not confirmed cleanup, rollback or deletion; an idle interrupt is a no-op.
 - Parent replies answer **permissions**, not V2 question forms. Questions use

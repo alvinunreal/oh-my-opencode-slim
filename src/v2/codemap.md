@@ -61,6 +61,7 @@ shared factory's session operations without inventing successful results:
 |---|---|
 | `session.get` | Native identity/state lookup; forwards the read abort signal |
 | `experimental_v2.wait` | Native `session.wait` idle barrier with the caller's signal |
+| `experimental_v2.listSessions` | One native `session.list` page for parent-scoped `task_status` title searches |
 | `session.abort` | `session.interrupt({sessionID, resume: false})`; acceptance does not prove cleanup |
 | `session.messages` | `session.context`, retaining finish/error data and lifecycle markers; full-context reads forward the abort signal |
 | `session.prompt` | Steer by default; `noReply` means queue with `resume: false` |

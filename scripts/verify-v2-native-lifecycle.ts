@@ -70,6 +70,7 @@ const ROOT = '/tmp/opencode/v2-native-lifecycle';
 // expected version explicitly so a different binary cannot pass silently.
 const HOST_VERSION = process.env.V2_LIFECYCLE_HOST_VERSION ?? '2.6.0';
 const HOST = process.env.V2_LIFECYCLE_HOST ?? 'opencode';
+const LIFECYCLE_TITLE = 'Local lifecycle verification';
 const PLUGIN_KV_NAMESPACE = `plugin:${[...'oh-my-opencode-slim']
   .map((character) => character.charCodeAt(0).toString(16).padStart(4, '0'))
   .join('')}:`;
@@ -294,6 +295,23 @@ function createModel() {
         requests.push({ body });
         return response({ text: 'CHILD_FALLBACK_DONE' }, 'backup');
       }
+      // A compaction request contains earlier plan markers. Preserve the
+      // topic, not the launch receipt, without advancing an old plan.
+      if (transcript.includes('summarize the conversation above')) {
+        requests.push({ body });
+        const text = [
+          `## Objective\n- Follow up on ${LIFECYCLE_TITLE}.`,
+          '## Requirements\n- (none)',
+          '## Decisions\n- (none)',
+          '## Work State\n### Completed\n- Initial investigation.',
+          '### Active\n- (none)',
+          '### Blocked\n- (none)',
+          '## Next Move\n1. Continue with the same explorer.',
+          '## Relevant Files\n- (none)',
+          '## Important Context\n- (none)',
+        ].join('\n\n');
+        return response({ text }, 'summary');
+      }
       const prefix = body.model === 'child' ? 'C' : 'P';
       const matches = [
         ...transcript.matchAll(
@@ -490,6 +508,7 @@ function hostConfig(installed: string, model: Model) {
   return {
     model: 'capture/parent',
     default_agent: 'orchestrator',
+    compaction: { keep: { tokens: 0 }, background: false },
     agents: {
       explorer: {
         permissions: [{ action: 'read', resource: '*', effect: 'ask' }],
@@ -903,7 +922,7 @@ function subagent(prompt: string, extra: RecordValue = {}): Action {
     tool: 'subagent',
     input: {
       agent: 'explorer',
-      description: 'Local lifecycle verification',
+      description: LIFECYCLE_TITLE,
       prompt,
       ...extra,
     },
@@ -1146,9 +1165,19 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
         const statusSchema = object(statusTool?.function?.parameters);
         assert.deepEqual(object(statusSchema.properties).sessionID, {
           type: 'string',
+        });
+        assert.deepEqual(object(statusSchema.properties).search, {
+          type: 'string',
+        });
+        const cancelTool = parentRequest?.body.tools?.find(
+          (tool) => tool.function?.name === 'task_cancel',
+        );
+        const cancelSchema = object(cancelTool?.function?.parameters);
+        assert.deepEqual(object(cancelSchema.properties).sessionID, {
+          type: 'string',
           description: 'Exact child session ID',
         });
-        assert.deepEqual(statusSchema.required, ['sessionID']);
+        assert.deepEqual(cancelSchema.required, ['sessionID']);
         const childRequests = model.requests.filter(
           (request) => request.body.model === 'child' && request.plan,
         ).length;
@@ -1448,6 +1477,83 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
           (key) => !key.startsWith('session-preset/'),
         ).length,
       };
+    },
+  );
+  if (mode !== 'native') return;
+  await checkCase(
+    results,
+    'native: recover an older child by title after compaction and restart',
+    async () => {
+      const foreign = await host.create('Other parent');
+      await host.create(LIFECYCLE_TITLE, foreign.id);
+      await host.create(LIFECYCLE_TITLE, childID);
+      // Push the original child beyond the first unfiltered page.
+      for (let i = 0; i < 50; i++) await host.create(`Unrelated ${i}`, main.id);
+      assert.equal(host.children(main.id).length, 51);
+
+      await host.request(`/api/session/${main.id}/compact`, {});
+      const compacted = await poll('parent compaction', async () =>
+        host.events.find(
+          (event) =>
+            (event.type === 'session.compaction.ended' ||
+              event.type === 'session.compaction.failed') &&
+            object(event.data).sessionID === main.id,
+        ),
+      );
+      assert.equal(
+        compacted.type,
+        'session.compaction.ended',
+        JSON.stringify(compacted.data),
+      );
+      await host.idle(main.id);
+      await host.stop();
+      await host.start();
+
+      const offset = model.requests.length;
+      const lookup = await host.runTools(
+        main.id,
+        [
+          { tool: 'task_status', input: { search: '' } },
+          { tool: 'task_status', input: { search: 'lifecycle' } },
+        ],
+        'CHILD_LOOKUP_FINISHED',
+      );
+      // Restart may also resume earlier plans from unrelated cases.
+      const request = model.requests
+        .slice(offset)
+        .find((entry) => entry.body.model === 'parent' && entry.index === 0);
+      assert(request);
+      const context = JSON.stringify(request.body.messages);
+      assert(context.includes(LIFECYCLE_TITLE));
+      assert(!context.includes(childID), 'Compaction retained the target ID');
+      const [browse, search] = toolParts(lookup, 'task_status').slice(-2);
+      assert.equal(browse.state?.status, 'completed');
+      const recent = JSON.stringify(browse.state.content).match(/ses_[\w-]+/g);
+      assert.equal(recent?.length, 50);
+      assert(!recent.includes(childID));
+      assert.equal(search.state?.status, 'completed');
+      const ids = JSON.stringify(search.state.content).match(/ses_[\w-]+/g);
+      assert.deepEqual(ids, [childID]);
+
+      const next = model.plan('child', [{ text: 'RECOVERED_CHILD_RESULT' }]);
+      await host.runTools(
+        main.id,
+        [subagent(next, { sessionID: ids[0] })],
+        'RECOVERY_ADMITTED',
+      );
+      await host.contains(main.id, 'RECOVERED_CHILD_RESULT');
+      await host.idle(main.id);
+      await host.contains(childID, 'RECOVERED_CHILD_RESULT');
+      const resumed = model.requests.filter(
+        (entry) => entry.plan === next.slice(9, -1),
+      );
+      assert.equal(resumed.length, 1);
+      assert.match(
+        JSON.stringify(resumed[0].body.messages),
+        /ROUND_TWO_LATEST_NATIVE_TEXT/,
+      );
+      assert.equal(host.children(main.id).length, 51);
+      return { parentID: main.id, childID, newerChildren: 50 };
     },
   );
 }
