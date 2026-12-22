@@ -2,11 +2,19 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { flushLoggerForTesting, initLogger, log, resetLogger } from './logger';
+import { FILE_LOGGING_DISABLE_ENV } from './env';
+import {
+  flushLoggerForTesting,
+  initLogger,
+  log,
+  reportFailure,
+  resetLogger,
+} from './logger';
 
 describe('logger', () => {
   let tmpDir: string;
   let origLogDir: string | undefined;
+  let origFileLoggingDisabled: string | undefined;
 
   const logFiles = (dir: string): string[] =>
     fs
@@ -19,7 +27,9 @@ describe('logger', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'logger-test-'));
     origLogDir = process.env.OPENCODE_LOG_DIR;
+    origFileLoggingDisabled = process.env[FILE_LOGGING_DISABLE_ENV];
     process.env.OPENCODE_LOG_DIR = tmpDir;
+    delete process.env[FILE_LOGGING_DISABLE_ENV];
     resetLogger();
   });
 
@@ -30,12 +40,187 @@ describe('logger', () => {
     } else {
       process.env.OPENCODE_LOG_DIR = origLogDir;
     }
+    if (origFileLoggingDisabled === undefined) {
+      delete process.env[FILE_LOGGING_DISABLE_ENV];
+    } else {
+      process.env[FILE_LOGGING_DISABLE_ENV] = origFileLoggingDisabled;
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   test('log() silently no-ops before initLogger()', () => {
     log('should not crash');
     expect(fs.readdirSync(tmpDir).length).toBe(0);
+  });
+
+  test('disabled initLogger creates no directory, file, or retention cleanup', () => {
+    const oldFileName = 'oh-my-opencode-slim.20260101T000000.log';
+    const oldPath = path.join(tmpDir, oldFileName);
+    fs.writeFileSync(oldPath, 'old log\n');
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    fs.utimesSync(oldPath, new Date(eightDaysAgo), new Date(eightDaysAgo));
+
+    const disabledDir = path.join(tmpDir, 'disabled', 'logs');
+    process.env.OPENCODE_LOG_DIR = disabledDir;
+    process.env[FILE_LOGGING_DISABLE_ENV] = '1';
+
+    initLogger();
+
+    expect(fs.existsSync(disabledDir)).toBe(false);
+
+    // Point at the existing directory: retention must not run either.
+    process.env.OPENCODE_LOG_DIR = tmpDir;
+    initLogger();
+    expect(fs.existsSync(oldPath)).toBe(true);
+    expect(logFiles(tmpDir)).toEqual([oldFileName]);
+  });
+
+  test('disabled logging skips filesystem setup, retention, JSON, and stderr', async () => {
+    const oldFileName = 'oh-my-opencode-slim.20260101T000000.log';
+    const oldPath = path.join(tmpDir, oldFileName);
+    fs.writeFileSync(oldPath, 'old log\n');
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    fs.utimesSync(oldPath, new Date(eightDaysAgo), new Date(eightDaysAgo));
+
+    process.env[FILE_LOGGING_DISABLE_ENV] = 'on';
+    const mkdirSpy = spyOn(fs, 'mkdirSync');
+    const openSpy = spyOn(fs, 'openSync');
+    const stringifySpy = spyOn(JSON, 'stringify');
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    const stderrSpy = spyOn(process.stderr, 'write').mockImplementation(
+      () => true,
+    );
+    let toJSONCalls = 0;
+    const data = {
+      toJSON() {
+        toJSONCalls += 1;
+        return { leaked: 'value' };
+      },
+    };
+
+    try {
+      initLogger();
+      log('debug message', data);
+      await flushLoggerForTesting();
+
+      expect(mkdirSpy).not.toHaveBeenCalled();
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(toJSONCalls).toBe(0);
+      // The aged file proves retention did not run.
+      expect(logFiles(tmpDir)).toEqual([oldFileName]);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(stderrSpy).not.toHaveBeenCalled();
+    } finally {
+      mkdirSpy.mockRestore();
+      openSpy.mockRestore();
+      stringifySpy.mockRestore();
+      errorSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+  });
+
+  test('disabled existing file sink does not append queued or later entries', async () => {
+    initLogger();
+    log('written before disable');
+    await flushLoggerForTesting();
+    const [file] = logFiles(tmpDir);
+    const filePath = path.join(tmpDir, file);
+
+    log('queued before disable');
+    process.env[FILE_LOGGING_DISABLE_ENV] = 'yes';
+    log('after disable');
+    delete process.env[FILE_LOGGING_DISABLE_ENV];
+    log('after re-enable without init');
+    await flushLoggerForTesting();
+
+    const content = fs.readFileSync(filePath, 'utf-8');
+    expect(content).toContain('written before disable');
+    expect(content).not.toContain('queued before disable');
+    expect(content).not.toContain('after disable');
+    expect(content).not.toContain('after re-enable without init');
+  });
+
+  test('disabled initLogger invalidates an existing file sink', async () => {
+    initLogger();
+    log('before disabled init');
+    await flushLoggerForTesting();
+    const [file] = logFiles(tmpDir);
+    const filePath = path.join(tmpDir, file);
+
+    process.env[FILE_LOGGING_DISABLE_ENV] = 'true';
+    initLogger();
+    delete process.env[FILE_LOGGING_DISABLE_ENV];
+    log('after re-enable without init');
+    await flushLoggerForTesting();
+
+    const content = fs.readFileSync(filePath, 'utf-8');
+    expect(content).toContain('before disabled init');
+    expect(content).not.toContain('after re-enable without init');
+  });
+
+  test('disabled init drops queued entries after an immediate enabled re-init', async () => {
+    initLogger();
+    log('queued before disabled init');
+    process.env[FILE_LOGGING_DISABLE_ENV] = '1';
+    initLogger();
+    delete process.env[FILE_LOGGING_DISABLE_ENV];
+    initLogger();
+    log('new enabled entry');
+    await flushLoggerForTesting();
+
+    const [file] = logFiles(tmpDir);
+    const content = fs.readFileSync(path.join(tmpDir, file), 'utf8');
+    expect(content).not.toContain('queued before disabled init');
+    expect(content).toContain('new enabled entry');
+  });
+
+  test('resetLogger restores file logging after a disabled init', () => {
+    process.env[FILE_LOGGING_DISABLE_ENV] = '1';
+    initLogger();
+    resetLogger();
+    delete process.env[FILE_LOGGING_DISABLE_ENV];
+
+    initLogger();
+    log('after reset');
+    expect(logFiles(tmpDir)).toHaveLength(1);
+  });
+
+  test('reportFailure writes redacted failures directly to stderr', () => {
+    process.env[FILE_LOGGING_DISABLE_ENV] = '1';
+    const stderrSpy = spyOn(fs, 'writeSync').mockImplementation(() => 0);
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    // Runtime-joined so secret scanning does not flag the fixture.
+    const token = ['ghp_', 'ABCDEFGHIJKLMNOP', 'QRSTUVWXYZ1234'].join('');
+
+    try {
+      reportFailure(`init failed with ${token}`);
+
+      expect(stderrSpy).toHaveBeenCalledTimes(1);
+      expect(stderrSpy.mock.calls[0]?.[0]).toBe(2);
+      const output = String(stderrSpy.mock.calls[0]?.[1]);
+      expect(output).toContain('[oh-my-opencode-slim]');
+      expect(output).toContain('init failed');
+      expect(output).toContain('ghp_…34');
+      expect(output).not.toContain(token);
+      expect(output.endsWith('\n')).toBe(true);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(logFiles(tmpDir)).toHaveLength(0);
+    } finally {
+      stderrSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  test('reportFailure never replaces a synchronous stderr failure', () => {
+    const stderrSpy = spyOn(fs, 'writeSync').mockImplementation(() => {
+      throw new Error('stderr unavailable');
+    });
+    try {
+      expect(() => reportFailure('original failure')).not.toThrow();
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 
   test('initLogger creates one process log file', () => {
@@ -203,7 +388,7 @@ describe('logger', () => {
     }
   });
 
-  test('does not let a stale failed write replace a newer file sink', async () => {
+  test('drops stale queued writes when a newer file sink is initialized', async () => {
     const oldLogDir = fs.mkdtempSync(path.join(tmpDir, 'old-log-'));
     const newLogDir = fs.mkdtempSync(path.join(tmpDir, 'new-log-'));
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
@@ -226,9 +411,7 @@ describe('logger', () => {
       const content = fs.readFileSync(path.join(newLogDir, newFile), 'utf-8');
       expect(content).toContain('new message');
       expect(content).toContain('after stale failure');
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('stale message'),
-      );
+      expect(errorSpy).not.toHaveBeenCalled();
 
       const fallbackWarnings = errorSpy.mock.calls.filter(
         ([message]) =>
@@ -370,6 +553,36 @@ describe('logger', () => {
     expect(() => initLogger()).not.toThrow();
     log('init');
     expect(logFiles(tmpDir)).toHaveLength(1);
+  });
+
+  test('cleanup deletes old bg-task files but preserves recent ones', () => {
+    const bgDir = path.join(tmpDir, 'bg-tasks');
+    fs.mkdirSync(bgDir, { recursive: true });
+    const oldTask = path.join(bgDir, 'old-task.json');
+    fs.writeFileSync(oldTask, '{}');
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    fs.utimesSync(oldTask, new Date(eightDaysAgo), new Date(eightDaysAgo));
+    const recentTask = path.join(bgDir, 'recent-task.json');
+    fs.writeFileSync(recentTask, '{}');
+
+    initLogger();
+
+    expect(fs.existsSync(oldTask)).toBe(false);
+    expect(fs.existsSync(recentTask)).toBe(true);
+  });
+
+  test('disabled initLogger leaves old bg-task files untouched', () => {
+    const bgDir = path.join(tmpDir, 'bg-tasks');
+    fs.mkdirSync(bgDir, { recursive: true });
+    const oldTask = path.join(bgDir, 'old-task.json');
+    fs.writeFileSync(oldTask, '{}');
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    fs.utimesSync(oldTask, new Date(eightDaysAgo), new Date(eightDaysAgo));
+
+    process.env[FILE_LOGGING_DISABLE_ENV] = '1';
+    initLogger();
+
+    expect(fs.existsSync(oldTask)).toBe(true);
   });
 
   test('handles circular references in data', async () => {

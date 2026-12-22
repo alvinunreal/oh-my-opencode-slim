@@ -71,7 +71,7 @@ import {
   INTERNAL_INITIATOR_METADATA_KEY,
   SLIM_INTERNAL_INITIATOR_MARKER,
 } from '../utils/internal-initiator';
-import { initLogger, log } from '../utils/logger';
+import { initLogger, log, reportFailure } from '../utils/logger';
 import type {
   ChatModelAvailability,
   ModelImageCapabilityCache,
@@ -2524,6 +2524,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         }
       } catch (err) {
         log('[v2] config watcher registration failed', String(err));
+        reportFailure(
+          `[v2] config watcher registration failed: ${String(err)}`,
+        );
       }
       // Deferred host transforms can finalize the roster/host overrides after
       // startup's first projection. Resolve that finalized inference baseline
@@ -2605,6 +2608,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         }
       } catch (err) {
         log('[v2] tool.transform failed', String(err));
+        reportFailure(`[v2] tool.transform failed: ${String(err)}`);
       }
 
       // Opt-in delegation policy lives in the native subagent tool
@@ -2642,6 +2646,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         }
       } catch (err) {
         log('[v2] command.transform failed', String(err));
+        reportFailure(`[v2] command.transform failed: ${String(err)}`);
       }
 
       // ── /preset (server-side, non-TUI clients; routing modes only) ──
@@ -2675,6 +2680,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         }
       } catch (err) {
         log('[v2] preset command registration failed', String(err));
+        reportFailure(
+          `[v2] preset command registration failed: ${String(err)}`,
+        );
       }
 
       // `/interview` is a v2 command marker. The context bridge consumes the
@@ -2696,6 +2704,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           disposers.push(() => reg.dispose());
         } catch (err) {
           log('[v2] interview command registration failed', String(err));
+          reportFailure(
+            `[v2] interview command registration failed: ${String(err)}`,
+          );
         }
       }
 
@@ -2765,6 +2776,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         }
       } catch (err) {
         log('[v2] bundled skill registration failed', String(err));
+        reportFailure(`[v2] bundled skill registration failed: ${String(err)}`);
       }
 
       // ── Session context hook: command markers + messages transform ──
@@ -3248,6 +3260,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             log('[v2] retry hook registered');
           } catch (err) {
             log('[v2] retry hook registration failed', String(err));
+            reportFailure(
+              `[v2] retry hook registration failed: ${String(err)}`,
+            );
           }
         }
 
@@ -3708,6 +3723,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                 }
               } catch (err) {
                 log('[v2] event stream ended', String(err));
+                reportFailure(`[v2] event stream ended: ${String(err)}`);
               }
             })();
             stopPermissionEventIntake = boundedPermissionStop(async () => {
@@ -3719,6 +3735,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           }
         } catch (err) {
           log('[v2] event.subscribe failed', String(err));
+          reportFailure(`[v2] event.subscribe failed: ${String(err)}`);
         }
       } else {
         throw new Error('ctx.session is unavailable');
