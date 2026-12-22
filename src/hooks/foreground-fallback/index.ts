@@ -615,10 +615,13 @@ const MAX_HOST_RETRY_DELAY_MS = 30 * 60_000;
 /**
  * The host caps its own retry delay (15 min), so a provider that reports a
  * longer reset via `retryAfterMs` would otherwise look like a short wait.
+ * NaN is ignored; Infinity means "never resets" and switches immediately.
  */
 function providerRetryDelay(error: unknown, hostDelay?: number): number {
   const retryAfter =
-    isRecord(error) && typeof error.retryAfterMs === 'number'
+    isRecord(error) &&
+    typeof error.retryAfterMs === 'number' &&
+    !Number.isNaN(error.retryAfterMs)
       ? error.retryAfterMs
       : 0;
   return Math.max(hostDelay ?? 0, retryAfter);

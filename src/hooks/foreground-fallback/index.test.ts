@@ -565,6 +565,55 @@ describe('foreground fallback redo: host retry budget', () => {
     expect(mocks.promptAsync).not.toHaveBeenCalled();
   });
   test.each([
+    { name: 'short reset', delay: 900_000, retryAfterMs: 1_200_000 },
+    { name: 'NaN reset', delay: 900_000, retryAfterMs: Number.NaN },
+  ])(
+    'v2 absorbs a $name once within the budget',
+    async ({ name, delay, retryAfterMs }) => {
+      const { manager } = makeManager({ maxRetries: 1 });
+      const switchModel = mock(async () => {});
+      const retry = () => ({
+        ...retryEvent(name, 'a', { retry: true, delay }),
+        error: {
+          type: 'provider.rate-limit',
+          status: 429,
+          message: 'Rate limited',
+          retryAfterMs,
+        },
+      });
+      const first = retry();
+      await manager.handleV2Retry(first, switchModel);
+      expect(switchModel).not.toHaveBeenCalled();
+      expect(first.decision).toEqual({ retry: true, delay });
+
+      await manager.handleV2Retry(retry(), switchModel);
+      expect(switchModel).toHaveBeenCalledTimes(1);
+    },
+  );
+  test.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'v2 switches on a long host delay with retryAfterMs=%p',
+    async (retryAfterMs) => {
+      const { manager } = makeManager({ maxRetries: 2 });
+      const switchModel = mock(async () => {});
+      await manager.handleV2Retry(
+        {
+          ...retryEvent(`long-${retryAfterMs}`, 'a', {
+            retry: true,
+            delay: 45 * 60_000,
+          }),
+          error: {
+            type: 'provider.rate-limit',
+            status: 429,
+            message: 'Rate limited',
+            retryAfterMs,
+          },
+        },
+        switchModel,
+      );
+      expect(switchModel).toHaveBeenCalledTimes(1);
+    },
+  );
+  test.each([
     { retry: true, maxRetries: 0 },
     { retry: true, maxRetries: 2 },
     { retry: false, maxRetries: 0 },
