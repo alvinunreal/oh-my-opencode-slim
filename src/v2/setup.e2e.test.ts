@@ -2777,6 +2777,15 @@ describe('createV2Setup e2e', () => {
       // Recreate the plugin with the same storage and native identities, and
       // fail again before any prompt admission reloads per-session state.
       await harness.recreate();
+      harness.history.set(childID, [{ type: 'compaction', status: 'running' }]);
+      const summary = await harness.retry({ error: http, attempt: 2 });
+      expect(harness.switches).toHaveLength(1);
+      expect(summary).toEqual({ retry: false });
+      await harness.expectAdvance(
+        { providerID: 'p', id: 'model', variant: 'low' },
+        1,
+      );
+      harness.history.set(childID, [{ type: 'compaction', status: 'failed' }]);
       expect(await harness.retry({ error: finish })).toMatchObject({
         retry: true,
       });
@@ -2902,6 +2911,24 @@ describe('createV2Setup e2e', () => {
       expect(await harness.modelRequest(request)).toEqual({
         'x-initiator': 'agent',
       });
+      // Background summarization has its own retry counter and no history row.
+      await harness.retry({
+        sessionID: 'root',
+        error: {
+          type: 'provider.internal',
+          status: 502,
+          message: 'Bad Gateway',
+        },
+        decision: { retry: true },
+        attempt: 2,
+      });
+      expect(
+        await harness.retry({ sessionID: 'root', error, attempt: 3 }),
+      ).toEqual({ retry: true, delay: 0 });
+      expect((await harness.confirm('root', 3, error)).messages).toEqual(
+        request.messages,
+      );
+      expect(await harness.balance('root')).toMatchObject({ used: 2 });
       expect(await harness.modelRequest(await harness.primary('root'))).toEqual(
         {},
       );
@@ -2992,6 +3019,8 @@ describe('createV2Setup e2e', () => {
         ).toEqual({ retry: true });
       }
       await harness.confirm(childID, 11, error);
+      // Only the background summary is offered a retry during this attempt.
+      await harness.retry({ error, attempt: 2, decision: { retry: true } });
       const step = {
         sessionID: childID,
         assistantMessageID: 'assistant-12',
@@ -3045,6 +3074,23 @@ describe('createV2Setup e2e', () => {
         agent: 'explorer',
         start: 0,
       });
+      await harness.exhaust('root');
+      const { model } = await harness.primary('root');
+      const manual = { providerID: 'p', id: 'manual' };
+      harness.identities.get('root').model = manual;
+      harness.events.push({
+        type: 'session.model.selected',
+        data: { sessionID: 'root', model: manual },
+      });
+      await harness.events.drained();
+      await harness.retry({
+        sessionID: 'root',
+        model,
+        attempt: 2,
+        error: { type: 'provider.content-filter', message: 'blocked' },
+      });
+      expect(harness.identities.get('root').model).toEqual(manual);
+      expect(harness.switches).toEqual([]);
     } finally {
       await harness.dispose();
     }

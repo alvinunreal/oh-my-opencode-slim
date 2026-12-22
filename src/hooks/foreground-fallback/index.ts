@@ -134,9 +134,7 @@ type PrimaryAttempt = {
   selectionChanged?: true;
   epoch: TurnEpoch;
   attempt?: number;
-  retried?: true;
   retryOffered?: true;
-  proposedRetry?: number;
 };
 type PendingContinue = {
   primary: PrimaryAttempt;
@@ -157,12 +155,11 @@ function serializeContinue<T>(sessionID: string, action: () => Promise<T>) {
   });
 }
 
+const compacting = (history: Record<string, unknown>[]) =>
+  history.some((row) => row.type === 'compaction' && row.status === 'running');
+
 function latestAssistant(history: Record<string, unknown>[]) {
-  // Compaction can invoke the same retry hook, but cannot schedule assistant.retry.
-  if (
-    history.some((row) => row.type === 'compaction' && row.status === 'running')
-  )
-    return;
+  if (compacting(history)) return;
   return history.findLast((row) => row.type === 'assistant');
 }
 const EXTERNAL_PROMPT_TICKET = 'oh-my-opencode-slim.external-prompt';
@@ -1057,11 +1054,7 @@ export class ForegroundFallbackManager {
         parseModelReference(selection.id)?.providerID === event.model.providerID
       )
         primary.selection = selection;
-      if (
-        previous?.epoch !== primary.epoch ||
-        previous.proposedRetry === undefined
-      )
-        return;
+      if (previous?.epoch !== primary.epoch || !previous.retryOffered) return;
       const history = await native.session.context({ sessionID });
       const assistant = latestAssistant(history);
       if (
@@ -1072,11 +1065,11 @@ export class ForegroundFallbackManager {
         ) ||
         !sameEntry(readNativeModel(assistant.model, true), previous.model) ||
         !isRecord(assistant.retry) ||
-        assistant.retry.attempt !== previous.proposedRetry ||
+        typeof assistant.retry.attempt !== 'number' ||
         !current()
       )
         return;
-      primary.retried = true;
+      primary.attempt = assistant.retry.attempt;
       if (!pending || pending.primary !== previous) return;
       const live = () => current() && this.canContinue(sessionID, primary);
       if (
@@ -1101,7 +1094,6 @@ export class ForegroundFallbackManager {
         live,
         () => {
           appendRetryContinuation(event.messages);
-          primary.attempt = pending.attempt;
           return true;
         },
       );
@@ -1116,23 +1108,27 @@ export class ForegroundFallbackManager {
 
   private async scheduleContinue(
     sessionID: string,
-    agent: string | undefined,
-    model: ChainEntry,
+    primary: PrimaryAttempt | undefined,
     epoch: TurnEpoch,
     attempt: number | undefined,
   ): Promise<'retry' | 'leave' | undefined> {
     const native = this.nativeContinue;
     if (!native) return;
-    const primary = this.primaryAttempts.get(sessionID);
     try {
-      const previous = await this.continueBalance(sessionID);
-      if (!this.isCurrentTurn(sessionID, epoch)) return 'leave';
+      const [previous, history] = await Promise.all([
+        this.continueBalance(sessionID),
+        native.session.context({ sessionID }),
+      ]);
+      if (
+        !this.isCurrentTurn(sessionID, epoch) ||
+        compacting(history) ||
+        primary?.selectionChanged ||
+        (primary && this.primaryAttempts.get(sessionID) !== primary)
+      )
+        return 'leave';
       if (previous?.used === 2) return;
       if (
         !primary ||
-        primary.epoch !== epoch ||
-        !this.sameAgentOwner(primary.agent, agent) ||
-        !sameEntry(primary.model, model) ||
         typeof attempt !== 'number' ||
         !Number.isSafeInteger(attempt) ||
         attempt < 1 ||
@@ -1140,21 +1136,14 @@ export class ForegroundFallbackManager {
         !this.canContinue(sessionID, primary)
       )
         return 'leave';
-      const [history, selectionMatches] = await Promise.all([
-        native.session.context({ sessionID }),
-        this.verifyContinueSelection(sessionID, primary),
-      ]);
       if (
-        !selectionMatches ||
-        history.some(
-          (row) => row.type === 'compaction' && row.status === 'running',
-        ) ||
+        !(await this.verifyContinueSelection(sessionID, primary)) ||
         this.primaryAttempts.get(sessionID) !== primary ||
         this.pendingContinues.get(sessionID)?.primary === primary ||
         !this.canContinue(sessionID, primary)
       )
         return 'leave';
-      const assistant = latestAssistant(history);
+      const assistant = history.findLast((row) => row.type === 'assistant');
       const staleID =
         typeof assistant?.id === 'string' &&
         nestedField(assistant.retry, 'attempt') === attempt
@@ -2480,7 +2469,7 @@ export class ForegroundFallbackManager {
       step &&
       failure.type !== undefined &&
       step.failureType === failure.type &&
-      primary?.retried &&
+      primary?.attempt !== undefined &&
       !primary.retryOffered &&
       !primary.selectionChanged &&
       primary.epoch === step.epoch &&
@@ -2973,6 +2962,9 @@ export class ForegroundFallbackManager {
       sameEntry(observed.model, effective)
         ? observed
         : undefined;
+    // A concurrent summary has its own counter, not the next primary retry.
+    if (primary?.attempt !== undefined && event.attempt !== primary.attempt + 1)
+      return;
     let failover = false;
     try {
       if (primary) primary.retryOffered = true;
@@ -2983,8 +2975,7 @@ export class ForegroundFallbackManager {
       if (failure.type === 'provider.content-filter') {
         const continuation = await this.scheduleContinue(
           sessionID,
-          hint,
-          effective,
+          primary,
           epoch,
           event.attempt,
         );
@@ -3097,8 +3088,6 @@ export class ForegroundFallbackManager {
         { sessionID: event?.sessionID, error: stringifyError(err) },
       );
     } finally {
-      if (primary && event.decision?.retry)
-        primary.proposedRetry ??= event.attempt;
       const error = isRecord(event.error) ? event.error : undefined;
       log('[foreground-fallback] v2 retry hook observed', {
         sessionID,
