@@ -8,12 +8,7 @@ import {
   touchedNames,
 } from './execution-context';
 import { commonEdges } from './matching';
-import {
-  CURRENT_PATCH_SEMANTICS,
-  nativeDeriveUpdate,
-  type PatchSemantics,
-  splitFileLines,
-} from './native-update';
+import { nativeDeriveUpdate, splitFileLines } from './native-update';
 import type { PatchChunk, PatchHunk, UpdatePatchHunk } from './types';
 
 type RewritePatchResult = {
@@ -21,12 +16,7 @@ type RewritePatchResult = {
   changed: boolean;
 };
 
-function reproduces(
-  hunk: PatchHunk,
-  base: string,
-  expected: string,
-  semantics: PatchSemantics,
-): boolean {
+function reproduces(hunk: PatchHunk, base: string, expected: string): boolean {
   try {
     const { hunks, canonicalized } = parsePatch(formatPatch({ hunks: [hunk] }));
     const [emitted] = hunks;
@@ -40,7 +30,7 @@ function reproduces(
       hunk.type === 'update' &&
       emitted.type === 'update' &&
       emitted.move_path === hunk.move_path &&
-      nativeDeriveUpdate(base, emitted.chunks, semantics) === expected
+      nativeDeriveUpdate(base, emitted.chunks) === expected
     );
   } catch {
     return false;
@@ -79,7 +69,6 @@ function collapse(
   hunk: UpdatePatchHunk,
   base: string,
   expected: string,
-  semantics: PatchSemantics,
 ): UpdatePatchHunk | undefined {
   const source = splitFileLines(base);
   const target = splitFileLines(expected);
@@ -93,7 +82,7 @@ function collapse(
   };
   for (const chunk of [minimize(whole), whole]) {
     const candidate = { ...hunk, chunks: [chunk] };
-    if (reproduces(candidate, base, expected, semantics)) return candidate;
+    if (reproduces(candidate, base, expected)) return candidate;
   }
   return undefined;
 }
@@ -141,16 +130,16 @@ function interferes(left: string, right: string): boolean {
 
 type UpdateStep = Extract<SimulatedStep, { type: 'update' }>;
 
-function selectUpdate(step: UpdateStep, semantics: PatchSemantics) {
+function selectUpdate(step: UpdateStep) {
   const { hunk, current, nextText, resolved } = step;
   const valid = (candidate: UpdatePatchHunk) =>
-    reproduces(candidate, current.text, nextText, semantics);
+    reproduces(candidate, current.text, nextText);
   const needsCanonical = resolved.some(({ rewritten }) => rewritten);
   if (!needsCanonical && valid(hunk)) return hunk;
   const canonical = { ...hunk, chunks: canonicalChunks(step) };
   if (valid(canonical)) return canonical;
   if (needsCanonical && valid(hunk)) return hunk;
-  return collapse(hunk, current.text, nextText, semantics);
+  return collapse(hunk, current.text, nextText);
 }
 
 function crossesPath(
@@ -182,14 +171,13 @@ export async function rewritePatch(
   root: string,
   patchText: string,
   worktree?: string,
-  { semantics = CURRENT_PATCH_SEMANTICS, relativize = true } = {},
+  { relativize = true } = {},
 ): Promise<RewritePatchResult> {
   try {
     const { pathsNormalized, physicalPaths, steps } = await simulatePatch(
       root,
       patchText,
       worktree,
-      semantics,
       relativize,
     );
     const rewritten: PatchHunk[] = [];
@@ -216,7 +204,7 @@ export async function rewritePatch(
 
       const { current, movePath, nextText } = step;
       const update = step.hunk;
-      const selected = selectUpdate(step, semantics);
+      const selected = selectUpdate(step);
       if (!selected) {
         throw new ApplyPatchError(
           'verification',
@@ -254,8 +242,7 @@ export async function rewritePatch(
           const target = update.move_path ?? update.path;
           if (first.type === 'add') {
             const candidate = { ...first, path: target, contents: nextText };
-            if (reproduces(candidate, group.base, nextText, semantics))
-              folded = candidate;
+            if (reproduces(candidate, group.base, nextText)) folded = candidate;
           } else if (
             first.type === 'update' &&
             group.base !== nextText &&
@@ -268,10 +255,9 @@ export async function rewritePatch(
                 ...candidate,
                 chunks: [...first.chunks, ...selected.chunks].map(minimize),
               };
-              if (reproduces(merged, group.base, nextText, semantics))
-                folded = merged;
+              if (reproduces(merged, group.base, nextText)) folded = merged;
             }
-            folded ??= collapse(candidate, group.base, nextText, semantics);
+            folded ??= collapse(candidate, group.base, nextText);
           }
           if (folded) {
             rewritten[group.index] = folded;

@@ -9,8 +9,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import * as previous from '@opencode/util/patch';
-import * as current from '@opencode/util-263/patch';
+import { derive, joinBom, parse } from '@opencode/util/patch';
 
 import { rewritePatch } from './rewrite';
 
@@ -68,9 +67,7 @@ export async function expectFiles(
 export async function applyPatch(
   root: string,
   patchText: string,
-  version: '2.6.3' | '2.4.3' = '2.6.3',
 ): Promise<void> {
-  const { derive, joinBom, parse } = version === '2.4.3' ? previous : current;
   const parsed = parse(patchText);
   if (parsed._tag === 'Failure') throw parsed.failure;
   const staged = new Map<string, string | null>();

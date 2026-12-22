@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { parsePatch } from './codec';
 import { ApplyPatchError, getErrorMessage } from './errors';
-import { CURRENT_PATCH_SEMANTICS, type PatchSemantics } from './native-update';
 import { resolveUpdate } from './resolution';
 import type {
   AddPatchHunk,
@@ -277,7 +276,6 @@ export async function simulatePatch(
   root: string,
   patchText: string,
   worktree?: string,
-  semantics = CURRENT_PATCH_SEMANTICS,
   relativize = true,
 ) {
   const { hunks, pathsNormalized, physicalPaths } = await validatePatch(
@@ -403,7 +401,6 @@ export async function simulatePatch(
       filePath,
       current.text,
       hunk,
-      semantics,
     );
     steps.push({
       type: 'update',
@@ -430,10 +427,9 @@ function resolvePreparedUpdate(
   filePath: string,
   currentText: string,
   hunk: UpdatePatchHunk,
-  semantics: PatchSemantics,
 ) {
   try {
-    return resolveUpdate(filePath, currentText, hunk.chunks, semantics);
+    return resolveUpdate(filePath, currentText, hunk.chunks);
   } catch (error) {
     throw new ApplyPatchError('verification', getErrorMessage(error), error);
   }

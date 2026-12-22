@@ -24,17 +24,15 @@ const UNICODE_MAP: Record<string, string> = {
   '\u2026': '...',
 };
 
-export function normalizeUnicode(
-  text: string,
-  nfc = true,
-  rescue = true,
-): string {
-  return (nfc ? text.normalize('NFC') : text).replace(
-    rescue
-      ? /[\u00A0\u2002-\u200A\u2010-\u2015\u2018-\u201F\u2026\u202F\u205F\u2212\u3000]/g
-      : /[\u00A0\u2002-\u200A\u2010-\u2015\u2018-\u201F\u202F\u205F\u2212\u3000]/g,
-    (char) => UNICODE_MAP[char] ?? (char === '\u2212' ? '-' : ' '),
-  );
+export function normalizeUnicode(text: string, rescue = true): string {
+  return text
+    .normalize('NFC')
+    .replace(
+      rescue
+        ? /[\u00A0\u2002-\u200A\u2010-\u2015\u2018-\u201F\u2026\u202F\u205F\u2212\u3000]/g
+        : /[\u00A0\u2002-\u200A\u2010-\u2015\u2018-\u201F\u202F\u205F\u2212\u3000]/g,
+      (char) => UNICODE_MAP[char] ?? (char === '\u2212' ? '-' : ' '),
+    );
 }
 
 const normalizeRescue = (line: string) => normalizeUnicode(line.trim());
@@ -69,7 +67,6 @@ export function seekMatch(
   pattern: string[],
   start: number,
   eof = false,
-  nfc = true,
 ): SeekHit | undefined {
   if (pattern.length === 0) {
     return undefined;
@@ -79,7 +76,7 @@ export function seekMatch(
     (line: string) => line,
     (line: string) => line.trimEnd(),
     (line: string) => line.trim(),
-    (line: string) => normalizeUnicode(line.trim(), nfc, false),
+    (line: string) => normalizeUnicode(line.trim(), false),
   ];
   for (const [level, norm] of levels.entries()) {
     const at = tryMatch(lines, pattern.map(norm), start, eof, norm);
@@ -116,9 +113,8 @@ export function seek(
   pattern: string[],
   start: number,
   eof = false,
-  nfc = true,
 ): number {
-  return seekMatch(lines, pattern, start, eof, nfc)?.index ?? -1;
+  return seekMatch(lines, pattern, start, eof)?.index ?? -1;
 }
 
 export function commonEdges(

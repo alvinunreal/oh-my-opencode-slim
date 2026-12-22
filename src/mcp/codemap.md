@@ -10,7 +10,7 @@ The `src/mcp/` directory implements a modular MCP configuration system with the 
 
 - **Type definitions** (`types.ts`): Core type system for MCP configurations (RemoteMcpConfig, LocalMcpConfig, McpConfig)
 - **Built-in MCP servers**: Pre-configured remote MCP endpoints for common development tasks
-- **Factory pattern** (`index.ts`): Centralized creation and management of MCP configurations with user-configurable overrides
+- **Factory pattern** (`index.ts`): Creates every built-in MCP configuration; user-defined host entries keep their keys
 
 ### MCP Server Types Supported
 
@@ -36,13 +36,11 @@ The `src/mcp/` directory implements a modular MCP configuration system with the 
 ### Initialization Flow
 
 ```
-Plugin loads → createBuiltinMcps() called with disabledMcps list
+Plugin loads → createBuiltinMcps() returns every built-in server
   ↓
-Filters built-in MCP list to exclude disabled servers
+No registration-time selector; native `mcp.use` policies and agent `<mcp>_*` permissions decide access
   ↓
-Creates RemoteMcpConfig instances for each enabled server
-  ↓
-Returns record of McpConfig objects to main plugin
+Returns a record of McpConfig objects to the main plugin
 ```
 
 ### Runtime Flow
@@ -52,7 +50,8 @@ Returns record of McpConfig objects to main plugin
    - User configuration is merged with defaults, **user wins on key collisions**
      (a user-defined `mcp.<name>` entry is never replaced by a built-in; see
      `getOverriddenBuiltinMcpKeys()` and issue #1290)
-   - Disabled MCPs are filtered out
+   - All built-in servers are registered; the removed `disabled_mcps` selector
+     does not filter startup registration
 
 2. **Integration phase** (during agent execution):
    - MCP servers are registered with the MCP runtime
@@ -94,34 +93,30 @@ Returns record of McpConfig objects to main plugin
 ### Configuration Overrides
 
 
-The system supports runtime configuration overrides:
+User-defined host MCP entries win their keys (issue #1290): the plugin never
+replaces a user `mcp.<name>` entry with a built-in. `context7` reads
+`CONTEXT7_API_KEY` from the environment. Access is controlled by native
+permissions and policies:
 
+- Per-agent access: `agents.<id>.permissions` rules with action `<mcp>_*`
+- Global denial: an OpenCode `mcp.use` policy in `opencode.json[c]`
+- Role defaults: `DEFAULT_AGENT_MCPS` from `src/config/agent-mcps.ts`
+- Marketplace packages keep their manifest MCP capability ceilings
 
-```typescript
-// In user configuration (e.g., ~/.config/opencode/oh-my-opencode-slim.json)
-{
-  "mcp": {
-    "disabled": ["gh_grep"]
-  }
-}
-```
-
-
-This allows users to:
-- Disable specific MCP servers
-- Customize API keys and endpoints
+The removed `disabled_mcps` and per-agent `mcps` selectors are dropped with
+warnings and do not filter registration.
 
 
 ## Error Handling
 
 
-- **Missing API keys**: Throws descriptive errors for required keys (e.g., CONTEXT7_API_KEY)
+- **Missing API keys**: `CONTEXT7_API_KEY` is optional; without it context7 sends no auth header
 - **Invalid configurations**: TypeScript type system prevents invalid configurations at compile time
-- **Disabled servers**: Gracefully filtered from output without errors
+- **Unavailable servers**: no registration-time filtering; native policies and permissions govern use
 
 ## Testing
 
-- **Unit tests**: `index.test.ts` validates MCP creation and filtering logic
+- **Unit tests**: `index.test.ts` validates built-in creation and user-key override detection
 - **Integration tests**: MCP servers are tested via integration with OpenCode's MCP runtime
 
 - **Configuration tests**: Schema validation ensures user configurations match expected types

@@ -140,11 +140,13 @@ describe('ZellijMultiplexer', () => {
   const originalZellij = process.env.ZELLIJ;
   const originalZellijPaneId = process.env.ZELLIJ_PANE_ID;
   const originalZellijSessionName = process.env.ZELLIJ_SESSION_NAME;
+  const originalZellijSessionId = process.env.ZELLIJ_SESSION_ID;
 
   beforeEach(() => {
     process.env.ZELLIJ = '1';
     process.env.ZELLIJ_PANE_ID = '0';
     process.env.ZELLIJ_SESSION_NAME = SESSION_NAME;
+    delete process.env.ZELLIJ_SESSION_ID;
 
     logMock.mockClear();
     crossSpawnMock.mockReset();
@@ -155,6 +157,7 @@ describe('ZellijMultiplexer', () => {
     setEnv('ZELLIJ', originalZellij);
     setEnv('ZELLIJ_PANE_ID', originalZellijPaneId);
     setEnv('ZELLIJ_SESSION_NAME', originalZellijSessionName);
+    setEnv('ZELLIJ_SESSION_ID', originalZellijSessionId);
   });
 
   describe('isInsideSession', () => {
@@ -273,7 +276,9 @@ describe('ZellijMultiplexer', () => {
       );
     });
 
-    test('isAvailable is false when the version probe fails', async () => {
+    test('reports unavailable when the version probe fails with only a session ID', async () => {
+      delete process.env.ZELLIJ_SESSION_NAME;
+      process.env.ZELLIJ_SESSION_ID = '42';
       crossSpawnMock.mockImplementation((command: string[]) => {
         if (command[0] === 'which' || command[0] === 'where') {
           return createSpawnResult(0, '/usr/bin/zellij\n');
@@ -295,9 +300,8 @@ describe('ZellijMultiplexer', () => {
       );
 
       expect(result).toEqual({ success: false, error: 'unavailable' });
-      expect(commands().some((command) => command.includes('action'))).toBe(
-        false,
-      );
+      expect(commands().flat()).toContain('--version');
+      expect(commands().flat()).not.toContain('action');
     });
 
     test('a second availability check awaits the in-flight probe instead of returning false early', async () => {
@@ -351,6 +355,87 @@ describe('ZellijMultiplexer', () => {
       expect(discoveryCalls).toHaveLength(1);
     });
   });
+
+  test.each([
+    ['0.46.1', 'stale'],
+    ['0.47.0', 'missing'],
+  ] as const)(
+    'pins every action to the original session ID on %s with a %s name',
+    async (version, name) => {
+      if (name === 'missing') delete process.env.ZELLIJ_SESSION_NAME;
+      process.env.ZELLIJ_SESSION_ID = '42';
+      let panes = [tile(0, 0, 0, 190, 60)];
+      mockStandardImpl(version, (command) => {
+        if (command.includes('list-panes')) {
+          return createSpawnResult(0, JSON.stringify(panes));
+        }
+        if (command.includes('new-pane')) {
+          panes = [tile(0, 0, 0, 95, 60), tile(2, 95, 0, 95, 60)];
+        }
+        if (command.includes('resize')) {
+          panes = [tile(0, 0, 0, 114, 60), tile(2, 114, 0, 76, 60)];
+        }
+      });
+      const { ZellijMultiplexer } = await importFreshZellij();
+      const zellij = new ZellijMultiplexer();
+      process.env.ZELLIJ_SESSION_ID = '99';
+      process.env.ZELLIJ_PANE_ID = '7';
+
+      const result = await zellij.spawnPane(
+        'child',
+        'Worker',
+        'http://localhost:4096',
+        '/repo',
+      );
+      expect(result).toEqual({ success: true, paneId: 'terminal_2' });
+      expect(await zellij.listPanesWithTitles()).toHaveLength(2);
+      expect(await zellij.closePane('terminal_2')).toBe(true);
+
+      const actions = crossSpawnMock.mock.calls.filter(([cmd]) =>
+        cmd.includes('action'),
+      );
+      expect(actions.map(([cmd]) => cmd[cmd.indexOf('action') + 1])).toEqual(
+        expect.arrayContaining([
+          'list-panes',
+          'new-pane',
+          'resize',
+          'write',
+          'close-pane',
+        ]),
+      );
+      for (const [command, options] of actions) {
+        expect(command).not.toContain('--session');
+        expect(options?.env?.ZELLIJ_SESSION_ID).toBe('42');
+        if (command.includes('new-pane')) {
+          expect(options?.env?.ZELLIJ_PANE_ID).toBe('0');
+        }
+      }
+      expect(process.env.ZELLIJ_SESSION_ID).toBe('99');
+    },
+  );
+
+  test.each([
+    ['0.46.0', '42'],
+    ['0.46.1', ''],
+  ] as const)(
+    'uses the explicit session name on %s with ID "%s"',
+    async (version, id) => {
+      process.env.ZELLIJ_SESSION_ID = id;
+      mockStandardImpl(version);
+      const { ZellijMultiplexer } = await importFreshZellij();
+      const zellij = new ZellijMultiplexer('tiled');
+      const result = await zellij.spawnPane(
+        'child',
+        'Worker',
+        'http://localhost:4096',
+        '/repo',
+      );
+      expect(result.success).toBe(true);
+      for (const cmd of commands().filter((cmd) => cmd.includes('action'))) {
+        expect(cmd.slice(1, 4)).toEqual(['--session', SESSION_NAME, 'action']);
+      }
+    },
+  );
 
   test('creates the child pane in the parent tab (same tab as the parent) with explicit --session', async () => {
     const { ZellijMultiplexer } = await importFreshZellij();
@@ -667,24 +752,15 @@ describe('ZellijMultiplexer', () => {
     expect(newPaneCmds[1]).not.toContain('--direction');
   });
 
-  test('does not create a pane when the parent tab cannot be resolved', async () => {
+  test('does not retry a failed ID lookup by stale name or create an unanchored pane', async () => {
+    process.env.ZELLIJ_SESSION_ID = '42';
     const { ZellijMultiplexer } = await importFreshZellij();
-    const zellij = new ZellijMultiplexer('main-vertical', 60);
+    const zellij = new ZellijMultiplexer('tiled');
 
-    crossSpawnMock.mockImplementation((command: string[]) => {
-      if (command[0] === 'which' || command[0] === 'where') {
-        return createSpawnResult(0, '/usr/bin/zellij\n');
+    mockStandardImpl('0.46.1', (command) => {
+      if (command.includes('list-panes') || command.includes('close-pane')) {
+        return createSpawnResult(1, '', 'Session not found');
       }
-      if (command.includes('--version')) {
-        return createSpawnResult(0, 'zellij 0.44.3\n');
-      }
-      if (command.includes('list-panes')) {
-        return createSpawnResult(1, '', 'list failed');
-      }
-      if (command.includes('new-pane')) {
-        return createSpawnResult(0, 'terminal_2\n');
-      }
-      return createSpawnResult();
     });
 
     const result = await zellij.spawnPane(
@@ -694,9 +770,11 @@ describe('ZellijMultiplexer', () => {
       '/repo',
     );
 
-    // No anchor target -> no multiplexer command is issued; the adapter never
-    // guesses the focused tab.
     expect(result).toEqual({ success: false, error: 'not_found' });
+    expect(await zellij.closePane('terminal_2')).toBe(false);
+    expect(commands().flat()).toContain('list-panes');
+    expect(commands().flat()).toContain('close-pane');
+    expect(commands().flat()).not.toContain('--session');
     expect(newPaneCommands()).toHaveLength(0);
   });
 
@@ -705,24 +783,10 @@ describe('ZellijMultiplexer', () => {
     const zellij = new ZellijMultiplexer('main-vertical', 60);
     let listPanesCalls = 0;
 
-    crossSpawnMock.mockImplementation((command: string[]) => {
-      if (command[0] === 'which' || command[0] === 'where') {
-        return createSpawnResult(0, '/usr/bin/zellij\n');
+    mockStandardImpl('0.44.3', (command) => {
+      if (command.includes('list-panes') && ++listPanesCalls === 1) {
+        return createSpawnResult(1, '', 'list failed');
       }
-      if (command.includes('--version')) {
-        return createSpawnResult(0, 'zellij 0.44.3\n');
-      }
-      if (command.includes('list-panes')) {
-        listPanesCalls++;
-        if (listPanesCalls === 1) {
-          return createSpawnResult(1, '', 'list failed');
-        }
-        return createSpawnResult(0, createPaneListJson());
-      }
-      if (command.includes('new-pane')) {
-        return createSpawnResult(0, 'terminal_2\n');
-      }
-      return createSpawnResult();
     });
 
     const first = await zellij.spawnPane(
@@ -751,47 +815,22 @@ describe('ZellijMultiplexer', () => {
     expect(newPaneCmds[0][tabIdArgIndex + 1]).toBe('0');
   });
 
-  test('caches a successful parent tab lookup across spawns', async () => {
+  test('follows the parent pane to its new tab on the next spawn', async () => {
     const { ZellijMultiplexer } = await importFreshZellij();
     const zellij = new ZellijMultiplexer('main-vertical', 60);
-    let listPanesCalls = 0;
-
-    crossSpawnMock.mockImplementation((command: string[]) => {
-      if (command[0] === 'which' || command[0] === 'where') {
-        return createSpawnResult(0, '/usr/bin/zellij\n');
-      }
-      if (command.includes('--version')) {
-        return createSpawnResult(0, 'zellij 0.44.3\n');
-      }
+    let parentTab = 0;
+    mockStandardImpl('0.44.3', (command) => {
       if (command.includes('list-panes')) {
-        listPanesCalls++;
-        return createSpawnResult(0, createPaneListJson());
+        return createSpawnResult(0, createPaneListJson(parentTab));
       }
-      if (command.includes('new-pane')) {
-        return createSpawnResult(0, 'terminal_2\n');
-      }
-      return createSpawnResult();
     });
 
-    await zellij.spawnPane(
-      'session-1',
-      'Same tab worker',
-      'http://localhost:4096',
-      '/repo',
-    );
-    await zellij.spawnPane(
-      'session-2',
-      'Same tab worker 2',
-      'http://localhost:4096',
-      '/repo',
-    );
-
-    expect(listPanesCalls).toBe(1);
-    for (const command of newPaneCommands()) {
-      const tabIdArgIndex = command.indexOf('--tab-id');
-      expect(tabIdArgIndex).toBeGreaterThanOrEqual(0);
-      expect(command[tabIdArgIndex + 1]).toBe('0');
-    }
+    await zellij.spawnPane('one', 'Worker', 'http://localhost:4096', '/repo');
+    parentTab = 7;
+    await zellij.spawnPane('two', 'Worker', 'http://localhost:4096', '/repo');
+    expect(
+      newPaneCommands().map((cmd) => cmd[cmd.indexOf('--tab-id') + 1]),
+    ).toEqual(['0', '7']);
   });
 
   test('issues no zellij command when ZELLIJ_PANE_ID is missing', async () => {
@@ -813,7 +852,7 @@ describe('ZellijMultiplexer', () => {
     expect(crossSpawnMock.mock.calls).toHaveLength(0);
   });
 
-  test('issues no zellij command when ZELLIJ_SESSION_NAME is missing', async () => {
+  test('issues no zellij command without a session name or ID', async () => {
     delete process.env.ZELLIJ_SESSION_NAME;
 
     const { ZellijMultiplexer } = await importFreshZellij();
@@ -830,6 +869,25 @@ describe('ZellijMultiplexer', () => {
     // is issued and the failure is distinguishable.
     expect(result).toEqual({ success: false, error: 'not_found' });
     expect(crossSpawnMock.mock.calls).toHaveLength(0);
+  });
+
+  test('does not address Zellij 0.46.0 by ID alone', async () => {
+    delete process.env.ZELLIJ_SESSION_NAME;
+    process.env.ZELLIJ_SESSION_ID = '42';
+    mockStandardImpl('0.46.0');
+    const { ZellijMultiplexer } = await importFreshZellij();
+    const zellij = new ZellijMultiplexer('tiled');
+
+    const result = await zellij.spawnPane(
+      'child',
+      'Worker',
+      'http://localhost:4096',
+      '/repo',
+    );
+    expect(result).toEqual({ success: false, error: 'not_found' });
+    expect(await zellij.listPanesWithTitles()).toEqual([]);
+    expect(await zellij.closePane('terminal_2')).toBe(false);
+    expect(commands().flat()).not.toContain('action');
   });
 
   test('accepts terminal-prefixed parent pane ids', async () => {
@@ -1531,7 +1589,7 @@ describe('ZellijMultiplexer', () => {
     ]);
   });
 
-  test('closePane fails closed without a session name', async () => {
+  test('does not close or list panes without a session name or ID', async () => {
     delete process.env.ZELLIJ_SESSION_NAME;
 
     const { ZellijMultiplexer } = await importFreshZellij();
@@ -1539,6 +1597,8 @@ describe('ZellijMultiplexer', () => {
 
     expect(await zellij.closePane('terminal_2')).toBe(false);
     expect(crossSpawnMock.mock.calls).toHaveLength(0);
+    expect(await zellij.listPanesWithTitles()).toEqual([]);
+    expect(commands().flat()).not.toContain('action');
   });
 
   test('keeps the full encoded FR-8 title as the new pane name', async () => {

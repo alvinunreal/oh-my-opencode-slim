@@ -5,9 +5,13 @@ What Slim adds to OpenCode. Native tools are documented upstream; this page cove
 See [Optional OpenCode Tools](native-tools.md) for media generation, automation,
 and their effect on model context.
 
+Slim registers enabled tools with their parameter descriptions and constraints.
+OpenCode owns request serialization and argument validation; Slim prepares the
+schemas once at registration, not on each request.
+
 ## apply_patch rescue
 
-Slim preflights local `patch` calls within the workspace or worktree. It validates the full patch and prepares hunks in order against in-memory file state, so later hunks see earlier changes. It tries the host's matching rules first, including the final-blank retry. Rescue requires an unambiguous match and cannot delete or restore unrelated context. Rewrites are checked against the bytes expected from the host's patch engine. Existing lines may retain CRLF while new lines use LF; OpenCode's version determines how updates end the file.
+Slim preflights local `patch` calls within the workspace or worktree. It validates the full patch and prepares hunks in order against in-memory file state, so later hunks see earlier changes. It tries the host's matching rules first, including the final-blank retry. Rescue requires an unambiguous match and cannot delete or restore unrelated context. Rewrites are checked against the bytes expected from the host's patch engine. Existing lines may retain CRLF while new lines use LF.
 
 If a target is outside the workspace and worktree, needs machine-specific path resolution, or Slim cannot establish a local base or the host's patch semantics, it passes the whole patch through unchanged. In particular, a registered `cd` tool can change the session's directory or machine, which the before-hook cannot see. OpenCode still owns path authorization and writes; the preflight does not guarantee atomic application. Slim does not rewrite `edit` or `write` inputs. Disable with `disabled_hooks: ["apply-patch"]` (see [Hooks](configuration.md#hooks)).
 

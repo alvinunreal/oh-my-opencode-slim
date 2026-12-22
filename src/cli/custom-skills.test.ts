@@ -26,7 +26,7 @@ function writeSkill(root: string, name: string, skillMd: string): void {
 describe('buildBundledSkillInfos', () => {
   afterEach(() => mock.restore());
 
-  test('builds in-process entries from package sources, filtering disabled', () => {
+  test('builds in-process entries from every available package source', () => {
     const root = tmpDir();
     writeSkill(
       root,
@@ -39,8 +39,8 @@ describe('buildBundledSkillInfos', () => {
       '---\nname: reflect\ndescription: Reflect workflow\n---\nbody',
     );
 
-    const infos = buildBundledSkillInfos(root, ['reflect']);
-    expect(infos).toHaveLength(1);
+    const infos = buildBundledSkillInfos(root);
+    expect(infos.map((info) => info.id)).toEqual(['deepwork', 'reflect']);
     expect(infos[0].id).toBe('deepwork');
     expect(infos[0].name).toBe('deepwork');
     expect(infos[0].description).toBe('Heavy workflow');
@@ -56,7 +56,7 @@ describe('buildBundledSkillInfos', () => {
     const root = tmpDir();
     writeSkill(root, 'simplify', '# Simplify\nno frontmatter here');
 
-    const infos = buildBundledSkillInfos(root, []);
+    const infos = buildBundledSkillInfos(root);
     expect(infos).toHaveLength(1);
     expect(infos[0].id).toBe('simplify');
     expect(infos[0].description).toBe(
@@ -72,20 +72,19 @@ describe('buildBundledSkillInfos', () => {
       '---\nname: simplify\ndescription: >-\n---\nbody',
     );
 
-    const infos = buildBundledSkillInfos(root, []);
+    const infos = buildBundledSkillInfos(root);
     expect(infos).toHaveLength(1);
     expect(infos[0].description).toBe(
       'Code simplification and readability-focused refactoring',
     );
   });
 
-  test('missing skill sources are skipped, disabled list wins', () => {
+  test('missing skill sources are skipped', () => {
     const root = tmpDir();
     writeSkill(root, 'deepwork', '---\nname: deepwork\n---\nbody');
     // 'reflect' listed in the registry but absent on disk
 
-    expect(buildBundledSkillInfos(root, ['deepwork'])).toEqual([]);
-    const infos = buildBundledSkillInfos(root, ['reflect']);
+    const infos = buildBundledSkillInfos(root);
     expect(infos).toHaveLength(1);
     expect(infos[0].id).toBe('deepwork');
   });
@@ -103,12 +102,12 @@ describe('buildBundledSkillInfos', () => {
       '---\nname: reflect\ndescription: Reflect workflow\n---\nbody',
     );
 
-    const unconfigured = buildBundledSkillInfos(root, []);
+    const unconfigured = buildBundledSkillInfos(root);
     expect(unconfigured).toHaveLength(2);
     expect(unconfigured[0].autoinvoke).toBeUndefined();
     expect(unconfigured[1].autoinvoke).toBeUndefined();
 
-    const falseAll = buildBundledSkillInfos(root, [], false);
+    const falseAll = buildBundledSkillInfos(root, false);
     expect(
       falseAll.map((s) => ({ id: s.id, autoinvoke: s.autoinvoke })),
     ).toEqual([
@@ -116,7 +115,7 @@ describe('buildBundledSkillInfos', () => {
       { id: 'reflect', autoinvoke: false },
     ]);
 
-    const allowOnlyReflect = buildBundledSkillInfos(root, [], ['reflect']);
+    const allowOnlyReflect = buildBundledSkillInfos(root, ['reflect']);
     expect(
       allowOnlyReflect.map((s) => ({ id: s.id, autoinvoke: s.autoinvoke })),
     ).toEqual([
@@ -124,7 +123,7 @@ describe('buildBundledSkillInfos', () => {
       { id: 'reflect', autoinvoke: true },
     ]);
 
-    const denyDeepwork = buildBundledSkillInfos(root, [], ['*', '!deepwork']);
+    const denyDeepwork = buildBundledSkillInfos(root, ['*', '!deepwork']);
     expect(
       denyDeepwork.map((s) => ({ id: s.id, autoinvoke: s.autoinvoke })),
     ).toEqual([
@@ -132,7 +131,7 @@ describe('buildBundledSkillInfos', () => {
       { id: 'reflect', autoinvoke: true },
     ]);
 
-    const recordOverride = buildBundledSkillInfos(root, [], {
+    const recordOverride = buildBundledSkillInfos(root, {
       '*': false,
       reflect: true,
     });
@@ -143,7 +142,7 @@ describe('buildBundledSkillInfos', () => {
       { id: 'reflect', autoinvoke: true },
     ]);
 
-    const partialRecord = buildBundledSkillInfos(root, [], {
+    const partialRecord = buildBundledSkillInfos(root, {
       deepwork: false,
     });
     expect(
@@ -181,7 +180,6 @@ describe('removeLegacySkillSyncState', () => {
 
     expect(result).toEqual({
       kept: [],
-      backedUp: [],
       manifestUnreadable: false,
     });
     expect(fs.existsSync(path.join(configDir, 'skills', 'deepwork'))).toBe(
@@ -280,39 +278,6 @@ describe('removeLegacySkillSyncState', () => {
     );
   });
 
-  test('backs up disabled customized copies aside instead of keeping them', () => {
-    const configDir = tmpDir();
-    fs.mkdirSync(path.join(configDir, '.oh-my-opencode-slim'), {
-      recursive: true,
-    });
-    fs.writeFileSync(
-      path.join(configDir, '.oh-my-opencode-slim', 'skills-manifest.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        skills: { reflect: { status: 'customized' } },
-      }),
-    );
-    fs.mkdirSync(path.join(configDir, 'skills', 'reflect'), {
-      recursive: true,
-    });
-
-    const result = removeLegacySkillSyncState(configDir, ['reflect']);
-
-    expect(result.backedUp).toEqual(['reflect']);
-    expect(result.kept).toEqual([]);
-    expect(fs.existsSync(path.join(configDir, 'skills', 'reflect'))).toBe(
-      false,
-    );
-    expect(
-      fs.existsSync(
-        path.join(configDir, '.oh-my-opencode-slim-skill-backups', 'reflect'),
-      ),
-    ).toBe(true);
-    expect(fs.existsSync(path.join(configDir, '.oh-my-opencode-slim'))).toBe(
-      false,
-    );
-  });
-
   test('reports an unreadable manifest without touching skills', () => {
     const configDir = tmpDir();
     fs.mkdirSync(path.join(configDir, '.oh-my-opencode-slim'), {
@@ -345,7 +310,6 @@ describe('removeLegacySkillSyncState', () => {
 
     expect(result).toEqual({
       kept: [],
-      backedUp: [],
       manifestUnreadable: false,
     });
     expect(fs.existsSync(path.join(configDir, 'skills', 'keep'))).toBe(true);

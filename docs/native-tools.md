@@ -1,18 +1,18 @@
 # Optional OpenCode Tools
 
 OpenCode owns these tools; Slim's `disabled_tools` does not control them.
-The names and switches below were verified on OpenCode **2.4.3**.
+The names and switches below were verified on OpenCode **2.6.0**.
 
 | Tool | What it does | Disable in `opencode.jsonc` |
 |---|---|---|
 | `generate_image` | Creates or edits images with a generation model | Add `"-opencode.tool.image-generate"` to `plugins` |
 | `generate_video` | Creates video with a generation model | Add `"-opencode.tool.video-generate"` to `plugins` |
-| `automation` | Creates, lists, pauses, resumes, and deletes scheduled or event-triggered work | Set `"automations": false` |
+| `automation_*` | Creates, updates, lists, pauses, resumes, and deletes scheduled or event-triggered work | Set `"automations": false` |
 
 An available tool can take up model context without being called. OpenCode
 sends direct tool definitions or advertises tools in its Code Mode catalog.
 Media generation needs an available model of the corresponding type. The
-automation catalog can appear even with no schedules. Code Mode may give a
+automation tools can appear even with no schedules. Code Mode may give a
 summary and let the model look up full signatures on demand, so removing a
 tool does not save a fixed number of tokens.
 

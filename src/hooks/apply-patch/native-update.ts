@@ -1,13 +1,6 @@
 import { seek, seekMatch } from './matching';
 import type { MatchHit, PatchChunk } from './types';
 
-export type PatchSemantics = { nfc: boolean; restoreTerminator: boolean };
-
-export const CURRENT_PATCH_SEMANTICS: PatchSemantics = {
-  nfc: true,
-  restoreTerminator: true,
-};
-
 export function splitFileLines(text: string) {
   const content = text.replace(/^\uFEFF+/, '');
   const lines = content.split('\n');
@@ -19,14 +12,13 @@ export function applyHits(
   lines: string[],
   hits: MatchHit[],
   bom = false,
-  semantics = CURRENT_PATCH_SEMANTICS,
 ): string {
   const out = [...lines];
   for (let index = hits.length - 1; index >= 0; index -= 1) {
     const { start, del, add } = hits[index];
     out.splice(start, del, ...add);
   }
-  if (semantics.restoreTerminator || out.at(-1) !== '') out.push('');
+  out.push('');
   const text = out.join('\n');
   const content = text.replace(/^\uFEFF+/, '');
   return bom || content !== text ? `\uFEFF${content}` : content;
@@ -36,10 +28,9 @@ export function seekNativeChunk(
   lines: string[],
   chunk: PatchChunk,
   start: number,
-  nfc: boolean,
 ) {
   const find = (pattern: string[]) =>
-    seekMatch(lines, pattern, start, chunk.is_end_of_file, nfc);
+    seekMatch(lines, pattern, start, chunk.is_end_of_file);
   const full = find(chunk.old_lines);
   if (full) return { ...full, retried: false };
   if (chunk.old_lines.at(-1) !== '') return undefined;
@@ -51,7 +42,6 @@ export function seekNativeChunk(
 export function nativeDeriveUpdate(
   text: string,
   chunks: PatchChunk[],
-  semantics: PatchSemantics,
 ): string | undefined {
   const { lines, bom } = splitFileLines(text);
   const hits: MatchHit[] = [];
@@ -59,13 +49,7 @@ export function nativeDeriveUpdate(
 
   for (const chunk of chunks) {
     if (chunk.change_context) {
-      const at = seek(
-        lines,
-        [chunk.change_context],
-        cursor,
-        false,
-        semantics.nfc,
-      );
+      const at = seek(lines, [chunk.change_context], cursor, false);
       if (at < 0) return undefined;
       cursor = at + 1;
     }
@@ -76,7 +60,7 @@ export function nativeDeriveUpdate(
       continue;
     }
 
-    const match = seekNativeChunk(lines, chunk, cursor, semantics.nfc);
+    const match = seekNativeChunk(lines, chunk, cursor);
     if (!match) return undefined;
     const del = chunk.old_lines.length - Number(match.retried);
     const add =
@@ -88,5 +72,5 @@ export function nativeDeriveUpdate(
   }
 
   hits.sort((a, b) => a.start - b.start);
-  return applyHits(lines, hits, bom, semantics);
+  return applyHits(lines, hits, bom);
 }

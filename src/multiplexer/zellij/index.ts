@@ -9,12 +9,8 @@
  * main-vertical it splits a specific pane by setting the CLI process's
  * `ZELLIJ_PANE_ID`; other placements still use `new-pane --tab-id`.
  *
- * Multi-instance hardening: every zellij invocation is explicitly addressed
- * with `--session <ZELLIJ_SESSION_NAME>` (placed before `action`), so a
- * machine running several zellij sessions cannot route commands to the wrong
- * one. When the client environment cannot resolve the anchor
- * (`ZELLIJ_PANE_ID` or `ZELLIJ_SESSION_NAME` missing, or the parent lookup
- * failing), no create command is issued and the spawn fails with `not_found`.
+ * Zellij 0.46.1+ resolves the pane's session by ZELLIJ_SESSION_ID unless
+ * --session overrides it. Older clients need an explicit session name.
  *
  * Version gate: `isAvailable()` parses `zellij --version` and rejects
  * releases older than 0.44.1, whose CLI lacks `new-pane --tab-id` — still
@@ -78,10 +74,10 @@ export class ZellijMultiplexer implements Multiplexer {
 
   private binaryPath: string | null = null;
   private availabilityPromise: Promise<boolean> | null = null;
-  private parentTabId: string | null = null;
-  private parentTabResolved = false;
   private readonly parentPaneId = process.env.ZELLIJ_PANE_ID;
   private readonly sessionName = process.env.ZELLIJ_SESSION_NAME;
+  private readonly sessionId = process.env.ZELLIJ_SESSION_ID;
+  private useSessionId = false;
   private readonly paneDirection: ZellijPaneDirection | null;
   private readonly mainPaneSize: number;
   private supportsNoFocus = false;
@@ -114,8 +110,10 @@ export class ZellijMultiplexer implements Multiplexer {
   private async probeAvailability(): Promise<boolean> {
     const binaryPath = await findBinary('zellij');
     const version = binaryPath ? await this.readVersion(binaryPath) : null;
-    if (binaryPath && version && isSupportedZellijVersion(version)) {
+    if (binaryPath && version && atLeast(version, MIN_ZELLIJ_VERSION)) {
       this.binaryPath = binaryPath;
+      this.useSessionId =
+        !!this.sessionId && atLeast(version, { major: 0, minor: 46, patch: 1 });
       this.supportsNoFocus = version.major > 0 || version.minor >= 45;
       this.requiresFloatingLayerCheck =
         version.major === 0 && version.minor === 45;
@@ -149,19 +147,13 @@ export class ZellijMultiplexer implements Multiplexer {
     directory: string,
     options?: PaneSpawnOptions,
   ): Promise<PaneResult> {
-    // Fail closed without issuing any zellij command when the client
-    // environment cannot resolve the anchor: the session to address or the
-    // parent pane whose tab the child pane must split.
-    if (!this.sessionName || !this.parentPaneId) {
-      return { success: false, error: 'not_found' };
-    }
-
-    const zellij = await this.getBinary();
-    if (!zellij) return { success: false, error: 'unavailable' };
+    if (!this.parentPaneId) return { success: false, error: 'not_found' };
+    const session = await this.resolveSession();
+    if ('error' in session) return { success: false, error: session.error };
 
     try {
       return await this.createPaneInParentTab(
-        zellij,
+        session.binary,
         sessionId,
         serverUrl,
         directory,
@@ -234,13 +226,9 @@ export class ZellijMultiplexer implements Multiplexer {
       }
     }
 
-    const targetTabId = await this.getParentTabId(zellij);
-
-    // The parent tab is the anchor: without it there is no same-tab target,
-    // so no pane is created rather than falling back to the focused tab.
-    if (!targetTabId) return { success: false, error: 'not_found' };
-
-    const target = { tabId: targetTabId };
+    const anchor = await this.readAnchor(zellij);
+    if (!anchor) return { success: false, error: 'not_found' };
+    const target = { tabId: String(anchor.tabId) };
     const first = await this.runNewPane(
       zellij,
       target,
@@ -257,12 +245,11 @@ export class ZellijMultiplexer implements Multiplexer {
     zellij: string,
     viewerArgs: string[],
   ): Promise<PaneResult> {
-    const panes = await this.listPanesJson(zellij);
-    const parentId = normalizePaneId(this.parentPaneId ?? '');
-    const parent = panes?.find(
-      (pane) => isLiveTile(pane) && String(pane.id) === parentId,
-    );
-    if (!panes || parent?.tab_id === undefined) {
+    const anchor = await this.readAnchor(zellij);
+    if (!anchor) return { success: false, error: 'not_found' };
+    const { panes, parent, tabId } = anchor;
+    if (!isLiveTile(parent)) {
+      log('[zellij] parent pane is not a live tile', { paneId: parent.id });
       return { success: false, error: 'not_found' };
     }
 
@@ -288,7 +275,7 @@ export class ZellijMultiplexer implements Multiplexer {
     // that the parent tab's floating layer is hidden.
     if (
       this.requiresFloatingLayerCheck &&
-      !(await this.isFloatingLayerHidden(zellij, parent.tab_id))
+      !(await this.isFloatingLayerHidden(zellij, tabId))
     ) {
       return { success: false, error: 'invalid_state' };
     }
@@ -355,6 +342,7 @@ export class ZellijMultiplexer implements Multiplexer {
       // Only close a listed viewer; Zellij 0.45 cannot reap unlisted PTYs
       // this way. Require exit 0 since exit 1 can mean transport failure.
       closeSucceeded = await closePaneCommand(zellij, {
+        env: this.sessionEnv(),
         close: [
           ...this.sessionArgs(),
           'action',
@@ -431,7 +419,7 @@ export class ZellijMultiplexer implements Multiplexer {
           'increase',
           growMain ? 'right' : 'left',
         ],
-        { stdout: 'pipe', stderr: 'pipe' },
+        { stdout: 'pipe', stderr: 'pipe', env: this.sessionEnv() },
       );
       const exitCode = await proc.exited;
       if (exitCode === 0) return true;
@@ -493,10 +481,7 @@ export class ZellijMultiplexer implements Multiplexer {
       stderr: 'pipe',
       // --tab-id takes precedence over the pane environment anchor;
       // --pane-id on new-pane would replace the pane rather than split it.
-      env:
-        'paneId' in target
-          ? { ...process.env, ZELLIJ_PANE_ID: String(target.paneId) }
-          : undefined,
+      env: this.sessionEnv('paneId' in target ? target.paneId : undefined),
     });
 
     const exitCode = await proc.exited;
@@ -516,22 +501,18 @@ export class ZellijMultiplexer implements Multiplexer {
   private async listPanesJson(
     zellij: string,
   ): Promise<ZellijPaneInfo[] | null> {
-    const sessionArgs = this.sessionArgs();
-    // Never address zellij without an explicit session.
-    if (sessionArgs.length === 0) return null;
-
     try {
       const proc = crossSpawn(
         [
           zellij,
-          ...sessionArgs,
+          ...this.sessionArgs(),
           'action',
           'list-panes',
           '--json',
           '--tab',
           '--all',
         ],
-        { stdout: 'pipe', stderr: 'pipe' },
+        { stdout: 'pipe', stderr: 'pipe', env: this.sessionEnv() },
       );
       if ((await proc.exited) !== 0) return null;
       const stdout = await proc.stdout();
@@ -556,7 +537,7 @@ export class ZellijMultiplexer implements Multiplexer {
           '--json',
           '--state',
         ],
-        { stdout: 'pipe', stderr: 'pipe' },
+        { stdout: 'pipe', stderr: 'pipe', env: this.sessionEnv() },
       );
       if ((await proc.exited) !== 0) return false;
       const tabs = JSON.parse(await proc.stdout()) as Array<{
@@ -582,10 +563,10 @@ export class ZellijMultiplexer implements Multiplexer {
   async listPanesWithTitles(): Promise<
     Array<{ paneId: string; title: string }>
   > {
-    const zellij = await this.getBinary();
-    if (!zellij) return [];
+    const session = await this.resolveSession();
+    if ('error' in session) return [];
 
-    const panes = await this.listPanesJson(zellij);
+    const panes = await this.listPanesJson(session.binary);
     if (!panes) return [];
 
     const result: Array<{ paneId: string; title: string }> = [];
@@ -600,12 +581,10 @@ export class ZellijMultiplexer implements Multiplexer {
   }
 
   async closePane(paneId: string): Promise<boolean> {
-    // Fail closed without a session to address: a session-less zellij call
-    // would hit whichever session happens to be default.
-    if (!this.sessionName) return false;
-
-    const zellij = await this.getBinary();
-    return gracefulClosePane(zellij, paneId, {
+    const session = await this.resolveSession();
+    if ('error' in session) return false;
+    return gracefulClosePane(session.binary, paneId, {
+      env: this.sessionEnv(),
       ctrlC: [
         ...this.sessionArgs(),
         'action',
@@ -621,57 +600,53 @@ export class ZellijMultiplexer implements Multiplexer {
         '--pane-id',
         paneId,
       ],
-      acceptExitCode1: true,
+      // An expired ID exits 1. Keep the legacy name route's close semantics:
+      // retrying a lost name can target a different session that reused it.
+      acceptExitCode1: !this.useSessionId,
       emptyPaneReturnsTrue: true,
     });
   }
 
-  /**
-   * `--session <name>` prefix for every zellij invocation. Empty only in
-   * paths that already fail closed before running a command.
-   */
   private sessionArgs(): string[] {
-    return this.sessionName ? ['--session', this.sessionName] : [];
+    return !this.useSessionId && this.sessionName
+      ? ['--session', this.sessionName]
+      : [];
   }
 
-  private async getParentTabId(zellij: string): Promise<string | null> {
-    if (this.parentTabResolved) return this.parentTabId;
-    if (!this.parentPaneId) return null;
-
-    const tabId = await this.findTabIdForPane(zellij, this.parentPaneId);
-    // Cache only a successful lookup. A failed query is not cached so a
-    // transient list-panes failure (e.g. early in the session) is retried on
-    // the next spawn instead of being permanently treated as "no parent tab".
-    // `current-tab-info` is deliberately not used: it is client-bound and
-    // fails from pane child processes.
-    if (tabId !== null) {
-      this.parentTabId = tabId;
-      this.parentTabResolved = true;
-    }
-    return tabId;
+  private sessionEnv(paneId?: number) {
+    if (!this.useSessionId && paneId === undefined) return undefined;
+    return {
+      ...process.env,
+      ZELLIJ_SESSION_ID: this.sessionId,
+      ZELLIJ_PANE_ID: paneId === undefined ? this.parentPaneId : String(paneId),
+    };
   }
 
-  private async findTabIdForPane(
-    zellij: string,
-    paneId: string,
-  ): Promise<string | null> {
-    try {
-      const panes = await this.listPanesJson(zellij);
-      if (!panes) return null;
-      const normalizedPaneId = normalizePaneId(paneId);
-      const pane = panes.find(
-        (candidate) =>
-          !candidate.is_plugin && String(candidate.id) === normalizedPaneId,
-      );
-      return pane?.tab_id === undefined ? null : String(pane.tab_id);
-    } catch {
+  // A pane can move between tabs without changing its ID.
+  private async readAnchor(zellij: string) {
+    const panes = await this.listPanesJson(zellij);
+    const paneId = normalizePaneId(this.parentPaneId ?? '');
+    const parent = panes?.find(
+      (pane) => !pane.is_plugin && String(pane.id) === paneId,
+    );
+    if (!panes || parent?.tab_id === undefined) {
+      log('[zellij] cannot resolve parent pane', {
+        paneId,
+        reason: panes ? 'missing-parent' : 'list-panes-failed',
+      });
       return null;
     }
+    return { panes, parent, tabId: parent.tab_id };
   }
 
-  private async getBinary(): Promise<string | null> {
+  private async resolveSession(): Promise<
+    { binary: string } | { error: 'not_found' | 'unavailable' }
+  > {
+    if (!this.sessionName && !this.sessionId) return { error: 'not_found' };
     await this.isAvailable();
-    return this.binaryPath;
+    if (!this.binaryPath) return { error: 'unavailable' };
+    if (!this.useSessionId && !this.sessionName) return { error: 'not_found' };
+    return { binary: this.binaryPath };
   }
 }
 
@@ -725,8 +700,7 @@ function parseZellijVersion(output: string): ZellijVersion | null {
   };
 }
 
-function isSupportedZellijVersion(version: ZellijVersion): boolean {
-  const min = MIN_ZELLIJ_VERSION;
+function atLeast(version: ZellijVersion, min: ZellijVersion): boolean {
   if (version.major !== min.major) return version.major > min.major;
   if (version.minor !== min.minor) return version.minor > min.minor;
   return version.patch >= min.patch;

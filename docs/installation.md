@@ -1,6 +1,6 @@
 # Installation Guide
 
-The current source requires **OpenCode 2.4.3 or newer**. Published npm tags can
+The current source requires **OpenCode 2.6.0 or newer**. Published npm tags can
 lag `master`; use a local checkout when testing unreleased changes.
 
 ## For Humans
@@ -49,8 +49,8 @@ Orchestrator to run a small delegation to verify your chosen agent/model rather
 than relying on registration alone.
 
 Bundled skills register in-process; they are not copied to your skills directory.
-`disabled_skills` omits selected bundled skills, and a same-named user directory
-skill overrides a bundled registration. See [Skills](skills.md).
+A same-named user directory skill overrides a bundled registration. Use OpenCode
+`skill.use` policies for global Skill denial. See [Skills](skills.md).
 
 Native `general`/`explore` replacement is a runtime choice. Set
 `replaceBuiltinSubagents: false` to retain them; the installer does not need a
@@ -121,18 +121,23 @@ limits. The default task mode is `native`; `off` removes Slim task tools and
 session-preset routing by default. `sessionPresetRouting` remains independently
 selectable.
 
-| Older setting | Current behavior |
-|---|---|
-| `backgroundJobs.mode: "managed"` | Existing loader applies `native` with a warning; choose `off` if no Slim task controls are wanted |
-| `backgroundJobs.enabled: false` without `mode` | Existing loader preserves the opt-out as `off`, with a warning |
-| Positive `backgroundJobs.concurrency` limits | Startup refused: Slim cannot enforce them on the native host |
-| Positive `backgroundJobs.wallClockTimeoutMs` | Startup refused for the same reason |
-| Old board/reuse/wake/deadline settings | Removed; no equivalent plugin mechanism is created |
-| Root `webfetch` block | Removed; use `disabled_tools: ["webfetch"]` to retain native fetch only |
-| Disabled `auto-update-checker` hook | Removed; use `autoUpdate: false` |
-| `fallback.continuationPolicy`, `fallback.initialRetryDelayMs` | Startup refused: neither controls native V2 fallback; remove the keys, even with task mode/hook off |
-| `routingBlock` | Remove the key. Native `subagent` lists the permitted agents and their descriptions; Slim no longer renders a separate `<Agents>` block |
-| Slim `agents.<name>.subagents` and preset equivalents | Replace required restrictions with [native subagent permissions](configuration.md#native-delegation-permissions), then remove the key. Loading fails rather than dropping the layer and loosening permissions |
+| Older setting                                                             | Current behavior                                                                                                                                                                                              |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backgroundJobs.mode: "managed"`                                          | Existing loader applies `native` with a warning; choose `off` if no Slim task controls are wanted                                                                                                             |
+| `backgroundJobs.enabled: false` without `mode`                            | Existing loader preserves the opt-out as `off`, with a warning                                                                                                                                                |
+| Positive `backgroundJobs.concurrency` limits                              | Startup refused: Slim cannot enforce them on the native host                                                                                                                                                  |
+| Positive `backgroundJobs.wallClockTimeoutMs`                              | Startup refused for the same reason                                                                                                                                                                           |
+| Old board/reuse/wake/deadline settings                                    | Removed; no equivalent plugin mechanism is created                                                                                                                                                            |
+| Root `webfetch` block                                                     | Removed; use `disabled_tools: ["webfetch"]` to retain native fetch only                                                                                                                                       |
+| Disabled `auto-update-checker` hook                                       | Removed; use `autoUpdate: false`                                                                                                                                                                              |
+| `fallback.continuationPolicy`, `fallback.initialRetryDelayMs`             | Startup refused: neither controls native V2 fallback; remove the keys, even with task mode/hook off                                                                                                           |
+| `routingBlock`                                                            | Remove the key. Native `subagent` lists the permitted agents and their descriptions; Slim no longer renders a separate `<Agents>` block                                                                       |
+| Root `disabled_skills`                                                    | Removed; dropped with a warning; use an OpenCode `skill.use` policy to deny Skills globally                                                                                                                   |
+| Root `disabled_mcps`                                                      | Removed; dropped with a warning; use an OpenCode `mcp.use` policy to deny MCP servers globally                                                                                                                |
+| Per-agent `skills`, `skills_add`, `skills_remove`, `skills_include_local` | Stripped with a warning; use native `agents.<id>.permissions` rules with action `skill` or a `skill.use` policy                                                                                               |
+| Per-agent `mcps`                                                          | Stripped with a warning; use native `agents.<id>.permissions` rules with action `<server>_*` or an `mcp.use` policy                                                                                            |
+| Per-agent `permission` in Slim `agents` or presets                        | Startup refused: replace with native `agents.<id>.permissions` rules in `opencode.json[c]`, then remove the key                                  |
+| Slim `agents.<name>.subagents` and preset equivalents                     | Replace required restrictions with [native subagent permissions](configuration.md#native-delegation-permissions), then remove the key. Loading fails rather than dropping the layer and loosening permissions |
 
 Explicit host limits are checked before merging, even if a closer layer selects
 `off`. Errors name the source file and setting. For example:
@@ -159,14 +164,14 @@ from Slim. See [Background Orchestration](background-orchestration.md).
 
 ## Troubleshooting
 
-| Symptom | Check |
-|---|---|
-| Installer failure | `install --help`, writable configuration paths and dependency installation |
-| Existing configuration message | Keep it, or explicitly choose `--reset`; do not confuse it with activation failure |
-| Agent does not answer | `opencode auth list`, available models, `/plugins`, and project `doctor` output |
-| Missing Slim task tools | Host floor, `backgroundJobs.mode`, and `disabled_tools`; native subagents work in `off` too |
-| Local build loads but HTML extraction fails | Optional `jsdom` dependency must resolve from the package directory |
-| Panes do not open | Use the shared service or an explicit `--server`; `--standalone` does not support Slim panes |
+| Symptom                                     | Check                                                                                        |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Installer failure                           | `install --help`, writable configuration paths and dependency installation                   |
+| Existing configuration message              | Keep it, or explicitly choose `--reset`; do not confuse it with activation failure           |
+| Agent does not answer                       | `opencode auth list`, available models, `/plugins`, and project `doctor` output              |
+| Missing Slim task tools                     | Host floor, `backgroundJobs.mode`, and `disabled_tools`; native subagents work in `off` too  |
+| Local build loads but HTML extraction fails | Optional `jsdom` dependency must resolve from the package directory                          |
+| Panes do not open                           | Use the shared service or an explicit `--server`; `--standalone` does not support Slim panes |
 
 For pane deployment, authentication and backend setup use
 [Multiplexer Integration](multiplexer-integration.md), not old `--port` or
@@ -176,7 +181,7 @@ Editor autocomplete uses the version-appropriate generated schema:
 
 ```jsonc
 {
-  "$schema": "https://unpkg.com/oh-my-opencode-slim@latest/oh-my-opencode-slim.schema.json"
+  "$schema": "https://unpkg.com/oh-my-opencode-slim@latest/oh-my-opencode-slim.schema.json",
 }
 ```
 

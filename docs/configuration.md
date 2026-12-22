@@ -1,7 +1,7 @@
 # Configuration Reference
 
 Core settings, feature switches, and configuration precedence for the current
-OpenCode 2.4.3+ plugin. The generated
+OpenCode 2.6.0+ plugin. The generated
 [`oh-my-opencode-slim.schema.json`](../oh-my-opencode-slim.schema.json) lists
 accepted fields and types. Feature-specific settings live in the guides linked
 below; they are not separate configuration systems.
@@ -23,7 +23,7 @@ comments and trailing commas; `.jsonc` wins within a directory. Use
 Loading order is user configuration, then ancestor project configurations from
 the filesystem root down to the current directory. Closer layers override
 matching values, preserving unrelated settings. Objects merge; ordinary arrays
-replace inherited arrays. Presets and permission objects have the rules below.
+replace inherited arrays. Presets have the rules below.
 Only ancestors are inherited, not siblings. Projects under `$HOME` also inherit
 `~/.opencode`, which can override matching user-wide settings.
 
@@ -42,7 +42,7 @@ project, never an ancestor.
 | `OPENCODE_CONFIG_DIR` | Preferred user configuration directory |
 | `XDG_CONFIG_HOME` | Base of the default user configuration directory |
 | `OH_MY_OPENCODE_SLIM_PRESET` | Override the configured preset selection |
-| `OPENCODE_DISABLE_PROJECT_CONFIG` | Skip project configuration, prompts and local-skill discovery |
+| `OPENCODE_DISABLE_PROJECT_CONFIG` | Skip project configuration, prompts and project Skill discovery |
 | `OH_MY_OPENCODE_SLIM_DISABLE` | `1`, `true`, `yes` or `on` skips all Slim setup; OpenCode still loads the package |
 
 Run `oh-my-opencode-slim doctor` from the project to inspect discovered layers
@@ -71,27 +71,32 @@ Observer model and `council.presets`:
   "marketplace": { "enabled": false },
   "companion": { "enabled": false },
   "disabled_agents": [
-    "orchestrator", "explorer", "oracle", "designer", "fixer", "councillor"
+    "orchestrator",
+    "explorer",
+    "oracle",
+    "designer",
+    "fixer",
+    "councillor",
   ],
   "replaceBuiltinSubagents": false,
-  "agents": {
-    "observer": { "skills": [] },
-    "council": { "skills": [] },
-    "councillor": { "skills": [] }
-  },
-  "disabled_mcps": ["context7", "gh_grep"],
-  "disabled_commands": ["deepwork"],
-  "disabled_skills": [
-    "simplify", "codemap", "clonedeps", "deepwork", "verification-planning",
-    "step-back", "deanchor", "ai-estimates", "reflect", "oh-my-opencode-slim",
-    "worktrees"
-  ],
+  "disabled_commands": ["deepwork", "reflect"],
   "disabled_hooks": [
-    "phase-reminder", "foreground-fallback", "deepwork-goal", "chat-headers",
-    "cache-monitor", "tool-loop-guard", "search-path-guard",
-    "absolute-path-rescue", "apply-patch"
+    "phase-reminder",
+    "foreground-fallback",
+    "deepwork-goal",
+    "chat-headers",
+    "cache-monitor",
+    "tool-loop-guard",
+    "search-path-guard",
+    "absolute-path-rescue",
+    "apply-patch",
   ],
-  "disabled_tools": ["webfetch", "ast_grep_search", "ast_grep_replace", "acp_run"]
+  "disabled_tools": [
+    "webfetch",
+    "ast_grep_search",
+    "ast_grep_replace",
+    "acp_run",
+  ],
 }
 ```
 
@@ -105,6 +110,12 @@ invocation. Observer's `auto` relay works from a non-vision primary; set
 Restarts are required to measure cold-start savings: an already evaluated ESM
 module stays loaded even after its hooks are disposed.
 
+Observer, Council, and Councillor deny every Skill by default because they hold
+no role grants. To deny a Skill or MCP for all agents, add an OpenCode
+`skill.use` or `mcp.use` policy to `opencode.json[c]`; per-agent Skill and MCP
+access uses native `agents.<id>.permissions` rules in `opencode.json[c]`. See
+[Skills](skills.md#skills-assignment) and [MCPs](mcps.md).
+
 ### Implied switches
 
 | Switch | Additional disables normally unnecessary |
@@ -114,7 +125,6 @@ module stays loaded even after its hooks are disposed.
 | `marketplace.enabled: false` | `marketplace_inspect`, `marketplace_manage` |
 | `backgroundJobs.mode: "off"` | Four Slim task tools; session routing unless explicitly enabled |
 | Disabled `foreground-fallback` hook | `fallback.enabled: false` |
-| `disabled_skills: ["reflect"]` | Disabled `/reflect` command |
 
 These implications are one-way. Keep a granular disable if its feature remains
 active, or as an explicit veto against a nearer layer enabling that feature.
@@ -172,18 +182,27 @@ saved by this relay.
 
 | Option | Effect |
 |---|---|
-| `disabled_agents` | Omit named Slim agents; default `["observer"]`. Includes `orchestrator`; disabling bare `councillor` leaves `councillor-<seat>` agents available |
+| `disabled_agents` | Omits only Slim's registration for named agents; default `["observer"]`. A host agent with the same ID is not removed. Includes `orchestrator`; disabling bare `councillor` leaves `councillor-<seat>` agents available |
 | `disabled_tools` | Skip Slim tool registration and implementation loading; native tools are unaffected |
 | `disabled_hooks` | Stop the named interception/injection/observation hooks; see [Hooks](#hooks) |
 | `disabled_commands` | Remove only the named Slim command; see [Slash Commands](#slash-commands) |
-| `disabled_mcps` | Do not register the selected built-in MCP servers |
-| `disabled_skills` | Do not register/grant selected bundled skills, even if a preset requests them |
 | `autoinvoke_skills` | Control whether registered bundled skills are advertised in the model's `<available_skills>` prompt list (`boolean`, `"*"` / `"!name"` filter list, or `{ "<skill>": boolean }`); `false` entries remain manually invocable |
 
 Disabling Slim `webfetch` preserves the native tool. Disabling `acp_run` also
 removes wrapper agents that cannot execute. Council is absent when unconfigured;
 explicitly disabling `council` removes its seat chain too. Individual dynamic
 `councillor-<seat>` agents can be disabled by exact name.
+
+The retired `disabled_mcps` key is ignored with a warning; use an OpenCode
+`mcp.use` policy in `opencode.json[c]` to deny MCP servers globally.
+
+`disabled_agents` omits only Slim's registration; it does not remove a native
+agent with the same ID. To recreate a disabled agent as a primary, define the
+exact registered ID (for example `observer`) in a host `agent/<id>.md` and add
+`agents.<id>.permissions` rules in `opencode.json[c]`. The last native
+definition for an ID wins, and Markdown frontmatter in a directory is applied
+after JSON in that same directory; put `disabled: true` in the last definition
+you want to suppress. Run `/reload`, then verify the registry at `/api/agent`.
 
 ## Agent Settings and Presets
 
@@ -202,9 +221,14 @@ presets when it should vary by lineup; root `agents` overrides every preset.
 | `description` | Short description of when to delegate, shown in the native `subagent` roster |
 | `displayName` | Unique user-facing alias, not a new canonical agent name |
 | `color` | Six-digit hex or `primary`, `secondary`, `accent`, `success`, `warning`, `error`, `info` |
-| `skills`, `skills_add`, `skills_remove`, `skills_include_local` | Native skill grants and inherited-list adjustments; see [Skills](skills.md#skills-assignment) |
-| `mcps` | Plugin MCP selection (`*`, `!name`, explicit list); not a native agent property |
-| `permission` | Ordered permission map or scalar action; see [Agent Permissions](#agent-permissions) |
+
+Slim accepts no per-agent `permission` field; an old key refuses startup.
+Declare native rules in `opencode.json[c]` under `agents.<id>.permissions`; see
+[Agent Permissions](#agent-permissions). Per-agent Skill and MCP access uses
+those rules (`skill` actions for Skill IDs, `<mcp>_*` actions for MCP
+namespaces). See [Skills](skills.md#skills-assignment) and [MCPs](mcps.md). The
+removed `skills`, `skills_add`, `skills_remove`, `skills_include_local` and
+`mcps` fields are dropped with warnings.
 
 ### Preset inheritance
 
@@ -237,8 +261,10 @@ Existing names outside that syntax remain selectable.
 The configured `preset` selects startup agent settings. With session routing
 enabled, `/preset <name>` applies resolved subagent inference settings to the
 current session, not the global default. The TUI manager also offers **Global
-default**, which writes configuration. Named session bindings survive restarts
-and remain pinned until reapplied; default-bound roots refresh on admission.
+default**, which writes configuration for sessions that have not yet bound.
+Root sessions save the effective default before their first prompt unless you
+already applied a preset. Those bindings survive configuration edits and
+restarts. To adopt an edited definition, run `/preset <name>` again.
 See [Preset Switching](presets/preset-switching.md) for scope and failure rules.
 
 `sessionPresetRouting: false` skips the binding store, session RPC and native
@@ -246,7 +272,7 @@ executor wrapper without disabling static presets or global editing. With
 routing off, children use registered agent settings. `disabled_commands:
 ["preset"]` removes command/RPC/editor entry points but is not the internal
 routing switch. Live refresh only updates inference fields, not prompts,
-permissions, skills, MCPs or registration; those require a new host generation.
+permissions or registration; those require a new host generation.
 
 For Orchestrator model precedence and session overrides, see
 [Orchestrator model selection](#orchestrator-model-selection).
@@ -390,8 +416,7 @@ Unknown safe names under `agents` create specialist agents, not new primaries:
     "reviewer": {
       "model": "provider/model",
       "prompt": "Review the named code; report evidence and risks, do not edit.",
-      "description": "Use for focused code-risk reviews, not routine edits.",
-      "permission": { "*": "deny", "read": "allow", "glob": "allow", "grep": "allow" }
+      "description": "Use for focused code-risk reviews, not routine edits."
     }
   }
 }
@@ -400,56 +425,62 @@ Unknown safe names under `agents` create specialist agents, not new primaries:
 Custom agents need a model and cannot collide with built-in, ACP, display or
 reserved Council-seat identities. Missing models are reported and skipped.
 `librarian` remains a reserved alias for Explorer: explicit Explorer fields win;
-use `explorer` in new configuration. Legacy generated MCP-pair repairs are
-reported by `doctor`; customized permissions are not inferred or rewritten.
+use `explorer` in new configuration. Declare the custom agent's native
+permissions separately under `agents.<id>.permissions` in `opencode.json[c]`.
 
 ## Agent Permissions
 
-`permission` accepts `"ask"`, `"allow"`, `"deny"`, or an object mapping actions
-to those values or pattern maps. On V2, Slim maps `bash` to native `shell` and
-`task` to native `subagent`; `execute` is the separate Code Mode dispatcher.
-Allowing it does not grant its inner tools. Unknown/MCP action keys pass through.
-
-**Key order is precedence: last matching rule wins.** Put the wildcard base
-first and specific exceptions after it:
+Slim registers each agent with role default rules at registration. After that,
+OpenCode evaluates native global rules, then `agents.<id>.permissions`, then
+session rules; the last matching rule wins. Slim accepts no per-agent
+`permission` map; an old key refuses startup so it cannot silently drop or
+loosen a layer. Remove it and declare native rules in `opencode.json[c]`:
 
 ```jsonc
-"permission": {
-  "*": "deny",
-  "read": "allow",
-  "glob": "allow",
-  "grep": "allow",
-  "bash": { "*": "ask", "git status*": "allow" },
-  "task": "deny"
+{
+  "agents": {
+    "oracle": {
+      "permissions": [
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "simplify", "effect": "allow" },
+        { "action": "context7_*", "resource": "*", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
 }
 ```
 
-Permission objects preserve authored order across layer merging. Later-layer
-entries follow inherited entries. Unmentioned inherited rules at least as
-restrictive as the later wildcard remain after it (`deny > ask > allow`); to
-lift an inherited deny, name the action explicitly. Such inherited pattern
-maps retain their order, with looser entries raised to the later wildcard's
-restriction. Nested maps use the same rule against their own `*`; the base's
-wildcard stays its fallback. This is not a blanket permission-widening merge.
+Each rule has `action`, `resource`, and `effect` (`allow`, `ask`, or `deny`).
+Use native action names: `shell`, `subagent`, `skill`, `read`, `edit`,
+`external_directory`, or `<server>_*` for an MCP namespace. `resource` is `*`,
+a Skill ID, an agent ID, or a command/path pattern. Slim's internal `bash` and
+`task` names map to native `shell` and `subagent` in its role defaults only.
 
-`read`, `edit`, `glob`, `grep`, `list`, `bash`, `task`, `external_directory`,
-`lsp` and `skill` support patterns. `todowrite`, `question`, `webfetch`,
-`websearch`, `codesearch` and `doom_loop` accept scalar actions only.
-Subagents deny questions by default; explicit per-agent configuration can
-change that. Parent task controls, package ceilings and native policy still
-apply at their own execution seams.
+**Global allows can override role denies.** A global rule such as
+`{ "action": "*", "resource": "*", "effect": "allow" }` is evaluated after
+Slim's registration defaults and can reopen them. Prefer per-agent restrictions
+in `agents.<id>.permissions`.
 
-### Merge semantics
+Ordinary agents get no child replay or session writes: child sessions inherit
+the native policy and OpenCode evaluates it. Only Marketplace packages retain
+manifest capability ceilings; see
+[Marketplace](marketplace.md#customize-an-installed-agent).
 
-1. Explicit `permission` supplies the base.
-2. Resolved `skills` grants own `permission.skill`; global disables still win.
-3. MCP selections fill only missing `<mcp>_*` keys; explicit action entries win.
-4. Native host rules and role/package capability ceilings can further restrict
-   the resulting grants.
+### Evaluation order
 
-Use Skills/MCP arrays for those selections and permission rules for file,
-shell, delegation and other actions. See [MCPs](mcps.md) and
-[Marketplace](marketplace.md#customize-an-installed-agent) for their ceilings.
+1. Slim's role defaults are registered with the agent.
+2. Native global `permissions` rules follow.
+3. Native `agents.<id>.permissions` rules follow.
+4. Native session rules follow.
+
+The last matching rule wins. Native `skill.use` and `mcp.use` policies still
+deny use at the final registry or inventory. Native rules carry Skill and MCP
+access: `skill` selects Skill IDs, `<mcp>_*` selects MCP server namespaces,
+and other actions cover file, shell, and delegation permissions. See
+[MCPs](mcps.md) and
+[Marketplace](marketplace.md#customize-an-installed-agent) for package
+ceilings.
 
 ### Native Delegation Permissions
 
@@ -472,7 +503,8 @@ permit only `fixer` when the active agent is `orchestrator`:
 Use the exact registered IDs, including a configured visible alias where used.
 To keep Council under a restrictive policy, allow its synthesis agent and the
 configured `councillor-<seat>` IDs as well. OpenCode enforces the rules even for
-hidden seats. Existing Slim `permission.task` maps still project to native rules.
+hidden seats. Slim's role defaults already deny nested dispatch for most agents;
+these native rules refine that stance, and a global `*` allow can reopen it.
 
 ## Model fallback
 
@@ -515,11 +547,10 @@ through a fallback restore or landing on an exhausted primary is not itself
 fresh recovery. Request-rejected models stay excluded until the next external
 prompt even if other recovery resets occur.
 
-OpenCode 2.3 ends content-filter steps without a retry-hook call. Slim uses the
-failed-step evidence to switch and continue that same session. The host reports
-child periods; Slim adds no second completion notifier. A late model switch is
-reconciled only if the observed selection is still its source or target; a
-newer user-selected model is untouched.
+Slim switches and continues content-filter refusals on the same session;
+OpenCode delivers child completions. A late model switch is reconciled only if
+the observed selection is still its source or target; a newer user-selected
+model is untouched.
 
 `fallback.enabled: false` stops intervention but retains retry bookkeeping for
 live/session-applied configuration. `disabled_hooks: ["foreground-fallback"]`
@@ -559,9 +590,8 @@ as unset so a lower layer's list still applies.
 
 `disabled_commands` accepts `interview`, `implement`, `deepwork`, `reflect`,
 `preset`, `killall` and `subagent`. A disabled command is neither registered nor
-intercepted, leaving a same-named user command alone. Disabling the `reflect`
-skill also disables its command; disabling `deepwork` skill alone does not
-remove its self-contained command.
+intercepted, leaving a same-named user command alone. Skill registration and
+command registration are independent.
 
 `killall` and `subagent` are TUI commands. `tui: false` removes the entire Slim
 TUI surface; granular command disables leave other TUI features active. See
@@ -573,8 +603,8 @@ for `/preset`.
 | Feature | Authoritative details |
 |---|---|
 | Council lineup, synthesis and failures | [Council](council.md) |
-| Skills and inherited-list adjustments | [Skills](skills.md) |
-| Built-in MCP selection | [MCPs](mcps.md) |
+| Skills and per-agent Skill permissions | [Skills](skills.md) |
+| MCP servers and per-agent MCP permissions | [MCPs](mcps.md) |
 | ACP process configuration and inner models | [ACP Agents](acp-agents.md) |
 | Interview server/dashboard and questions | [Interview](interview.md) |
 | Marketplace activation and package restrictions | [Marketplace](marketplace.md) |
@@ -594,6 +624,13 @@ startup because the native host does not enforce them for Slim.
 
 Some older keys are discarded with warnings, and `managed` task mode is read as
 `native` by the existing loader. This is not an equivalent implementation of
-the retired feature. Review all inherited layers and remove obsolete settings;
-see [Upgrading](installation.md#upgrading). Other unknown or invalid fields make
-their configuration layer invalid.
+the retired feature. The removed `disabled_skills` / `disabled_mcps` switches
+and the per-agent `skills`, `skills_add`, `skills_remove`,
+`skills_include_local` and `mcps` selectors are stripped with warnings. Their
+old exclusions no longer apply: configure native policies and per-agent rules
+before upgrading to avoid restoring access that those keys withheld.
+Per-agent `permission` keys (root `agents`, preset agents, and wrapped preset
+agents) refuse startup with their source path. Replace them with `agents.<id>.permissions` rules in
+`opencode.json[c]`. Review all inherited layers and remove obsolete settings;
+see [Upgrading](installation.md#upgrading). Other unknown or invalid fields
+make their configuration layer invalid.

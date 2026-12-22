@@ -68,7 +68,7 @@ type PackEntry = { filename?: string };
 const ROOT = '/tmp/opencode/v2-native-lifecycle';
 // The suite asserts host details that change between releases. Pin the
 // expected version explicitly so a different binary cannot pass silently.
-const HOST_VERSION = process.env.V2_LIFECYCLE_HOST_VERSION ?? '2.4.3';
+const HOST_VERSION = process.env.V2_LIFECYCLE_HOST_VERSION ?? '2.6.0';
 const HOST = process.env.V2_LIFECYCLE_HOST ?? 'opencode';
 const PLUGIN_KV_NAMESPACE = `plugin:${[...'oh-my-opencode-slim']
   .map((character) => character.charCodeAt(0).toString(16).padStart(4, '0'))
@@ -442,7 +442,6 @@ function pluginConfig(mode: Mode) {
         ]),
       ),
     },
-    agents: { explorer: { permission: { read: 'ask' } } },
     ...(mode === 'default' ? {} : { backgroundJobs: { mode } }),
     tui: false,
     sidebar: false,
@@ -453,7 +452,6 @@ function pluginConfig(mode: Mode) {
     companion: { enabled: false },
     fallback: { enabled: false },
     multiplexer: { type: 'none' },
-    disabled_mcps: ['context7', 'gh_grep'],
     disabled_tools: [
       'webfetch',
       'acp_run',
@@ -492,7 +490,16 @@ function hostConfig(installed: string, model: Model) {
   return {
     model: 'capture/parent',
     default_agent: 'orchestrator',
+    agents: {
+      explorer: {
+        permissions: [{ action: 'read', resource: '*', effect: 'ask' }],
+      },
+    },
     plugins: [pathToFileURL(installed).href],
+    policies: [
+      { action: 'mcp.use', resource: 'context7', effect: 'deny' },
+      { action: 'mcp.use', resource: 'gh_grep', effect: 'deny' },
+    ],
     update: 'disable',
     share: 'disabled',
     snapshots: false,
@@ -910,6 +917,118 @@ function control(
   return { tool, input: { sessionID, ...extra } };
 }
 
+async function nativeAgentOwnership(
+  root: string,
+  installed: string,
+  model: Model,
+  results: Evidence[],
+) {
+  const disabled = ['observer', 'designer'];
+  const host = new Host(root, model);
+  await host.configure(installed, 'off', {
+    ...pluginConfig('off'),
+    disabled_agents: disabled,
+  });
+  const home = host.env.OPENCODE_CONFIG_DIR as string;
+  const directory = path.join(home, 'agent');
+  await mkdir(directory, { recursive: true });
+  const native = hostConfig(installed, model);
+  for (const suppress of [false, true]) {
+    await writeFile(
+      path.join(home, 'opencode.json'),
+      JSON.stringify({
+        ...native,
+        agents: {
+          ...native.agents,
+          ...Object.fromEntries(
+            disabled.map((name) => [
+              name,
+              {
+                disabled: suppress,
+                permissions: [
+                  { action: 'edit', resource: '*', effect: 'deny' },
+                ],
+              },
+            ]),
+          ),
+        },
+      }),
+    );
+    for (const name of disabled) {
+      await writeFile(
+        path.join(directory, `${name}.md`),
+        `---\ndescription: Native ${name}\n${suppress ? 'disabled: true\n' : ''}---\nNative prompt.\n`,
+      );
+    }
+    try {
+      await host.start();
+      await checkCase(
+        results,
+        suppress
+          ? 'off: last native definition suppresses both omitted Slim agents'
+          : 'off: same-name native definitions recreate omitted Slim agents as primary',
+        async () => {
+          await poll('native ownership plugin activation', async () => {
+            const plugins = await host.request<PluginInfo[]>('/api/plugin');
+            await writeFile(
+              path.join(host.root, 'plugins.json'),
+              JSON.stringify(plugins, null, 2),
+            );
+            const slim = plugins.find(({ id }) => id === 'oh-my-opencode-slim');
+            assert(slim?.state.status !== 'failed', JSON.stringify(slim));
+            return slim?.state.status === 'active' ? true : undefined;
+          });
+          const agents = await poll(
+            'native config and Slim roster',
+            async () => {
+              const list =
+                await host.request<
+                  Array<{
+                    id: string;
+                    mode: string;
+                    model?: unknown;
+                    permissions?: Array<{
+                      action: string;
+                      resource: string;
+                      effect: string;
+                    }>;
+                  }>
+                >('/api/agent');
+              await writeFile(
+                path.join(host.root, 'agents.json'),
+                JSON.stringify(list, null, 2),
+              );
+              // Do not accept a partially activated host as negative evidence.
+              return list.some(
+                (a) =>
+                  a.id === 'explorer' &&
+                  a.mode === 'subagent' &&
+                  a.permissions?.findLast(
+                    (rule) => rule.action === 'read' && rule.resource === '*',
+                  )?.effect === 'ask',
+              )
+                ? list
+                : undefined;
+            },
+          );
+          for (const name of disabled) {
+            const entry = agents.find((a) => a.id === name);
+            if (suppress) assert.equal(entry, undefined);
+            else {
+              assert.equal(entry?.mode, 'primary');
+              assert.equal(entry?.model, undefined);
+            }
+          }
+          assert.equal(agents.find((a) => a.id === 'fixer')?.mode, 'subagent');
+          return { agents: agents.map(({ id }) => id) };
+        },
+      );
+    } finally {
+      await host.stop();
+    }
+  }
+}
+
 async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
   const model = host.model;
   const native = mode !== 'off';
@@ -1018,6 +1137,18 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
         host.notices(main.id, childID).length === 2 ? true : undefined,
       );
       if (native) {
+        const parentRequest = model.requests
+          .slice(requestOffset)
+          .find((request) => request.body.model === 'parent' && request.plan);
+        const statusTool = parentRequest?.body.tools?.find(
+          (tool) => tool.function?.name === 'task_status',
+        );
+        const statusSchema = object(statusTool?.function?.parameters);
+        assert.deepEqual(object(statusSchema.properties).sessionID, {
+          type: 'string',
+          description: 'Exact child session ID',
+        });
+        assert.deepEqual(statusSchema.required, ['sessionID']);
         const childRequests = model.requests.filter(
           (request) => request.body.model === 'child' && request.plan,
         ).length;
@@ -1653,8 +1784,8 @@ async function nativePromptFidelity(
   await host.configure(installed, 'off', {
     ...base,
     agents: {
-      orchestrator: { skills: [] },
-      explorer: { displayName: research, skills: [] },
+      orchestrator: { model: 'test/orchestrator' },
+      explorer: { displayName: research },
     },
   });
   const agentDir = path.join(root, 'config', 'opencode', 'agent');
@@ -1749,7 +1880,6 @@ async function councilAndObserver(
     ...pluginConfig('off'),
     disabled_agents: [
       'orchestrator',
-      'explorer',
       'oracle',
       'designer',
       'fixer',
@@ -1761,9 +1891,9 @@ async function councilAndObserver(
     ),
     image_routing: 'auto',
     agents: {
-      observer: { skills: [] },
-      council: { displayName: 'judge', skills: [] },
-      councillor: { skills: [] },
+      observer: {},
+      council: { displayName: 'judge' },
+      councillor: {},
     },
     council: {
       presets: {
@@ -1788,6 +1918,7 @@ async function councilAndObserver(
           ...[
             'judge',
             'observer',
+            'explorer',
             'councillor-alpha',
             'councillor-beta',
             'councillor-gamma',
@@ -1834,12 +1965,12 @@ async function councilAndObserver(
               'orchestrator',
               'councillor',
               'oracle',
-              'explorer',
               'designer',
               'fixer',
             ].includes(id),
           ),
         );
+        assert(agents.some(({ id }) => id === 'explorer'));
         const parent = await createParent('Native delegation policy');
         const offset = model.requests.length;
         const messages = await host.runTools(
@@ -2692,6 +2823,103 @@ async function councilAndObserver(
         return { attachmentRelayed: true, imageInObserverRequest: true, tools };
       },
     );
+    const [major, minor] = HOST_VERSION.split('.').map(Number);
+    if (major > 2 || (major === 2 && minor >= 6)) {
+      await checkCase(
+        results,
+        'off: OpenCode 2.6 default depth allows native Explorer to delegate Observer',
+        async () => {
+          const parent = await createParent('Observer at native depth two');
+          const file = path.join(host.workspace, 'observer-depth.png');
+          await writeFile(
+            file,
+            await Bun.file(path.join(REPO, 'img/ping.png')).bytes(),
+          );
+          const observerPlan = model.plan('child', [
+            { tool: 'read', input: { path: file } },
+            { text: 'NESTED_OBSERVER_READ_COMPLETE' },
+          ]);
+          const explorerPlan = model.plan('child', [
+            {
+              tool: 'subagent',
+              input: {
+                agent: 'observer',
+                description: 'Read image evidence',
+                prompt: `${observerPlan}\nRead ${file} and report visible text.`,
+              },
+            },
+            { text: 'NESTED_EXPLORER_COMPLETE' },
+          ]);
+          assert(
+            !Object.hasOwn(nativeConfig, 'experimental'),
+            'The 2.6 depth case must use host defaults, not a depth override',
+          );
+          const requestOffset = model.requests.length;
+          await host.runTools(
+            parent.id,
+            [
+              subagent(
+                `${explorerPlan}\nDelegate reading ${file} to Observer.`,
+                { agent: 'explorer' },
+              ),
+            ],
+            'NESTED_OBSERVER_DELIVERY_COMPLETE',
+          );
+          const explorer = await poll('native Explorer child', async () =>
+            host
+              .children(parent.id)
+              .find((entry) => entry.agent === 'explorer'),
+          );
+          const observer = await poll('nested Observer child', async () =>
+            host
+              .children(String(explorer.id))
+              .find((entry) => entry.agent === 'observer'),
+          );
+          await host.contains(
+            String(observer.id),
+            'NESTED_OBSERVER_READ_COMPLETE',
+          );
+          await host.idle(String(observer.id));
+          await host.contains(String(explorer.id), 'NESTED_EXPLORER_COMPLETE');
+          await host.idle(String(explorer.id));
+          const requests = model.requests.slice(requestOffset);
+          const observerRequest = requests.find(
+            ({ plan, index }) =>
+              plan === observerPlan.slice(9, -1) && index === 1,
+          );
+          assert(observerRequest, 'Observer did not continue after its read');
+          assert.match(
+            JSON.stringify(observerRequest.body.messages),
+            /data:image\/png;base64,/,
+            'Native Observer read did not attach the PNG to its model request',
+          );
+          const explorerTools = requests.find(
+            ({ plan, index }) =>
+              plan === explorerPlan.slice(9, -1) && index === 0,
+          )?.body.tools;
+          assert(
+            explorerTools?.some((tool) => tool.function?.name === 'subagent'),
+            'Explorer did not receive the native subagent tool',
+          );
+          const observerTools = requests.find(
+            ({ plan, index }) =>
+              plan === observerPlan.slice(9, -1) && index === 0,
+          )?.body.tools;
+          assert(
+            observerTools?.some((tool) => tool.function?.name === 'read') &&
+              !observerTools.some((tool) => tool.function?.name === 'subagent'),
+            'Observer must read images without gaining nested dispatch',
+          );
+          return {
+            parentAgent: 'build',
+            childAgents: ['explorer', 'observer'],
+            depthOverride: false,
+            observerReadsImage: true,
+            observerCanDelegate: false,
+          };
+        },
+      );
+    }
   } finally {
     await host.stop();
   }
@@ -2717,7 +2945,6 @@ async function retainedNativeExplore(
     ),
     agents: {
       explorer: {
-        ...base.agents.explorer,
         model: slimModels,
         temperature: slimTemperature,
       },
@@ -3372,6 +3599,14 @@ async function main() {
         2,
       ),
     );
+    if (options.modes.includes('off')) {
+      await nativeAgentOwnership(
+        path.join(root, 'native-agents'),
+        installed,
+        model,
+        results,
+      );
+    }
     for (const mode of options.modes) {
       const host = new Host(path.join(root, mode), model);
       hosts.push(host);

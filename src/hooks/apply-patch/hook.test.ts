@@ -88,24 +88,23 @@ describe('apply-patch/hook', () => {
     await expectFiles(root, { 'a.txt': 'first\nsame\nmiddle\nlast\n' });
   });
 
-  test.each([
-    ['+b\n+\n*** Update File: a.txt\n@@\n+c', 'a\n\nb\nc\n'],
-    ['-a\n+A', 'A\n'],
-  ])('uses the 2.4.3 terminator with %j', async (body, expected) => {
-    const root = await createTempDir();
-    await writeFixture(root, 'a.txt', 'a\n\n');
+  test('passes through on unsupported OpenCode versions below 2.6.0', async () => {
+    const root = await createFixture({ 'a.txt': 'a\n' });
     const hook = createHook(root, root, '2.4.3');
-    const output = {
-      args: {
-        patchText: `*** Begin Patch\n*** Update File: a.txt\n@@\n${body}\n*** End Patch`,
-      },
-    };
-    const original = output.args.patchText;
+    const original = patch(
+      '*** Update File: a.txt',
+      '@@',
+      '-a',
+      '+A',
+      '',
+      '*** Update File: a.txt',
+      '@@',
+      '-A',
+      '+B',
+    );
+    const output = { args: { patchText: original } };
     await hook['tool.execute.before']({ tool: 'patch' }, output);
-    if (body.includes('*** Update File:'))
-      expect(output.args.patchText).not.toBe(original);
-    await applyPatch(root, output.args.patchText, '2.4.3');
-    expect(await readFile(path.join(root, 'a.txt'), 'utf-8')).toBe(expected);
+    expect(output.args.patchText).toBe(original);
   });
 
   test('v2 canonicalizes tolerated blank section separators', async () => {

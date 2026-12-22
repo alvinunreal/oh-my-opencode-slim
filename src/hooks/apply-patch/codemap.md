@@ -16,7 +16,7 @@ Preflights patch-tool calls before OpenCode's native tool runs: `patch` with `{ 
 
 1. `codec.ts` validates one complete Begin/End wrapper, with optional matched heredoc or Markdown fence. It records which lines were context (separately from `+`/`-`), keeps one newline per Add line, and rejects empty Update/Move bodies and chunks after EOF within one Update.
 2. `execution-context.ts` resolves and guards targets, then prepares hunks in order. Staged file contents, deletions, and implicit directories determine whether subsequent operations are viable.
-3. `resolution.ts` resolves canonical chunks against the active host's text model. BOM is separate from matching; splitting on LF leaves CR on existing lines. The host version controls NFC matching and the final terminator. An unambiguous `@@` insertion goes after its anchor; an unanchored or EOF insertion appends.
+3. `resolution.ts` resolves canonical chunks against OpenCode 2.6+'s text model (NFC matching and final trailing newline). BOM is separate from matching; splitting on LF leaves CR on existing lines. An unambiguous `@@` insertion goes after its anchor; an unanchored or EOF insertion appends.
 4. `matching.ts` searches by native priority: exact, trim-end, trim, then Unicode. Both native attempts (with and, if needed, without the final blank) run before rescue. Rescue-only equivalences require a unique match and are not accepted by the strict verifier. Prefix/suffix rescue needs a unique equal-length window and cannot make an insertion delete existing lines. LCS is limited to 48 old lines and 64 candidates, requires both borders and at least 70% overlap (minimum two lines), rejects ties and refuses changed or shifted context it cannot safely retain.
 5. `rewrite.ts` verifies canonical and folded updates by formatting, reparsing, and deriving their exact bytes with `native-update.ts`, using the correct staged base. It keeps operations separate when folding would lose EOF, erase a cancelling sequence, cross an interfering path, or remove an unlink or shared-file write required by a later Move.
 
@@ -28,4 +28,4 @@ Preflights patch-tool calls before OpenCode's native tool runs: `patch` with `{ 
 
 ## Verification
 
-Run `bun test src/hooks/apply-patch src/v2/client-shim.test.ts src/v2/setup-command.test.ts`, `bun run typecheck`, and `bunx biome check src/hooks/apply-patch`. The oracle alias is pinned to 2.6.3 for tests; the 2.4.3 dependency remains pinned.
+Run `bun test src/hooks/apply-patch src/v2/client-shim.test.ts src/v2/setup-command.test.ts`, `bun run typecheck`, and `bunx biome check src/hooks/apply-patch`. The tests verify rewritten hunks against the pinned `@opencode/util` oracle.

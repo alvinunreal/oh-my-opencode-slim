@@ -31,10 +31,10 @@ export function createApplyPatchHook(
   },
 ) {
   const version = parseOpenCodeVersion(ctx.patchHost?.version ?? '');
-  const semantics =
-    version && major(version) === 2 && gte(version, MINIMUM_OPENCODE_VERSION)
-      ? { nfc: gte(version, '2.6.0'), restoreTerminator: gte(version, '2.4.5') }
-      : undefined;
+  const supportedHost =
+    version !== null &&
+    major(version) === 2 &&
+    gte(version, MINIMUM_OPENCODE_VERSION);
   return {
     'tool.execute.before': async (
       input: ToolExecuteBeforeInput,
@@ -51,7 +51,7 @@ export function createApplyPatchHook(
       const patchText = args.patchText;
 
       const root = input.directory || ctx.patchHost?.directory;
-      if (!root || !semantics) return;
+      if (!root || !supportedHost) return;
       // execute.before has no session CWD or environment. With cd available,
       // even an absolute path can refer to a different machine.
       if (
@@ -62,7 +62,6 @@ export function createApplyPatchHook(
       const worktree = ctx.worktree || root;
       try {
         const result = await rewritePatch(root, patchText, worktree, {
-          semantics,
           relativize: !!input.directory,
         });
 

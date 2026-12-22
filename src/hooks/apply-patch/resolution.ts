@@ -5,24 +5,18 @@ import {
   seek,
   seekRescueMatch,
 } from './matching';
-import {
-  applyHits,
-  CURRENT_PATCH_SEMANTICS,
-  seekNativeChunk,
-  splitFileLines,
-} from './native-update';
+import { applyHits, seekNativeChunk, splitFileLines } from './native-update';
 import type { MatchHit, PatchChunk, ResolvedChunk } from './types';
 
 function resolveChunkStart(
   lines: string[],
   chunk: PatchChunk,
   start: number,
-  nfc = true,
 ): number {
   if (!chunk.change_context) return start;
 
   const pattern = [chunk.change_context];
-  const at = seek(lines, pattern, start, false, nfc);
+  const at = seek(lines, pattern, start, false);
   if (at >= 0) return at + 1;
   const rescued = seekRescueMatch(lines, pattern, start);
   if (rescued === 'ambiguous') {
@@ -63,12 +57,11 @@ export function locateChunk(
   file: string,
   chunk: PatchChunk,
   start: number,
-  nfc = true,
 ): ResolvedChunk {
   const old_lines = chunk.old_lines;
   let new_lines = chunk.new_lines;
   let context = chunk.context ?? [];
-  let match = seekNativeChunk(lines, chunk, start, nfc);
+  let match = seekNativeChunk(lines, chunk, start);
   if (!match) {
     const find = (pattern: string[]) => {
       const index = seekRescueMatch(
@@ -129,7 +122,6 @@ export function resolveUpdate(
   file: string,
   text: string,
   chunks: PatchChunk[],
-  semantics = CURRENT_PATCH_SEMANTICS,
 ): {
   resolved: ResolvedChunk[];
   nextText: string;
@@ -139,7 +131,7 @@ export function resolveUpdate(
   let start = 0;
 
   for (const chunk of chunks) {
-    const chunkStart = resolveChunkStart(lines, chunk, start, semantics.nfc);
+    const chunkStart = resolveChunkStart(lines, chunk, start);
     const canonicalContext =
       chunk.change_context && chunkStart > start
         ? lines[chunkStart - 1]
@@ -174,7 +166,7 @@ export function resolveUpdate(
       );
       start = chunkStart;
     } else {
-      found = locateChunk(lines, file, chunk, chunkStart, semantics.nfc);
+      found = locateChunk(lines, file, chunk, chunkStart);
       if (chunk.is_end_of_file && found.end !== lines.length) {
         throw new Error(`Failed to find EOF-anchored lines in ${file}`);
       }
@@ -212,6 +204,6 @@ export function resolveUpdate(
 
   return {
     resolved,
-    nextText: applyHits(lines, hits, bom, semantics),
+    nextText: applyHits(lines, hits, bom),
   };
 }

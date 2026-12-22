@@ -27,7 +27,6 @@ function makeHarness(options?: {
   directory?: string;
   named?: (name: string) => Promise<SessionTeamBundle>;
   current?: () => SessionTeamBundle;
-  currentIsFallback?: () => boolean;
 }) {
   const storage = new Map<string, unknown>();
   const getCalls: Array<unknown> = [];
@@ -62,7 +61,6 @@ function makeHarness(options?: {
     session: { get },
     directory: options?.directory ?? DIRECTORY,
     current: options?.current ?? (() => BUNDLE),
-    currentIsFallback: options?.currentIsFallback,
     named: options?.named ?? (async () => BUNDLE),
   });
   return {
@@ -79,6 +77,15 @@ function makeHarness(options?: {
 
 function storageKey(id: string) {
   return `session-preset/v1/${id}`;
+}
+
+/** The OpenCode 2.6 promise adapter's public SessionNotFoundError shape. */
+function publicSessionNotFound(sessionID: string) {
+  return Object.assign(new Error(`Session not found: ${sessionID}`), {
+    name: 'SessionNotFoundError',
+    _tag: 'SessionNotFoundError',
+    sessionID,
+  });
 }
 
 describe('ensureAdmission', () => {
@@ -224,12 +231,7 @@ describe('ensureAdmission', () => {
     });
     h.setGetResponse((input: { sessionID: string }) =>
       input.sessionID === 'root-1'
-        ? Promise.reject(
-            Object.assign(new Error(''), {
-              _tag: 'Session.NotFoundError',
-              sessionID: 'root-1',
-            }),
-          )
+        ? Promise.reject(publicSessionNotFound('root-1'))
         : {
             data: {
               id: 'child-1',
@@ -315,13 +317,8 @@ describe('ensureAdmission', () => {
 
   test('a continuation the host does not know reports absence, not a failure', async () => {
     const h = makeHarness();
-    // The host's tagged not-found carries an EMPTY message; surfacing it as
-    // the tool rejection is the empty "tool.execution" error this guards.
-    const notFound = Object.assign(new Error(''), {
-      _tag: 'Session.NotFoundError',
-      sessionID: 'ses_unused',
-    });
-    h.setGetResponse(Promise.reject(notFound));
+    // Advisory lookup must let the native host own its missing-ID refusal.
+    h.setGetResponse(Promise.reject(publicSessionNotFound('ses_unused')));
     // Absent identity, so the caller keeps its own agent and the host's own
     // lookup owns the refusal wording.
     expect(await h.presets.ensureAdmission('ses_unused')).toBeUndefined();
@@ -342,11 +339,7 @@ describe('ensureAdmission', () => {
 
   test('a snapshot/model re-pin for an unknown continuation stays absent instead of failing', async () => {
     const h = makeHarness();
-    const notFound = Object.assign(new Error(''), {
-      _tag: 'Session.NotFoundError',
-      sessionID: 'ses_unused',
-    });
-    h.setGetResponse(Promise.reject(notFound));
+    h.setGetResponse(Promise.reject(publicSessionNotFound('ses_unused')));
     expect(await h.presets.ensure('ses_unused')).toBeUndefined();
     expect([...h.storage.keys()]).toEqual([]);
   });
@@ -372,39 +365,34 @@ describe('ensureAdmission', () => {
 
   test('strict bindChild rejects an unknown child with the host not-found', async () => {
     const h = makeHarness();
-    h.setGetResponse(
-      Promise.reject(
-        Object.assign(new Error(''), {
-          _tag: 'Session.NotFoundError',
-          sessionID: 'ses_unused',
-        }),
-      ),
-    );
+    h.setGetResponse(Promise.reject(publicSessionNotFound('ses_unused')));
     // bindChild is strict: the parent link is verified, never inferred.
     await expect(
       h.presets.bindChild('ses_unused', 'root-1', BUNDLE),
-    ).rejects.toMatchObject({ _tag: 'Session.NotFoundError' });
+    ).rejects.toMatchObject({ _tag: 'SessionNotFoundError' });
     expect([...h.storage.keys()]).toEqual([]);
   });
 });
 
 describe('binding provenance', () => {
-  test('a root on the live default follows config refreshes; a named team keeps its snapshot', async () => {
+  test('default and named roots keep their snapshots after a same-name edit', async () => {
     let live: SessionTeamBundle = BUNDLE;
     const h = makeHarness({ current: () => live });
     h.setGetResponse({
       data: { id: 'root', location: { directory: DIRECTORY } },
     });
     await h.presets.ensure('root');
-    const refreshed = {
+    live = {
       ...BUNDLE,
       profiles: { explorer: { sidebarModel: 'openai/gpt-5-nano' } },
     };
-    live = refreshed;
-    expect((await h.presets.ensure('root'))?.bundle).toEqual(refreshed);
+    expect((await h.presets.ensureAdmission('root'))?.record?.bundle).toEqual(
+      BUNDLE,
+    );
+    expect(h.log.slice(-2)).toEqual(['identity', 'kv-read']);
     expect(h.storage.get(storageKey('root'))).toEqual({
       schemaVersion: 1,
-      bundle: refreshed,
+      bundle: BUNDLE,
       selection: 'default',
     });
 
@@ -419,7 +407,7 @@ describe('binding provenance', () => {
     expect((await h.presets.ensure('named'))?.bundle).toEqual(BUNDLE);
   });
 
-  test('refresh applies to roots only, and composes with an explicit model flag', async () => {
+  test('changing the default or toggling explicit model flags does not rebind a team', async () => {
     let live: SessionTeamBundle = BUNDLE;
     const h = makeHarness({ current: () => live });
     h.setGetResponse({
@@ -447,30 +435,16 @@ describe('binding provenance', () => {
       selection: 'default',
     });
     const record = await h.presets.ensure('root', undefined, true);
-    expect(record?.bundle).toEqual(live);
+    expect(record?.bundle).toEqual(BUNDLE);
     expect(record?.explicitModel).toBe(true);
     expect(record?.preserveModel).toBe(true);
+    const cleared = await h.presets.ensure('root', undefined, false);
+    expect(cleared?.bundle).toEqual(BUNDLE);
+    expect(cleared?.explicitModel).toBe(false);
+    expect(cleared?.preserveModel).toBeUndefined();
   });
 
-  test('a root keeps its snapshot while the live config is a fallback', async () => {
-    let live: SessionTeamBundle = BUNDLE;
-    let fallback = false;
-    const h = makeHarness({
-      current: () => live,
-      currentIsFallback: () => fallback,
-    });
-    h.setGetResponse({
-      data: { id: 'root', location: { directory: DIRECTORY } },
-    });
-    await h.presets.ensure('root');
-    live = { ...BUNDLE, presetName: 'broken-fallback' };
-    fallback = true;
-    expect((await h.presets.ensure('root'))?.bundle).toEqual(BUNDLE);
-    fallback = false;
-    expect((await h.presets.ensure('root'))?.bundle).toEqual(live);
-  });
-
-  test('a default root refresh rejects non-JSON live config instead of sanitizing it', async () => {
+  test('only a first binding consults and strictly validates the live default', async () => {
     let live: SessionTeamBundle = BUNDLE;
     const h = makeHarness({ current: () => live });
     h.setGetResponse({
@@ -483,7 +457,12 @@ describe('binding provenance', () => {
         explorer: { sidebarModel: 'openai/gpt-5-nano', limit: Infinity },
       },
     } as unknown as SessionTeamBundle;
-    await expect(h.presets.ensure('root')).rejects.toThrow('not JSON');
+    expect((await h.presets.ensure('root'))?.bundle).toEqual(BUNDLE);
+    h.setGetResponse({
+      data: { id: 'new-root', location: { directory: DIRECTORY } },
+    });
+    await expect(h.presets.ensure('new-root')).rejects.toThrow('not JSON');
+    expect(h.storage.has(storageKey('new-root'))).toBe(false);
   });
 
   test('legacy records without selection read as explicit without an eager rewrite', async () => {
