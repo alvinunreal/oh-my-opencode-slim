@@ -27,6 +27,7 @@ const packagedRequiredFiles = [
   'package.json',
   'README.md',
   'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
   'dist/index.js',
   'dist/plugin.d.ts',
   'dist/server/index.js',
@@ -131,6 +132,43 @@ function verifyDistHasNoLeakedPaths() {
   if (leaks.length > 0) {
     fail(
       `Built artifact contains machine-specific paths:\n${leaks.join('\n')}`,
+    );
+  }
+}
+
+function verifyThirdPartyNoticeVersions() {
+  console.log('Checking third-party notice versions against bun.lock...');
+  const notices = readFileSync(
+    path.join(repoRoot, 'THIRD_PARTY_NOTICES.md'),
+    'utf8',
+  );
+  const lockfile = readFileSync(path.join(repoRoot, 'bun.lock'), 'utf8');
+
+  // Section headings look like `## name (1.2.3; also 1.0.0 ...) - License`.
+  const headingPattern = /^## (\S+) \(([^)]*)\) - /gm;
+  const stale: string[] = [];
+  let sections = 0;
+  for (const match of notices.matchAll(headingPattern)) {
+    sections++;
+    const [, name, versionText] = match;
+    const versions = versionText.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g);
+    if (!versions) {
+      stale.push(`${name}: no version in notice heading`);
+      continue;
+    }
+    for (const version of versions) {
+      if (!lockfile.includes(`"${name}@${version}"`)) {
+        stale.push(`${name}@${version}`);
+      }
+    }
+  }
+
+  if (sections === 0) {
+    fail('THIRD_PARTY_NOTICES.md has no dependency sections');
+  }
+  if (stale.length > 0) {
+    fail(
+      `THIRD_PARTY_NOTICES.md lists versions not resolved in bun.lock; regenerate the notices:\n${stale.join('\n')}`,
     );
   }
 }
@@ -366,6 +404,7 @@ function cleanupTarball(tarballPath: string) {
 
 function main() {
   verifyDistHasNoLeakedPaths();
+  verifyThirdPartyNoticeVersions();
   const tarballPath = packArtifact();
   try {
     verifyFreshInstall(tarballPath);

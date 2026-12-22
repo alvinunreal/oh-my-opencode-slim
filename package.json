@@ -64,7 +64,8 @@
     "README.ko-KR.md",
     "README.fa-IR.md",
     "README.ar-EG.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "clean:dist": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
