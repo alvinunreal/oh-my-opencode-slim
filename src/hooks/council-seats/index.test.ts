@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test';
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../../plugin-contract';
 import { createTimerHarness, tick } from '../../utils/test-timers';
 import { wrapCouncilSubagent } from '../../v2/delegation';
 import { CouncilSeatsRequiredError, createCouncilSeatHook } from './index';

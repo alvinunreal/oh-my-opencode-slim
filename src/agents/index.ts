@@ -1,4 +1,3 @@
-import type { AgentConfig as SDKAgentConfig } from '@opencode-ai/sdk/v2';
 import { getSkillPermissionsForAgent } from '../cli/skills';
 import {
   AGENT_ALIASES,
@@ -16,7 +15,6 @@ import { applyOrchestratorModelConfig } from '../config/strip-orchestrator-model
 import { lookupWithAliases, mergeWithAliases } from '../config/utils';
 import { escapeRegExp, normalizeAgentName } from '../utils/agent-variant';
 import { parseModelRef } from '../v2/adapters';
-
 import {
   createCouncilAgent,
   ensureCouncilCompactionException,
@@ -39,6 +37,7 @@ import {
   appendVisualReadInstruction,
   VISUAL_READ_ROLES,
 } from './task-rejection';
+import type { AgentConfig as SDKAgentConfig } from './types';
 
 export type { AgentDefinition } from './orchestrator';
 

@@ -3,13 +3,12 @@
  *
  * Single typed access point for everything the plugin reads from config at
  * runtime: the plugin file layer (loadPluginConfig result), the host config
- * layer (opencode.json snapshot captured by the config hook BEFORE it mutates
- * the host config), and runtime overrides (preset switching and model-switch
- * tracking).
+ * layer (the pre-projection opencode.json snapshot), and runtime overrides
+ * (preset switching and model-switch tracking).
  *
  * One instance per directory, created once per process. Seeded by
  * RuntimeConfig.init() at plugin factory start (plugin layer) and by
- * captureHostConfig() at the top of the config hook (host layer).
+ * captureHostConfig() from the native registry bridge (host layer).
  *
  * Cache-safety contract: getters feed construction and hooks, never prompt
  * assembly. This module must never expose volatile text for prompts; any
@@ -131,7 +130,7 @@ function deepFreeze<T>(value: T): T {
  * Runtime configuration interface: one typed instance per directory.
  *
  * Seed precedence for merged surfaces (host override > runtime override >
- * plugin file) mirrors the config hook's final application order.
+ * plugin file) mirrors the registry's final application order.
  */
 export class RuntimeConfig {
   /** Cache-safety marker: never expose volatile text for prompt assembly. */
@@ -236,8 +235,8 @@ export class RuntimeConfig {
 
   /**
    * Capture the host opencode config snapshot. MUST be called at the top of
-   * the config hook, BEFORE any mutation of opencodeConfig, or consumers see
-   * post-merge state (double-application risk).
+   * native registry projection. Consumers must not observe plugin-merged
+   * state here, which would double-apply the configuration.
    */
   captureHostConfig(opencodeConfig: Record<string, unknown>): void {
     this.hostSnapshot = clonePlain(opencodeConfig) as HostConfigSnapshot;
@@ -511,8 +510,8 @@ export class RuntimeConfig {
 
     // Multi-model councillors attach _modelArray in buildCouncillorAgents
     // (src/agents/council-agents.ts), which is outside the agents() record.
-    // Mirror that derivation so the config hook's model-resolution pass
-    // covers councillor chains exactly as the original agentDefs loop did.
+    // Mirror that derivation so finalized model profiles cover councillor
+    // chains exactly as the original agentDefs loop did.
     const presetName = this.council?.default_preset ?? 'default';
     const preset = this.council?.presets?.[presetName];
     if (preset) {

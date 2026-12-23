@@ -105,8 +105,8 @@ oh-my-opencode-slim/
 
 ## Key Dependencies
 
-- `@opencode-ai/plugin` - OpenCode server and TUI plugin contracts
-- `@opencode-ai/sdk` - OpenCode AI SDK
+- `@opencode/plugin` - OpenCode 2 server and TUI contracts (development-only)
+- `@opencode-ai/sdk` - OpenCode 1 eval CLI client (development-only)
 - `@opentui/core` / `@opentui/solid` - Optional TUI rendering stack
 - `zod` - Runtime validation
 

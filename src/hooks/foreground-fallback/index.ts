@@ -12,8 +12,8 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
-import type { PluginInput } from '@opencode-ai/plugin';
 import { ProviderModelIdSchema } from '../../config/model-id-schema';
+import type { PluginInput } from '../../plugin-contract';
 import { responseError, stringifyError } from '../../utils/child-transcript';
 import { isRecord } from '../../utils/guards';
 import { createInternalAgentTextPart } from '../../utils/internal-initiator';
@@ -2984,6 +2984,7 @@ export class ForegroundFallbackManager {
         : undefined;
       if (launch && (!attributed || !this.switchLaunch)) return;
       const session = getClient(this.input).session;
+      if (!session.get) return;
       const result = await withTimeout(
         session.get({ path: { id: sessionID } }),
         HOST_CALL_TIMEOUT_MS,
@@ -3027,6 +3028,7 @@ export class ForegroundFallbackManager {
         anchor = { ...entry, id: executionID };
       }
       if (typeof anchor.id !== 'string') {
+        if (!session.messages) return;
         let history: { data?: unknown; error?: unknown };
         try {
           history = await withTimeout(

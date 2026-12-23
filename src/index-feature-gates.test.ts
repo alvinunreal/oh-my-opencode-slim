@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { RegistryFactoryBridge } from './agents/registry-bridge';
 import { withTuiAttachment } from './companion/attachment-test-helper';
 import {
   CompanionManager,
@@ -234,7 +235,7 @@ describe('plugin feature gates through exported hooks', () => {
         expect(hooks.tool?.[name]).toBeUndefined();
       }
       expect(hooks['v2.backgroundGeneration']).toBeUndefined();
-      expect(hooks['chat.headers']).toBeFunction();
+      expect(hooks['v2.chatHeadersEnabled']).toBe(true);
 
       const switchModel = mock(async () => ({}));
       const retry = {
@@ -761,8 +762,10 @@ describe('plugin feature gates through exported hooks', () => {
       await Promise.resolve();
       expect(sessionReads).toEqual([]);
 
-      // Startup/config refresh and explicit profile refresh write paths.
-      await hooks.config?.({});
+      // Native registry finalization and explicit profile refresh write paths.
+      (
+        hooks as unknown as { registryBridge: RegistryFactoryBridge }
+      ).registryBridge.finalize({}, {});
       await expect(
         hooks['v2.refreshProfiles']?.({ allowInvalidFallback: true }),
       ).resolves.toMatchObject({ ok: true });

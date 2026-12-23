@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../../plugin-contract';
 
 import { createSearchPathGuardHook, resolveSearchPath } from './index';
 

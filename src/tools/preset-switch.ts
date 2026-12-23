@@ -383,8 +383,8 @@ function mapOverrideToAgentConfig(override: AgentOverrideConfig): AgentUpdate {
     agentConfig.model = override.model;
   } else if (Array.isArray(override.model) && override.model.length > 0) {
     // Array-form model (fallback chain): pick the first entry. Full chain
-    // resolution happens at init time via the config() hook, so at runtime we
-    // use the primary model from the array.
+    // resolution happens when the registry is finalized, so the saved summary
+    // uses the primary model from the array.
     const first = override.model[0];
     agentConfig.model = typeof first === 'string' ? first : first.id;
     if (typeof first !== 'string' && first.variant) {

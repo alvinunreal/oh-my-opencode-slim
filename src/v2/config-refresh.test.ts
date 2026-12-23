@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { Hooks } from '@opencode-ai/plugin';
 import * as agentFactory from '../agents';
 import * as councillorFactory from '../agents/councillor';
 import * as orchestratorFactory from '../agents/orchestrator';
+import type { ResolvedAgentRegistry } from '../agents/registry';
+import type { RegistryFactoryBridge } from '../agents/registry-bridge';
 import { OhMyOpenCodeLite } from '../index';
 import { MarketplaceStore } from '../marketplace/store';
+import type { Hooks } from '../plugin-contract';
 import { readTuiSnapshot } from '../tui-state';
 import { makeTestEnv, type TestEnv } from './test-fixtures';
 
@@ -85,6 +87,17 @@ interface TestFactory {
   refresh: ProfilesHook;
 }
 
+function finalizeHostRegistry(
+  hooks: Hooks,
+  hostConfig: Record<string, unknown> = {},
+): ResolvedAgentRegistry {
+  const bridge = (hooks as unknown as { registryBridge: RegistryFactoryBridge })
+    .registryBridge;
+  // Native setup finalizes from the pre-mutation host snapshot; never mutate
+  // the host config object to seed registry state.
+  return bridge.finalize(structuredClone(hostConfig), {});
+}
+
 async function bootFactory(
   hostConfig: Record<string, unknown> = {},
 ): Promise<TestFactory> {
@@ -94,14 +107,15 @@ async function bootFactory(
     worktree: env.projectDir,
     serverUrl: new URL('http://127.0.0.1:4096'),
   } as never);
-  // The host calls the config hook once at init; mirror that so the initial
-  // registry/tui-state snapshot exists. `hostConfig.agent.<name>.model`
-  // simulates a host-persisted /model pick (see index.test.ts).
-  await hooks.config?.(hostConfig as never);
+  // Mirror startup finalization + the initial sidebar profile projection.
+  // `hostConfig.agent.<name>.model` simulates a host-persisted /model pick.
+  finalizeHostRegistry(hooks, hostConfig);
   const refresh = (hooks as unknown as { 'v2.refreshProfiles'?: ProfilesHook })[
     'v2.refreshProfiles'
   ];
   if (!refresh) throw new Error('v2.refreshProfiles hook missing');
+  const initial = await refresh({ allowInvalidFallback: true });
+  if (!initial.ok) throw new Error(initial.reason);
   return { hooks, refresh };
 }
 
@@ -289,47 +303,36 @@ describe('v2 profile refresh hook', () => {
 
   test('keeps host opencode.json agent overrides across a refresh', async () => {
     env.writeUserConfig(CHEAP_DEEPSEEK);
-    const hooks = await OhMyOpenCodeLite({
-      client: createPluginClient(),
-      directory: env.projectDir,
-      worktree: env.projectDir,
-      serverUrl: new URL('http://127.0.0.1:4096'),
-    } as never);
+    await withFactory(
+      async ({ refresh }) => {
+        // Native setup seeds profiles from the finalized host layer.
+        expect(sidebarModels().explorer).toBe('anthropic/claude-sonnet-4-5');
+        expect(readTuiSnapshot(env.projectDir).agentDisplayNames.explorer).toBe(
+          'HostExplorer',
+        );
 
-    try {
-      // The host layer wins the shallow merge (same as at init).
-      await hooks.config?.({
+        const refreshed = await refresh();
+        expect(refreshed.ok).toBe(true);
+        if (!refreshed.ok) throw new Error(refreshed.reason);
+        expect(refreshed.profiles.explorer?.model).toEqual({
+          providerID: 'anthropic',
+          id: 'claude-sonnet-4-5',
+        });
+        expect(sidebarModels().explorer).toBe('anthropic/claude-sonnet-4-5');
+        // Host display names are part of the frozen registry identity.
+        expect(readTuiSnapshot(env.projectDir).agentDisplayNames.explorer).toBe(
+          'HostExplorer',
+        );
+      },
+      {
         agent: {
           explorer: {
             model: 'anthropic/claude-sonnet-4-5',
             displayName: 'HostExplorer',
           },
         },
-      } as never);
-      expect(sidebarModels().explorer).toBe('anthropic/claude-sonnet-4-5');
-      expect(readTuiSnapshot(env.projectDir).agentDisplayNames.explorer).toBe(
-        'HostExplorer',
-      );
-
-      const refresh = (
-        hooks as unknown as { 'v2.refreshProfiles'?: ProfilesHook }
-      )['v2.refreshProfiles'];
-      const refreshed = await refresh?.();
-
-      expect(refreshed?.ok).toBe(true);
-      if (!refreshed?.ok) throw new Error(refreshed?.reason);
-      expect(refreshed.profiles.explorer?.model).toEqual({
-        providerID: 'anthropic',
-        id: 'claude-sonnet-4-5',
-      });
-      expect(sidebarModels().explorer).toBe('anthropic/claude-sonnet-4-5');
-      // Host-provided display names are part of the frozen registry identity.
-      expect(readTuiSnapshot(env.projectDir).agentDisplayNames.explorer).toBe(
-        'HostExplorer',
-      );
-    } finally {
-      await hooks.dispose?.();
-    }
+      },
+    );
   });
 
   test('does not rebuild agent definitions or mutate session-frozen surfaces', async () => {

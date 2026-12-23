@@ -1,4 +1,4 @@
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../../plugin-contract';
 import { isRecord } from '../../utils/guards';
 import { log } from '../../utils/logger';
 import { joinNativeSeats, type SeatReadOptions } from './native';

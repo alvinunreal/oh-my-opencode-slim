@@ -8,6 +8,7 @@
  * steer on the current model for callers that pin a model in the body.
  */
 
+import type { PluginInput } from '../plugin-contract';
 import { isRecord } from '../utils/guards';
 import {
   INTERNAL_INITIATOR_METADATA_KEY,
@@ -375,7 +376,7 @@ export function createSessionListShim(
 export function buildPluginInput(
   ctx: V2Context,
   extras?: ExperimentalV2,
-): Record<string, unknown> & { experimental_v2?: ExperimentalV2 } {
+): PluginInput & { experimental_v2?: ExperimentalV2 } {
   // Null-safe: reduced hosts may load the factory without a session domain;
   // every method then degrades honestly instead of crashing construction.
   const s = (ctx.session ?? {}) as V2Context['session'];

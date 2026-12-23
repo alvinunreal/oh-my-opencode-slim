@@ -36,7 +36,6 @@ import type { MessageWithParts } from './hooks/types';
 import { OhMyOpenCodeLite as plugin } from './index';
 import * as marketplaceServiceModule from './marketplace/service';
 import { MarketplaceStore } from './marketplace/store';
-import { createBuiltinMcps } from './mcp';
 import {
   getTuiStatePath,
   readTuiSnapshot,
@@ -51,6 +50,18 @@ import {
 import * as loggerModule from './utils/logger';
 import * as zip from './utils/zip-extractor';
 import { createSessionPromptBridge } from './v2/setup';
+
+/** Mirror native setup's finalization seam, never mutate the host config. */
+function finalizeHostRegistry(
+  hooks: Awaited<ReturnType<typeof plugin>>,
+  hostConfig: Record<string, unknown> = {},
+): ReturnType<RegistryFactoryBridge['requireRegistry']> {
+  const { registryBridge } = hooks as unknown as {
+    registryBridge: RegistryFactoryBridge;
+  };
+  const preMutationHostSnapshot = structuredClone(hostConfig);
+  return registryBridge.finalize(preMutationHostSnapshot, {});
+}
 
 async function requireMarketplaceService(bridge: RegistryFactoryBridge) {
   const service = await bridge.getMarketplaceService?.();
@@ -222,7 +233,7 @@ describe('plugin tool registration', () => {
       expect(registryBridge.hasSelectedMarketplaceAgents).toBe(false);
       expect(serviceSpy).not.toHaveBeenCalled();
 
-      await hooks.config?.({ agent: {} });
+      finalizeHostRegistry(hooks, { agent: {} });
       expect(serviceSpy).not.toHaveBeenCalled();
       const registry = registryBridge.requireRegistry();
       const finalizedAgents = structuredClone(registry.finalAgentConfig);
@@ -563,7 +574,7 @@ describe('plugin tool registration', () => {
       serverUrl: new URL('http://127.0.0.1:4096'),
     } as never);
     try {
-      await hooks.config?.({ agent: {} });
+      finalizeHostRegistry(hooks, { agent: {} });
       const marketplaceService = await requireMarketplaceService(
         (hooks as unknown as { registryBridge: RegistryFactoryBridge })
           .registryBridge,
@@ -672,7 +683,7 @@ describe('plugin tool registration', () => {
           agent: 'Lead',
         } as never),
       ).rejects.toThrow('until the agent registry is finalized');
-      await hooks.config?.(hostConfig);
+      const registry = finalizeHostRegistry(hooks, hostConfig);
       const registryBridge = (
         hooks as unknown as {
           registryBridge: RegistryFactoryBridge;
@@ -683,7 +694,7 @@ describe('plugin tool registration', () => {
       ).status();
       expect(initialStatus.liveAvailable).toBe(true);
       expect(initialStatus.reloadRequired).toBe(false);
-      await hooks.config?.(hostConfig);
+      finalizeHostRegistry(hooks, hostConfig);
       const replayStatus = (
         await requireMarketplaceService(registryBridge)
       ).status();
@@ -713,7 +724,7 @@ describe('plugin tool registration', () => {
       expect(
         readFileSync(path.join(configDir, 'oh-my-opencode-slim.json'), 'utf8'),
       ).not.toContain('team/unselected');
-      expect(hostConfig.agent).not.toHaveProperty('unselected-agent');
+      expect(registry.finalAgentConfig).not.toHaveProperty('unselected-agent');
 
       await Bun.write(
         path.join(configDir, 'oh-my-opencode-slim.json'),
@@ -736,7 +747,7 @@ describe('plugin tool registration', () => {
         (await requireMarketplaceService(registryBridge)).status()
           .reloadRequired,
       ).toBe(true);
-      await hooks.config?.({
+      finalizeHostRegistry(hooks, {
         agent: {
           explorer: { model: 'provider/inherited-model-drift' },
           'selected-agent': {
@@ -750,11 +761,11 @@ describe('plugin tool registration', () => {
         (await requireMarketplaceService(registryBridge)).status()
           .reloadRequired,
       ).toBe(true);
-      expect(hostConfig.agent).toHaveProperty('selected-agent');
-      expect(hostConfig.agent).not.toHaveProperty('unselected-agent');
-      expect(hostConfig.agent).not.toHaveProperty('changed_baseline');
+      expect(registry.finalAgentConfig).toHaveProperty('selected-agent');
+      expect(registry.finalAgentConfig).not.toHaveProperty('unselected-agent');
+      expect(registry.finalAgentConfig).not.toHaveProperty('changed_baseline');
       const visiblePrompt = (
-        hostConfig.agent as Record<string, { prompt?: string }>
+        registry.finalAgentConfig as Record<string, { prompt?: string }>
       ).Lead?.prompt;
       expect(visiblePrompt).toContain('Visible host orchestrator prompt');
       expect(visiblePrompt).toContain('@SelectedVisible');
@@ -790,7 +801,7 @@ describe('plugin tool registration', () => {
         worktree: root,
         serverUrl: new URL('http://127.0.0.1:4096'),
       } as never);
-      await generationB.config?.({ agent: {} });
+      finalizeHostRegistry(generationB, { agent: {} });
       const bridgeB = (
         generationB as unknown as {
           registryBridge: RegistryFactoryBridge;
@@ -865,7 +876,7 @@ describe('plugin tool registration', () => {
       serverUrl: new URL('http://127.0.0.1:4096'),
     } as never);
     try {
-      await hooks.config?.({ agent: {}, mcp: {} });
+      finalizeHostRegistry(hooks, { agent: {}, mcp: {} });
       const registryBridge = (
         hooks as unknown as { registryBridge: RegistryFactoryBridge }
       ).registryBridge;
@@ -891,126 +902,6 @@ describe('plugin tool registration', () => {
       const status = service.status({ mcps: ['context7'] });
       expect(status.reloadRequired).toBe(true);
       expect(status.diagnostics).toEqual([]);
-    } finally {
-      await hooks.dispose?.();
-      process.env = originalEnv;
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  test('user-defined MCP override wins and reconciles back when removed', async () => {
-    const originalEnv = { ...process.env };
-    const root = await mkdtemp('/tmp/oh-my-opencode-slim-mcp-override-');
-    const configDir = path.join(root, 'config');
-    await mkdir(configDir, { recursive: true });
-    process.env = {
-      ...originalEnv,
-      OPENCODE_CONFIG_DIR: configDir,
-      XDG_DATA_HOME: path.join(root, 'data'),
-    };
-    delete process.env.OH_MY_OPENCODE_SLIM_DISABLE;
-    await Bun.write(
-      path.join(configDir, 'oh-my-opencode-slim.json'),
-      JSON.stringify({
-        preset: 'active',
-        presets: { active: { marketplace: { agents: [] } } },
-      }),
-    );
-    const hooks = await plugin({
-      client: createPluginClient(async () => ({})),
-      directory: root,
-      worktree: root,
-      serverUrl: new URL('http://127.0.0.1:4096'),
-    } as never);
-    try {
-      // 1. The host config overrides a built-in key (issue #1290).
-      const userGhGrep = {
-        type: 'remote',
-        url: 'https://user.example.com/mcp',
-      };
-      const hostConfig: Record<string, unknown> = {
-        mcp: { gh_grep: userGhGrep },
-      };
-      await hooks.config?.(hostConfig);
-      const merged = hostConfig.mcp as Record<string, unknown>;
-      expect(merged.gh_grep).toEqual(userGhGrep);
-      expect(merged.context7).toBeDefined();
-
-      // 2. The live export drops the overridden built-in, keeps the rest.
-      const exported = (hooks as unknown as { mcp: Record<string, unknown> })
-        .mcp;
-      expect(exported).not.toHaveProperty('gh_grep');
-      expect(exported).toHaveProperty('context7');
-
-      // 3. User removes the override in the same process: both the merged
-      // config and the export must regain the built-in gh_grep. Delete-only
-      // reconciliation left the export pruned forever here.
-      const secondConfig: Record<string, unknown> = { mcp: {} };
-      await hooks.config?.(secondConfig);
-      const rebuilt = secondConfig.mcp as Record<string, unknown>;
-      expect(rebuilt.gh_grep).toEqual(createBuiltinMcps().gh_grep);
-      expect(rebuilt.gh_grep).not.toEqual(userGhGrep);
-      expect(rebuilt.context7).toBeDefined();
-      expect(exported).toHaveProperty('gh_grep');
-      expect(exported.gh_grep).toEqual(createBuiltinMcps().gh_grep);
-    } finally {
-      await hooks.dispose?.();
-      process.env = originalEnv;
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  test('config re-invocation with the same mutated object keeps built-ins', async () => {
-    const originalEnv = { ...process.env };
-    const root = await mkdtemp('/tmp/oh-my-opencode-slim-mcp-reinvoke-');
-    const configDir = path.join(root, 'config');
-    await mkdir(configDir, { recursive: true });
-    process.env = {
-      ...originalEnv,
-      OPENCODE_CONFIG_DIR: configDir,
-      XDG_DATA_HOME: path.join(root, 'data'),
-    };
-    delete process.env.OH_MY_OPENCODE_SLIM_DISABLE;
-    await Bun.write(
-      path.join(configDir, 'oh-my-opencode-slim.json'),
-      JSON.stringify({
-        preset: 'active',
-        presets: { active: { marketplace: { agents: [] } } },
-      }),
-    );
-    const hooks = await plugin({
-      client: createPluginClient(async () => ({})),
-      directory: root,
-      worktree: root,
-      serverUrl: new URL('http://127.0.0.1:4096'),
-    } as never);
-    try {
-      const userGhGrep = {
-        type: 'remote',
-        url: 'https://user.example.com/mcp',
-      };
-      const hostConfig: Record<string, unknown> = {
-        mcp: { gh_grep: userGhGrep },
-      };
-      await hooks.config?.(hostConfig);
-      const exportRef = (hooks as unknown as { mcp: Record<string, unknown> })
-        .mcp;
-      expect(exportRef).toHaveProperty('context7');
-      expect(exportRef).not.toHaveProperty('gh_grep');
-
-      // The host hands back the very object the first call mutated (its
-      // `mcp` now holds the plugin-injected built-ins). Those must not be
-      // re-read as user-defined entries and pruned from the live export.
-      await hooks.config?.(hostConfig);
-      const merged = hostConfig.mcp as Record<string, unknown>;
-      expect(merged.context7).toBeDefined();
-      expect(merged.gh_grep).toEqual(userGhGrep);
-      expect((hooks as unknown as { mcp: Record<string, unknown> }).mcp).toBe(
-        exportRef,
-      );
-      expect(exportRef).toHaveProperty('context7');
-      expect(exportRef).not.toHaveProperty('gh_grep');
-      expect(exportRef.context7).toEqual(createBuiltinMcps().context7);
     } finally {
       await hooks.dispose?.();
       process.env = originalEnv;
@@ -1085,7 +976,7 @@ describe('plugin tool registration', () => {
       serverUrl: new URL('http://127.0.0.1:4096'),
     } as never);
     try {
-      await hooks.config?.({ agent: {}, mcp: {} });
+      finalizeHostRegistry(hooks, { agent: {}, mcp: {} });
       const marketplaceService = await requireMarketplaceService(
         (hooks as unknown as { registryBridge: RegistryFactoryBridge })
           .registryBridge,
@@ -1199,9 +1090,11 @@ describe('plugin tool registration', () => {
         } as never);
         try {
           const hostConfig = { agent: {} as Record<string, unknown> };
-          await hooks.config?.(hostConfig);
-          expect(hostConfig.agent).toHaveProperty('explorer');
-          expect(hostConfig.agent).not.toHaveProperty('selected-agent');
+          const registry = finalizeHostRegistry(hooks, hostConfig);
+          expect(registry.finalAgentConfig).toHaveProperty('explorer');
+          expect(registry.finalAgentConfig).not.toHaveProperty(
+            'selected-agent',
+          );
         } finally {
           await hooks.dispose?.();
           await rm(root, { recursive: true, force: true });
@@ -1209,129 +1102,6 @@ describe('plugin tool registration', () => {
       }
     } finally {
       process.env = originalEnv;
-    }
-  });
-});
-
-describe('plugin built-in agent disabling', () => {
-  let originalEnv: typeof process.env;
-  let projectDir: string;
-
-  beforeEach(async () => {
-    originalEnv = { ...process.env };
-    projectDir = await mkdtemp('/tmp/oh-my-opencode-slim-builtin-agents-');
-    process.env = {
-      ...originalEnv,
-      OPENCODE_CONFIG_DIR: projectDir,
-      XDG_DATA_HOME: `${projectDir}/data`,
-      XDG_CACHE_HOME: `${projectDir}/cache`,
-      OPENCODE_LOG_DIR: `${projectDir}/logs`,
-    };
-    delete process.env.OH_MY_OPENCODE_SLIM_DISABLE;
-    await Bun.write(
-      `${projectDir}/oh-my-opencode-slim.json`,
-      JSON.stringify({ companion: { enabled: false } }),
-    );
-  });
-
-  afterEach(async () => {
-    process.env = originalEnv;
-    await rm(projectDir, { recursive: true, force: true });
-  });
-
-  const createHooks = () =>
-    plugin({
-      client: createPluginClient(async () => ({})),
-      directory: projectDir,
-      worktree: projectDir,
-      serverUrl: new URL('http://127.0.0.1:4096'),
-    } as never);
-
-  test('#1582 disables built-in subagents and stays idempotent on replay', async () => {
-    const hooks = await createHooks();
-    try {
-      const hostConfig: Record<string, unknown> = { agent: {} };
-      await hooks.config?.(hostConfig);
-      const agent = hostConfig.agent as Record<string, unknown>;
-      expect(agent.general).toEqual({ disable: true });
-      expect(agent.explore).toEqual({ disable: true });
-
-      // Re-invocation hands back the object the first call mutated: our
-      // exact injected shape is re-asserted, not treated as user-owned.
-      await hooks.config?.(hostConfig);
-      const replayed = hostConfig.agent as Record<string, unknown>;
-      expect(replayed.general).toEqual({ disable: true });
-      expect(replayed.explore).toEqual({ disable: true });
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('#1582 leaves a user-declared built-in entry untouched', async () => {
-    const hooks = await createHooks();
-    try {
-      const hostConfig: Record<string, unknown> = {
-        agent: { general: { model: 'p/m' } },
-      };
-      await hooks.config?.(hostConfig);
-      const agent = hostConfig.agent as Record<string, unknown>;
-      expect(agent.general).toEqual({ model: 'p/m' });
-      expect(agent.general).not.toHaveProperty('disable');
-      expect(agent.explore).toEqual({ disable: true });
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('replaceBuiltinSubagents: false leaves the host roster untouched', async () => {
-    await Bun.write(
-      `${projectDir}/oh-my-opencode-slim.json`,
-      JSON.stringify({
-        companion: { enabled: false },
-        replaceBuiltinSubagents: false,
-      }),
-    );
-    const hooks = await createHooks();
-    try {
-      const hostConfig: Record<string, unknown> = { agent: {} };
-      await hooks.config?.(hostConfig);
-      const agent = hostConfig.agent as Record<string, unknown>;
-      expect(agent).not.toHaveProperty('general');
-      expect(agent).not.toHaveProperty('explore');
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('#1582 overrides an injected disable shape after a user edits the entry', async () => {
-    const hooks = await createHooks();
-    try {
-      const hostConfig: Record<string, unknown> = { agent: {} };
-      await hooks.config?.(hostConfig);
-      // User edits the entry mid-session; the host hands the mutated object
-      // back. Our shape must not out-stare the user's declaration.
-      const agent = hostConfig.agent as Record<string, unknown>;
-      agent.general = { model: 'p/new' };
-      await hooks.config?.(hostConfig);
-      expect(agent.general).toEqual({ model: 'p/new' });
-      expect(agent.general).not.toHaveProperty('disable');
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('#1582 disables the host explore entry even with the plugin alias present', async () => {
-    const hooks = await createHooks();
-    try {
-      // AGENT_ALIASES maps explore → explorer; the alias must never shadow
-      // the host built-in's own key.
-      const hostConfig: Record<string, unknown> = { agent: {} };
-      await hooks.config?.(hostConfig);
-      const agent = hostConfig.agent as Record<string, unknown>;
-      expect(agent.explore).toEqual({ disable: true });
-      expect(agent.explorer).not.toHaveProperty('disable');
-    } finally {
-      await hooks.dispose?.();
     }
   });
 });
@@ -1600,7 +1370,7 @@ describe('plugin reload generation cleanup', () => {
     }
   });
 
-  test('disabled_hooks chat-headers keeps the hook unregistered', async () => {
+  test('disabled_hooks chat-headers disables the native header gate', async () => {
     await Bun.write(
       `${projectDir}/oh-my-opencode-slim.json`,
       JSON.stringify({
@@ -1610,20 +1380,20 @@ describe('plugin reload generation cleanup', () => {
     );
     const disabled = await createHooks();
     try {
-      expect(disabled['chat.headers']).toBeUndefined();
+      expect(disabled['v2.chatHeadersEnabled']).toBe(false);
     } finally {
       await disabled.dispose?.();
     }
 
-    // Control: the default config still registers the hook, so the
-    // absence above is the gate and not a dead registration path.
+    // Control: the default config still enables the gate, so the absence
+    // above is the disabled_hooks entry and not a dead registration path.
     await Bun.write(
       `${projectDir}/oh-my-opencode-slim.json`,
       JSON.stringify({ companion: { enabled: false } }),
     );
     const enabled = await createHooks();
     try {
-      expect(typeof enabled['chat.headers']).toBe('function');
+      expect(enabled['v2.chatHeadersEnabled']).toBe(true);
     } finally {
       await enabled.dispose?.();
     }
@@ -2837,8 +2607,8 @@ describe('plugin config model inheritance', () => {
     });
     try {
       const hostConfig: { agent?: Record<string, unknown> } = {};
-      await hooks.config?.(hostConfig);
-      expect(hostConfig.agent).toMatchObject({
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      expect(registry.finalAgentConfig).toMatchObject({
         orchestrator: { mode: 'primary' },
         coworker: {
           mode: 'subagent',
@@ -2859,7 +2629,7 @@ describe('plugin config model inheritance', () => {
     model: { providerID: string; modelID: string },
     sessionID = 'parent',
   ) {
-    await hooks.config?.({ agent: {} });
+    finalizeHostRegistry(hooks, { agent: {} });
     await hooks['chat.message']?.(
       { sessionID, agent: 'orchestrator', model } as never,
       {} as never,
@@ -2881,8 +2651,10 @@ describe('plugin config model inheritance', () => {
     });
     try {
       const hostConfig: { agent?: Record<string, unknown> } = {};
-      await hooks.config?.(hostConfig);
-      expect(hostConfig.agent?.explorer).toMatchObject({ model: 'test/slim' });
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      expect(registry.finalAgentConfig.explorer).toMatchObject({
+        model: 'test/slim',
+      });
       const switchModel = mock(async () => ({}));
       const observe = async (sessionID: string, agent: string) => {
         const output = { message: { agent } };
@@ -3035,9 +2807,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3062,9 +2833,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3091,9 +2861,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3121,9 +2890,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3154,9 +2922,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3187,9 +2954,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3220,7 +2986,7 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
+      finalizeHostRegistry(hooks, hostConfig);
       const runtime = RuntimeConfig.get(lastConfigDir as string);
 
       expect(runtime.hasModelSwitched('fixer')).toBe(false);
@@ -3247,7 +3013,7 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
+      finalizeHostRegistry(hooks, hostConfig);
       const runtime = RuntimeConfig.get(lastConfigDir as string);
 
       expect(runtime.hasModelSwitched('fixer')).toBe(true);
@@ -3315,7 +3081,7 @@ describe('plugin config model inheritance', () => {
       agents: { council: { displayName: 'PluginJudge' } },
     });
     try {
-      await hooks.config?.({
+      finalizeHostRegistry(hooks, {
         agent: { council: { displayName: 'HostJudge' } },
       });
       const prompt = 'Question without refs';
@@ -3344,7 +3110,7 @@ describe('plugin config model inheritance', () => {
     }
   });
 
-  test('config() keeps compaction exception after host council prompt override', async () => {
+  test('registry projection keeps compaction exception after host council prompt override', async () => {
     const hooks = await loadConfiguredPlugin({
       council: {
         presets: { default: { alpha: { model: 'test/councillor' } } },
@@ -3363,8 +3129,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3379,38 +3145,6 @@ describe('plugin config model inheritance', () => {
       expect(agents.ArchitectureCouncil?.prompt).toContain(
         'Always include ## Council Summary.',
       );
-    } finally {
-      await hooks.dispose?.();
-    }
-  });
-
-  test('config() writes the visible orchestrator display name as default_agent', async () => {
-    const hooks = await loadConfiguredPlugin({
-      council: {
-        presets: { default: { alpha: { model: 'test/councillor' } } },
-      },
-      agents: {
-        orchestrator: { displayName: 'EngineeringLead' },
-        council: { displayName: 'ArchitectureCouncil' },
-      },
-    });
-    const hostConfig: Record<string, unknown> = {};
-
-    try {
-      await hooks.config?.(hostConfig);
-
-      // The orchestrator's visible entry is keyed by its display name;
-      // canonical 'orchestrator' is only a hidden alias, so default_agent
-      // must target the display-name entry.
-      expect(hostConfig.default_agent).toBe('EngineeringLead');
-      const agents = hostConfig.agent as Record<
-        string,
-        Record<string, unknown>
-      >;
-      expect(agents.EngineeringLead?.hidden).toBeUndefined();
-      expect(agents.orchestrator?.hidden).toBe(true);
-      expect(agents.ArchitectureCouncil?.hidden).toBeUndefined();
-      expect(agents.council?.hidden).toBe(true);
     } finally {
       await hooks.dispose?.();
     }
@@ -3432,8 +3166,8 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-      const agents = hostConfig.agent as Record<
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
@@ -3452,7 +3186,7 @@ describe('plugin config model inheritance', () => {
     }
   });
 
-  test('repeated config hooks reproject the first owned registry snapshot', async () => {
+  test('registry finalization reprojects the first owned host snapshot', async () => {
     const hooks = await loadConfiguredPlugin({
       agents: { explorer: { model: ['plugin/first', 'plugin/next'] } },
     });
@@ -3469,24 +3203,23 @@ describe('plugin config model inheritance', () => {
     };
 
     try {
-      await hooks.config?.(hostConfig);
-      const firstProjection = structuredClone(hostConfig);
-      const changedAgents = hostConfig.agent as Record<string, unknown>;
-      changedAgents.foreign_agent = { model: 'foreign/current' };
-      const changedExplorer = changedAgents.explorer as Record<string, unknown>;
-      changedExplorer.model = 'host/replay';
-      changedExplorer.permission = {
-        read: 'deny',
-        replay_tool: 'allow',
+      const firstRegistry = finalizeHostRegistry(hooks, hostConfig);
+      const firstProjection = structuredClone(firstRegistry.finalAgentConfig);
+      hostConfig.agent = {
+        foreign_agent: { model: 'foreign/current' },
+        explorer: {
+          model: 'host/replay',
+          permission: { read: 'deny', replay_tool: 'allow' },
+        },
       };
-      const changedMcps = hostConfig.mcp as Record<string, unknown>;
-      changedMcps.foreign_current = { type: 'remote' };
-      await hooks.config?.(hostConfig);
-      const agents = hostConfig.agent as Record<
+      hostConfig.mcp = { foreign_current: { type: 'remote' } };
+      const registry = finalizeHostRegistry(hooks, hostConfig);
+      const agents = registry.finalAgentConfig as Record<
         string,
         Record<string, unknown>
       >;
-      expect(agents.foreign_agent).toEqual({ model: 'foreign/current' });
+      expect(registry).toBe(firstRegistry);
+      expect(agents).not.toHaveProperty('foreign_agent');
       expect(agents.explorer).toMatchObject({
         model: 'host/selected',
         prompt: 'host prompt',
@@ -3498,13 +3231,13 @@ describe('plugin config model inheritance', () => {
         },
       });
       expect(agents.explorer?.permission).not.toHaveProperty('replay_tool');
-      expect(agents.explorer).toEqual(
-        (firstProjection.agent as Record<string, unknown>).explorer,
-      );
-      expect(hostConfig.mcp).toMatchObject({
+      expect(agents.explorer).toEqual(firstProjection.explorer);
+      expect(registry.mcpConfig).toMatchObject({
         host_remote: { type: 'remote' },
-        foreign_current: { type: 'remote' },
       });
+      expect(registry.mcpConfig).toHaveProperty('context7');
+      expect(registry.mcpConfig).not.toHaveProperty('foreign_current');
+      expect(registry.managedMcpConfig).not.toHaveProperty('foreign_current');
     } finally {
       await hooks.dispose?.();
     }
@@ -3521,7 +3254,7 @@ describe('plugin config model inheritance', () => {
     let hooks = await loadConfiguredPlugin(config);
     const directory = lastConfigDir as string;
     try {
-      await hooks.config?.({
+      finalizeHostRegistry(hooks, {
         agent: { explorer: { model: 'provider/selected' } },
       });
       expect(RuntimeConfig.get(directory).hasModelSwitched('explorer')).toBe(
@@ -3530,7 +3263,7 @@ describe('plugin config model inheritance', () => {
       await hooks.dispose?.();
 
       hooks = await loadConfiguredPlugin(config, directory);
-      await hooks.config?.({
+      finalizeHostRegistry(hooks, {
         agent: { explorer: { model: 'provider/first' } },
       });
       expect(
@@ -3553,7 +3286,7 @@ describe('plugin config model inheritance', () => {
     let second: Awaited<ReturnType<typeof loadConfiguredPlugin>> | undefined;
     let reloaded: Awaited<ReturnType<typeof loadConfiguredPlugin>> | undefined;
     try {
-      await first.config?.({
+      finalizeHostRegistry(first, {
         agent: { explorer: { model: 'provider/selected' } },
       });
       const runtime = RuntimeConfig.get(directory);
@@ -3596,7 +3329,7 @@ describe('plugin config model inheritance', () => {
       'disableChain',
     );
     try {
-      await hooks.config?.({
+      finalizeHostRegistry(hooks, {
         agent: { explorer: { model: 'provider/selected' } },
       });
       expect(disableChain).not.toHaveBeenCalledWith('explorer');
@@ -3697,7 +3430,7 @@ describe('plugin foreground fallback host gating', () => {
       decision: { retry: true, delay: 2_000 },
     });
     try {
-      await hooks.config?.({ agent: {} });
+      finalizeHostRegistry(hooks, { agent: {} });
       await hooks['v2.session.retry']?.(retry() as never, switchModel as never);
       expect(switchModel).not.toHaveBeenCalled();
       await hooks['chat.message']?.(
@@ -3760,7 +3493,7 @@ describe('plugin foreground fallback host gating', () => {
     } as never);
 
     try {
-      await hooks.config?.({ agent: {} });
+      finalizeHostRegistry(hooks, { agent: {} });
       let sessionID = 'configured-reprobe';
       const fallback = () =>
         hooks['v2.session.retry']?.(
@@ -4406,7 +4139,7 @@ describe('plugin foreground fallback host gating', () => {
       );
       expect(switchModel).not.toHaveBeenCalled();
       expect(retryEvent.decision).toEqual({ retry: true, delay: 2_000 });
-      await hooks.config?.({ agent: {} });
+      finalizeHostRegistry(hooks, { agent: {} });
       const result = await hooks['v2.refreshProfiles']({ detached: true });
       if (!result.ok) throw new Error(result.reason);
       const delegate = (isAvailable: (model: { id: string }) => boolean) =>
@@ -4486,8 +4219,8 @@ describe('plugin command registration gating', () => {
     await writeConfig({ disabled_commands: ['deepwork'] });
     const hooks = await createHooks();
     try {
-      // Mirror the host order: the config hook registers commands before
-      // any command executes, so an enabled command is armed.
+      // Mirror native setup: prepareCommands registers commands before any
+      // command executes, so an enabled command is armed.
       (
         hooks as unknown as { registryBridge: RegistryFactoryBridge }
       ).registryBridge.prepareCommands({ agent: {}, mcp: {} });

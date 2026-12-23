@@ -7,8 +7,8 @@
  * a single session context hook (messages transform, chat.message tracking,
  * and interview + generic command marker dispatch), the native
  * `session.prompt` hook (once-per-admission chat.message fidelity), the
- * native `session.model.request` hook (v1 chat.headers — Copilot
- * initiator header), tool execute hooks, and the event stream. Required
+ * native `session.model.request` hook (Copilot initiator header), tool
+ * execute hooks, and the event stream. Required
  * hook registration failures fail setup loudly. Domain transforms
  * (agent/tool/mcp/command) stay independently try/catch-guarded.
  */
@@ -745,12 +745,11 @@ export type ChatHeaderSessionStates = Map<string, ChatHeaderSessionState>;
 
 /** Record the current trailing user message identity and whether it is an
  * internal-initiator admission (plugin-driven wake/fallback prompt). The
- * v1 chat.headers hook answered this per request by fetching the message's
- * parts; on v2 the marker is visible in-band — prompt `metadata` persisted
- * onto the transcript user message (spread onto the LLM Message envelope
- * the context event carries) or the admission tracker for synthetic
- * admissions — so no per-request transcript fetch is needed. Overwrites
- * per context event: each event is the current request's view. */
+ * marker is visible in-band — prompt `metadata` persisted onto the transcript
+ * user message (spread onto the LLM Message envelope the context event
+ * carries) or the admission tracker for synthetic admissions — so no
+ * per-request transcript fetch is needed. Overwrites per context event: each
+ * event is the current request's view. */
 export function observeChatHeaderState(
   states: ChatHeaderSessionStates,
   event: V2SessionContextEvent,
@@ -784,20 +783,16 @@ const MODEL_REQUEST_BEFORE_CONTEXT_WARNING =
 let modelRequestOrderingWarned = false;
 
 /**
- * v1 `chat.headers` → v2 `session.model.request` bridge.
+ * Native `session.model.request` header bridge.
  *
- * The v1 hook sets `x-initiator: agent` on GitHub Copilot provider requests
- * whose user message is an internal-initiator admission, so Copilot's
- * backend does not account plugin-driven turns (orchestrator wake prompts)
- * as user activity. v2 exposes the same transport-level surface via
- * `session.hook("model.request")` with a mutable `headers` record the host
- * merges into the outgoing HTTP request.
+ * Sets `x-initiator: agent` on GitHub Copilot provider requests whose user
+ * message is an internal-initiator admission, so Copilot's backend does not
+ * account plugin-driven turns (orchestrator wake prompts) as user activity.
+ * The host merges the mutable `headers` record into the outgoing HTTP
+ * request.
  *
- * Translation notes (deliberate deviations, both verified against the v2
- * host source):
- * - The v1 `model.api.npm === '@ai-sdk/github-copilot'` exclusion is not
- *   reproducible (v2 Model.Ref carries no npm package) and not desirable:
- *   v2's built-in Copilot provider hook leaves `x-initiator` unset exactly
+ * Native contract notes (verified against the v2 host source):
+ * - v2's built-in Copilot provider hook leaves `x-initiator` unset exactly
  *   for primary requests in root sessions, and the native fetch layer only
  *   escalates (`x-initiator` pre-set to `agent` is honored, never reset to
  *   `user`) — so this bridge composes with the built-in instead of
@@ -806,7 +801,7 @@ let modelRequestOrderingWarned = false;
  *   Copilot hook already marks those (`conversation-background` /
  *   `conversation-compaction` → `x-initiator: agent`).
  * - The decision constants and provider gate come from
- *   `src/hooks/chat-headers.ts` so both hosts stamp the same header.
+ *   `src/hooks/chat-headers.ts`.
  * - Escalation-only writes: an already-present `x-initiator: agent`
  *   (e.g. set by the built-in or another plugin hook) is never rewritten,
  *   mirroring the upstream fetch-layer contract.
@@ -1949,9 +1944,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       };
       switchModel = pluginInput.experimental_v2?.switchModel;
       log('[v2] calling OhMyOpenCodeLite...');
-      v1Hooks = (await OhMyOpenCodeLite(
-        pluginInput as never,
-      )) as unknown as Record<string, unknown>;
+      v1Hooks = await OhMyOpenCodeLite(pluginInput);
       registryBridge = v1Hooks.registryBridge as RegistryFactoryBridge;
       log('[v2] v1 factory initialized', {
         agents: Object.keys((v1Hooks as { agent?: object }).agent ?? {}).length,
@@ -2559,22 +2552,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         >;
         const toolEntries = Object.entries(tools);
         if (toolEntries.length > 0) {
-          // Use the schema creator's converter to preserve its metadata.
-          const zod = (await import('@opencode-ai/plugin')).tool.schema;
-          const schemaFor = (def: Record<string, unknown>): unknown => {
-            const args = def.args;
-            if (!args || typeof args !== 'object') {
-              return { type: 'object', properties: {} };
-            }
-            try {
-              return zod.toJSONSchema(
-                zod.object(args as Parameters<typeof zod.object>[0]),
-              );
-            } catch {
-              /* fall through */
-            }
-            return { type: 'object', properties: {} };
-          };
+          const { toolInputSchema } = await import('./tool-schema');
 
           const reg = await ctx.tool.transform((draft) => {
             for (const [name, def] of toolEntries) {
@@ -2588,7 +2566,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     name,
                     def,
                     directory,
-                    schemaFor(def),
+                    toolInputSchema(def.args),
                     ctx.permission,
                     name === 'ast_grep_search' || name === 'ast_grep_replace'
                       ? ctx.session
@@ -2807,10 +2785,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       const chatMessage = v1Hooks['chat.message'] as
         | ((i: V1ChatMessageInput, o: unknown) => Promise<void>)
         | undefined;
-      const chatHeadersHook = v1Hooks['chat.headers'] as
-        | ((i: unknown, o: unknown) => Promise<void>)
-        | undefined;
-      // v1 chat.headers marker state, learned from the context events
+      const chatHeadersEnabled = v1Hooks['v2.chatHeadersEnabled'] === true;
+      // Native internal-initiator state, learned from the context events
       // handled below and consumed by the model.request bridge registered
       // after this block. Intentionally NOT cleared on session.deleted /
       // dispose: entries are bounded (FIFO prune), matched by exact
@@ -2818,7 +2794,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // fabricate a marking (a marking requires the session's CURRENT
       // trailing user message id to match). Clearing would only add a
       // churn path keyed on events this bridge does not otherwise need.
-      const chatHeaderStates = chatHeadersHook
+      const chatHeaderStates = chatHeadersEnabled
         ? new Map<string, ChatHeaderSessionState>()
         : undefined;
 
@@ -3185,10 +3161,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           disposers.push(() => reg.dispose());
         }
 
-        // v1 chat.headers → v2 session.model.request (per-provider-request
-        // HTTP headers; registered unconditionally when the v1
-        // hook exists — a failure fails setup rather than silently skipping
-        // the Copilot initiator header).
+        // Native per-provider-request HTTP headers. The explicit factory
+        // gate owns header state and registration; a registration failure
+        // fails setup rather than silently skipping the Copilot header.
         if (chatHeaderStates || registryBridge.hasSelectedMarketplaceAgents) {
           const headers = chatHeaderStates
             ? createChatHeadersBridge(chatHeaderStates)

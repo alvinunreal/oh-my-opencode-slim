@@ -348,12 +348,12 @@ describe('createChatHeadersBridge', () => {
   });
 });
 
-describe('chat.headers context wiring', () => {
+describe('native chat-header context wiring', () => {
   beforeEach(() => {
     __resetInternalAdmissionsForTesting();
   });
 
-  test('the merged context handler invokes the chat.headers observer', async () => {
+  test('the merged context handler invokes the native header observer', async () => {
     const seen: string[] = [];
     const handler = createSessionContextHandler({
       interviewHandleContext: async () => {},

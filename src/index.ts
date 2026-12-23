@@ -1,12 +1,9 @@
-import { isDeepStrictEqual } from 'node:util';
-import type { Hooks, Plugin, ToolDefinition } from '@opencode-ai/plugin';
 import {
   type AgentModelProjection,
   type AgentRuntimeProfiles,
   createAgentInferenceViews,
   createAgents,
   getAgentConfigsFromDefinitions,
-  isSubagent,
   mergeHostAgentConfigs,
   projectAgentRuntimeState,
 } from './agents';
@@ -23,7 +20,6 @@ import { deepMerge, type loadPluginConfig, type Preset } from './config';
 import { DEFAULT_AGENT_MCPS } from './config/agent-mcps';
 import {
   AGENT_ALIASES,
-  BUILTIN_OPENCODE_SUBAGENTS_TO_DISABLE,
   DEFAULT_MAX_SESSION_METADATA_ENTRIES,
   TOAST_DURATION_MS,
 } from './config/constants';
@@ -42,7 +38,6 @@ import {
 import type { createAbsolutePathRescueHook } from './hooks/absolute-path-rescue';
 import type { createApplyPatchHook } from './hooks/apply-patch';
 import type { createCacheMonitorHook } from './hooks/cache-monitor';
-import type { createChatHeadersHook } from './hooks/chat-headers';
 import { isCommandEnabled } from './hooks/command-hook-utils';
 import type { createCouncilInjectHook } from './hooks/council-inject';
 import type { createCouncilSeatHook } from './hooks/council-seats';
@@ -60,14 +55,15 @@ import type { ToolLoopGuardHook } from './hooks/tool-loop-guard/hook';
 import type { MessageWithParts } from './hooks/types';
 import type { collapseInterviewHistory } from './interview/history';
 import type { createInterviewService } from './interview/service';
-import { retryMarketplaceLeases } from './marketplace/lease';
 import type { MarketplaceRegistryImplementation } from './marketplace/registry-runtime';
 import type { MarketplaceService } from './marketplace/service';
 import { missingMarketplaceDependencies } from './marketplace/skills';
 import { resolveDesiredMarketplacePackageIds } from './marketplace/status';
-import { createBuiltinMcps, getOverriddenBuiltinMcpKeys } from './mcp';
+import { createBuiltinMcps } from './mcp';
+import type { Hooks, Plugin } from './plugin-contract';
 import type { createAcpRunTool } from './tools/acp-run';
 import type { createWebfetchTool } from './tools/smartfetch';
+import type { ToolDefinition } from './tools/types';
 import {
   normalizeAgentName,
   resolveRuntimeAgentName,
@@ -233,8 +229,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   let startupConfigSnapshot: PluginConfigSnapshot;
   let runtime: RuntimeConfig;
   let sidebarState: typeof import('./tui-state') | undefined;
-  // Per-generation image capability cache; the config hook drops the
-  // cached promise on config changes and each factory run starts fresh.
+  // Image capability observations are cached only for this generation.
   let imageRelay:
     | (typeof import('./hooks/image-hook') &
         typeof import('./utils/model-image-capability'))
@@ -263,11 +258,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   > = {};
   let registryRetired = false;
   let mcps: ReturnType<typeof createBuiltinMcps>;
-  // MCP entries this hook itself injected on the previous config() pass.
-  // A re-invoked config() can hand back the object we already mutated
-  // (built-ins merged in); without this, those built-ins would be misread
-  // as user-authored and pruned from the live export (issue #1290).
-  let injectedMcps: Record<string, unknown> = {};
 
   let instanceDisposed = false;
   let companionStartupAbort: AbortController | undefined;
@@ -434,7 +424,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   // returned hooks object can gate v2-only surfaces (retry registration).
   let fallbackRetryHookEnabled = false;
 
-  let chatHeadersHook: ReturnType<typeof createChatHeadersHook> | undefined;
+  let chatHeadersEnabled = false;
   let foregroundFallback: ForegroundFallbackManager | undefined;
   let foregroundFallbackChains: Record<string, ModelChainEntry[]> = {};
   let sessionTeamFor:
@@ -670,13 +660,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       }
     }
 
-    // disabled_hooks: "chat-headers" keeps the hook unregistered on both
-    // hosts — the v2 bridge reads v1Hooks['chat.headers'] and skips the
-    // model.request registration when the key is absent.
-    if (!runtime.disabledHooks.has('chat-headers')) {
-      const { createChatHeadersHook } = await import('./hooks/chat-headers');
-      chatHeadersHook = createChatHeadersHook(ctx);
-    }
+    chatHeadersEnabled = !runtime.disabledHooks.has('chat-headers');
 
     // Host retries switch models in place. Keep the retry hook registered
     // when the feature is off at startup so a session preset can enable it.
@@ -1716,6 +1700,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     fallbackService: foregroundFallback,
     'v2.hasPromptTags': Boolean(phaseReminder || councilInject || deepworkGoal),
     'v2.hasCouncilInject': Boolean(councilInject),
+    'v2.chatHeadersEnabled': chatHeadersEnabled,
     'v2.session.retry': fallbackRetryHookEnabled
       ? foregroundFallback?.handleV2Retry.bind(foregroundFallback)
       : undefined,
@@ -1735,147 +1720,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     tool: tools,
 
     mcp: mcps,
-
-    config: async (opencodeConfig: Record<string, unknown>) => {
-      // Host config may change model capability declarations; drop the
-      // cached capability catalog so the next lookup re-resolves it.
-      if (imageCapabilityCache) imageCapabilityCache.promise = undefined;
-      const preMutationHostSnapshot = resolvedAgentRegistry
-        ? undefined
-        : (structuredClone(opencodeConfig) as RegistryHostSnapshot);
-      if (preMutationHostSnapshot) {
-        latestHostSnapshot = preMutationHostSnapshot;
-        hostSnapshotProvenance = 'clean';
-        RuntimeConfig.get(ctx.directory).captureHostConfig(
-          preMutationHostSnapshot,
-        );
-      }
-      // Force default_agent to the orchestrator's visible entry when unset,
-      // and also when the user pointed it at an omos subagent name (opencode
-      // rejects subagent names as default_agent with "default agent must be a
-      // primary agent"). With a display name, the canonical 'orchestrator'
-      // registration is a hidden alias, so default to its visible entry.
-      // Other values (opencode's built-in 'build'/'plan', or a user-defined
-      // primary agent) are respected. This guards against promptAsync calls
-      // that omit the `agent` field from falling back to 'build' when the
-      // orchestrator agent is temporarily unresolved.
-      if (runtime.setDefaultAgent && agents.orchestrator) {
-        const existing = (opencodeConfig as { default_agent?: string })
-          .default_agent;
-        if (!existing || isSubagent(existing)) {
-          const orchestratorAlias = agents.orchestrator as
-            | {
-                displayName?: string;
-                hidden?: boolean;
-              }
-            | undefined;
-          (opencodeConfig as { default_agent?: string }).default_agent =
-            orchestratorAlias?.hidden && orchestratorAlias.displayName
-              ? normalizeAgentName(orchestratorAlias.displayName)
-              : 'orchestrator';
-        }
-      }
-
-      // Finalize one generation-local registry from this real, pre-mutation
-      // host snapshot. All later projections are clones of that frozen result.
-      if (!resolvedAgentRegistry) {
-        if (!preMutationHostSnapshot) {
-          throw new Error(
-            'Missing pre-mutation host snapshot for registry finalization',
-          );
-        }
-        await retryMarketplaceLeases(
-          () => registryBridge.finalize(preMutationHostSnapshot, {}),
-          marketplaceLeaseAbort.signal,
-        );
-      }
-      const registry = registryBridge.requireRegistry();
-
-      // Refresh consumers that retain the startup SDK record, while keeping
-      // the registry's authoritative snapshot immutable.
-      const projectedAgents = registry.getSdkAgentProjection();
-      for (const key of Object.keys(agents)) delete agents[key];
-      Object.assign(agents, projectedAgents);
-      const currentAgentConfig =
-        opencodeConfig.agent && typeof opencodeConfig.agent === 'object'
-          ? (opencodeConfig.agent as Record<string, unknown>)
-          : {};
-      opencodeConfig.agent = {
-        ...currentAgentConfig,
-        ...structuredClone(registry.managedAgentConfig),
-      };
-      // #1582: disable OpenCode's built-in subagents at runtime so slim's
-      // agents are the only delegation targets, even without the installer.
-      // A user-declared entry owns its key and is left untouched; an entry
-      // that is exactly our injected shape is re-asserted, so a host that
-      // hands the mutated object back can't out-stare a later user edit
-      // (same class as the injectedMcps filter below).
-      if (runtime.featureGates.replaceBuiltinSubagents) {
-        const mergedAgentConfig = opencodeConfig.agent as Record<
-          string,
-          unknown
-        >;
-        for (const name of BUILTIN_OPENCODE_SUBAGENTS_TO_DISABLE) {
-          const existing = mergedAgentConfig[name];
-          if (
-            existing !== undefined &&
-            !isDeepStrictEqual(existing, { disable: true })
-          )
-            continue;
-          mergedAgentConfig[name] = { disable: true };
-        }
-      }
-      const currentMcpConfig =
-        opencodeConfig.mcp && typeof opencodeConfig.mcp === 'object'
-          ? (opencodeConfig.mcp as Record<string, unknown>)
-          : {};
-      // Drop entries this hook injected on a previous pass: a re-invoked
-      // config() may receive back the object we already mutated, and our
-      // own built-ins must not be mistaken for user-authored entries.
-      const hostMcpConfig = Object.fromEntries(
-        Object.entries(currentMcpConfig).filter(
-          ([name, value]) =>
-            !Object.hasOwn(injectedMcps, name) ||
-            !isDeepStrictEqual(injectedMcps[name], value),
-        ),
-      );
-      // User-authored MCP entries own their key (issue #1290): reconcile
-      // the live export from the built-in set (not a one-way prune) so a
-      // removed override comes back on the next registration.
-      // Merge user-wins for opencodeConfig.mcp: built-ins only fill keys
-      // the user did not set.
-      const effectiveMcps: Record<string, unknown> = structuredClone(
-        registry.managedMcpConfig,
-      );
-      for (const name of getOverriddenBuiltinMcpKeys(
-        effectiveMcps,
-        hostMcpConfig,
-      )) {
-        delete effectiveMcps[name];
-      }
-      for (const key of Object.keys(mcps)) delete mcps[key];
-      Object.assign(mcps, effectiveMcps);
-      opencodeConfig.mcp = { ...effectiveMcps, ...hostMcpConfig };
-      injectedMcps = effectiveMcps;
-      if (runtime.sidebarEnabled) {
-        sidebarState?.recordTuiAgentModels(
-          {
-            agentModels: registry.tuiAgentModels,
-            agentVariants: registry.tuiAgentVariants,
-            agentDisplayNames: sidebarState?.collectAgentDisplayNames(
-              registry.identities,
-            ),
-            agentColors: sidebarState?.collectAgentColors(
-              registry.finalAgentConfig,
-              registry.agentNames,
-            ),
-          },
-          ctx.directory,
-        );
-      }
-
-      registryBridge.prepareCommands(opencodeConfig);
-    },
 
     event: (input) =>
       batchEvent(async () => {
@@ -2179,10 +2023,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           }
         : undefined,
 
-    ...(chatHeadersHook
-      ? { 'chat.headers': chatHeadersHook['chat.headers'] }
-      : {}),
-
     // Track which agent each session uses (needed for serve-mode prompt
     // injection)
     'chat.message':
@@ -2192,7 +2032,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       toolLoopGuard ||
       deepworkGoal ||
       runtime.featureGates.presetRouting ||
-      chatHeadersHook
+      chatHeadersEnabled
         ? async (
             input: {
               sessionID: string;
@@ -2510,6 +2350,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     fallbackService?: ForegroundFallbackService;
     'v2.hasPromptTags': boolean;
     'v2.hasCouncilInject': boolean;
+    'v2.chatHeadersEnabled': boolean;
     'v2.refreshProfiles': typeof refreshProfilesFromDisk;
     'v2.resolveDelegatedModel': typeof resolveV2DelegatedModel;
     'v2.setSessionTeamResolver': (resolver: typeof sessionTeamFor) => void;

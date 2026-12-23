@@ -73,7 +73,7 @@ an eager config dependency: package-ID validation comes from `id-schema.ts`.
 
 4. Runtime Phase
    ├─ RuntimeConfig seeded with deep-frozen plugin config snapshot
-   ├─ captureHostConfig() snapshots the host opencode.json BEFORE the config hook mutates it
+   ├─ captureHostConfig() snapshots the host opencode.json before the registry projects plugin config
    └─ Derived getters (agents, modelArrays, disabled*, presets) computed on demand
 ```
 
@@ -156,7 +156,7 @@ This allows consumers to import directly from `src/config` rather than individua
 - `RuntimeConfig.init(directory, pluginConfig)`: Seed the per-directory singleton with a deep-frozen plugin config snapshot
 - `RuntimeConfig.get(directory)`: Get (lazily creating) the singleton for a directory
 - `RuntimeConfig.reset(directory)`: Clear the singleton for a directory
-- `RuntimeConfig.captureHostConfig(opencodeConfig)`: Capture host-side config before the config hook mutates it
+- `RuntimeConfig.captureHostConfig(opencodeConfig)`: Capture the native host snapshot before registry projection
 - `setRuntimePreset(name)` / `getRuntimePreset()`: Runtime preset override (stale names clear it)
 - Derived getters: `plugin`, `preset`, `featureGates`, `agents()`, `agent(name)`, `disabledAgents`, `disabledTools`, `disabledHooks`, `disabledCommands`, `customAgentNames`, `imageRouting`, `multiplexer`, `backgroundJobs` (incl. `orchestratorWake`), `fallback`, `acpAgents`, `companion`, `council`, `updateCheckerEnabled`, `stripOrchestratorModel`, `setDefaultAgent`, `compactSidebar`, `modelArrays` (incl. councillor chains), `runtimeChains`, `primaryModel`, `smallModel()`, `hostAgent(name)`
 

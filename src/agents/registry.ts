@@ -1,4 +1,3 @@
-import type { AgentConfig as SDKAgentConfig } from '@opencode-ai/sdk/v2';
 import { getSkillPermissionsForAgent } from '../cli/skills';
 import {
   AGENT_ALIASES,
@@ -36,6 +35,7 @@ import {
   resolveAgentInference,
 } from './index';
 import { type AgentDefinition, resolvePrompt } from './orchestrator';
+import type { AgentConfig as SDKAgentConfig } from './types';
 
 export interface ResolvedAgentRegistry {
   readonly agentNames: readonly string[];

@@ -1,4 +1,4 @@
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../plugin-contract';
 import {
   attributeHostRoundToTranscript,
   type CurrentRoundClassification,
@@ -53,7 +53,8 @@ export async function verifyUntrackedOwnership(
 ) {
   if (!SESSION_ID_PATTERN.test(identity)) return { kind: 'not-a-session' };
   const client = getClient(options.input);
-  if (typeof client.session?.get !== 'function') {
+  const get = client.session?.get;
+  if (typeof get !== 'function') {
     return { kind: 'no-session-get' };
   }
   const readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
@@ -61,7 +62,7 @@ export async function verifyUntrackedOwnership(
   try {
     const response = await boundedRead(
       (signal) =>
-        client.session.get({
+        get.call(client.session, {
           path: { id: identity },
           query: { directory: options.input.directory },
           signal,

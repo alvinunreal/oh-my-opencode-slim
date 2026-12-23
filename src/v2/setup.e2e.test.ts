@@ -761,7 +761,7 @@ describe('createV2Setup e2e', () => {
     expect(calls.disposed.length).toBeGreaterThan(0);
   }, 20_000);
 
-  test('registered tool schemas preserve SDK argument descriptions and constraints', async () => {
+  test('registered tool schemas preserve argument descriptions and constraints', async () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
     const cleanup = await createV2Setup()(ctx);
     try {
@@ -6608,17 +6608,18 @@ describe('createV2Setup e2e', () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
     const cleanup = await createV2Setup()(ctx);
 
-    // The v1 chat.headers key is absent, so the v2 bridge skips both the
-    // marker observer and the model.request registration; the rest of the
-    // session hooks still register.
+    // The explicit header gate is off, so the bridge skips both the marker
+    // observer and the model.request registration; the rest of the session
+    // hooks still register.
     expect(calls.hooks).not.toContain('session:model.request');
     expect(calls.hooks).toContain('session:context');
     expect(calls.hooks).toContain('session:prompt');
 
     await cleanup();
 
-    // Control: the default config registers the model.request bridge, so
-    // the absence above is the gate and not a dead registration path.
+    // Control: the default config enables the header gate and registers the
+    // model.request bridge, so the absence above is the gate and not a dead
+    // registration path.
     await Bun.write(
       path.join(projectDir, '.opencode', 'oh-my-opencode-slim.json'),
       JSON.stringify({ companion: { enabled: false } }),
@@ -6627,6 +6628,50 @@ describe('createV2Setup e2e', () => {
     const controlCleanup = await createV2Setup()(control.ctx);
     expect(control.calls.hooks).toContain('session:model.request');
     await controlCleanup();
+  }, 20_000);
+
+  test('native model-request header bridge uses context state without reading messages', async () => {
+    const { ctx, calls } = makeMockV2Context(projectDir);
+    let messageReads = 0;
+    (ctx.session as unknown as { message: () => Promise<never> }).message =
+      async () => {
+        messageReads += 1;
+        throw new Error('session.message must not be read');
+      };
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const sessionID = 'ses_native_header';
+      await calls.contextHookCb?.({
+        sessionID,
+        agent: 'orchestrator',
+        model: {},
+        system: [],
+        tools: {},
+        messages: [
+          {
+            id: 'msg_internal',
+            role: 'user',
+            content: [{ type: 'text', text: 'wake' }],
+            metadata: {
+              'oh-my-opencode-slim.internalInitiator': true,
+            },
+          },
+        ],
+      });
+      const request = {
+        sessionID,
+        agent: 'orchestrator',
+        model: { providerID: 'github-copilot', id: 'test-model' },
+        kind: 'primary',
+        headers: {} as Record<string, string>,
+      };
+      await calls.modelRequestHookCb?.(request);
+
+      expect(request.headers['x-initiator']).toBe('agent');
+      expect(messageReads).toBe(0);
+    } finally {
+      await cleanup();
+    }
   }, 20_000);
 
   test('host rejecting the model.request hook name fails setup loudly', async () => {
