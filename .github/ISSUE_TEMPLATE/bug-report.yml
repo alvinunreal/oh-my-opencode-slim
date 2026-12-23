@@ -40,8 +40,8 @@ body:
   - type: textarea
     id: config
     attributes:
-      label: oh-my-opencode.json
-      description: Paste your oh-my-opencode.json config.
+      label: oh-my-opencode-slim.json
+      description: Paste your oh-my-opencode-slim.json config.
       render: jsonc
     validations:
       required: false

@@ -229,15 +229,13 @@ aggregates interviews from **all** OpenCode sessions on the machine:
 
 ```jsonc
 {
-  "oh-my-opencode-slim": {
-    "interview": {
-      "maxQuestions": 2,
-      "outputFolder": "interview",
-      "autoOpenBrowser": true,
-      "port": 0,
-      "dashboard": false,
-      "printState": false
-    }
+  "interview": {
+    "maxQuestions": 2,
+    "outputFolder": "interview",
+    "autoOpenBrowser": true,
+    "port": 0,
+    "dashboard": false,
+    "printState": false
   }
 }
 ```
