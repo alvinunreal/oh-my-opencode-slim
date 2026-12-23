@@ -3,6 +3,15 @@ import { classifyOpenCodeVersion } from '../config/opencode-version';
 
 const VERSION_COMMAND_TIMEOUT_MS = 2000;
 
+/**
+ * Pick the line of `where` that can be started: not the extensionless npm
+ * wrapper, which is a shell script, and not a .ps1, which cmd.exe opens in the
+ * associated program instead of running it.
+ */
+export function selectWindowsExecutable(lines: string[]): string | null {
+  return lines.find((line) => /\.(cmd|exe|bat)$/i.test(line)) ?? null;
+}
+
 function resolvePathCommand(
   command: string,
   environment: NodeJS.ProcessEnv = process.env,
@@ -33,14 +42,7 @@ function resolvePathCommand(
       return null;
     }
 
-    // On Windows, prefer executable shims (.cmd, .exe, .bat) over the
-    // extensionless npm wrapper that Node cannot spawn directly.
-    if (isWindows) {
-      const executable = lines.find((line) => /\.(cmd|exe|bat)$/i.test(line));
-      return executable ?? lines[0];
-    }
-
-    return lines[0];
+    return isWindows ? selectWindowsExecutable(lines) : lines[0];
   } catch {
     return null;
   }
@@ -115,8 +117,13 @@ function getOpenCodePaths(
 export function findOpenCode(
   environment: NodeJS.ProcessEnv = process.env,
 ): { path: string; version: string } | null {
+  // With .PS1 in PATHEXT, `where` and cmd.exe would find opencode.ps1 as well.
+  const env =
+    process.platform === 'win32'
+      ? { ...environment, PATHEXT: '.COM;.EXE;.BAT;.CMD' }
+      : environment;
   const paths = [
-    resolvePathCommand('opencode', environment) ?? 'opencode',
+    resolvePathCommand('opencode', env) ?? 'opencode',
     ...getOpenCodePaths(environment),
   ];
   let unsupported: { path: string; version: string } | undefined;
@@ -129,7 +136,7 @@ export function findOpenCode(
       const result = spawnSync(shell ? `"${path}"` : path, ['--version'], {
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: environment,
+        env,
         shell,
         timeout: VERSION_COMMAND_TIMEOUT_MS,
       });

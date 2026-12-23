@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findOpenCode } from './system';
+import { findOpenCode, selectWindowsExecutable } from './system';
 
 test('finds and identifies OpenCode in ~/.opencode/bin', () => {
   const dir = mkdtempSync(join(tmpdir(), 'opencode-system-test-'));
@@ -67,6 +67,14 @@ test('prefers an unknown preview on PATH over another supported host', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('never picks the npm files that cmd.exe cannot run', () => {
+  const shim = 'C:\\Users\\First Last\\AppData\\Roaming\\npm\\opencode';
+  expect(selectWindowsExecutable([shim, `${shim}.ps1`])).toBeNull();
+  expect(selectWindowsExecutable([shim, `${shim}.ps1`, `${shim}.cmd`])).toBe(
+    `${shim}.cmd`,
+  );
 });
 
 test.skipIf(process.platform !== 'win32')(
