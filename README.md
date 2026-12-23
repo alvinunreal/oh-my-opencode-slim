@@ -819,7 +819,7 @@ Use this section as a map: start with installation, then jump to features, confi
   <p><sub>Every merged contribution leaves a mark on the realm.</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
-[![All Contributors](https://img.shields.io/badge/all_contributors-165-orange.svg?style=flat-square)](#contributors-)
+[![All Contributors](https://img.shields.io/badge/all_contributors-166-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>
 
@@ -1050,6 +1050,7 @@ Use this section as a map: start with installation, then jump to features, confi
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/lumpenop"><img src="https://avatars.githubusercontent.com/u/68418005?v=4?s=100" width="100px;" alt="LUMPEN"/><br /><sub><b>LUMPEN</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=lumpenop" title="Code">💻</a></td>
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/tannn86"><img src="https://avatars.githubusercontent.com/u/164230068?v=4?s=100" width="100px;" alt="Nguyen Ngoc Tan"/><br /><sub><b>Nguyen Ngoc Tan</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=tannn86" title="Code">💻</a></td>
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/tumbledseea"><img src="https://avatars.githubusercontent.com/u/121598879?v=4?s=100" width="100px;" alt="Zhang Jing Bin"/><br /><sub><b>Zhang Jing Bin</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=tumbledseea" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/alper-dev"><img src="https://avatars.githubusercontent.com/u/137002618?v=4?s=100" width="100px;" alt="Alper"/><br /><sub><b>Alper</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=alper-dev" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

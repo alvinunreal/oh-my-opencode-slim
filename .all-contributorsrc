@@ -1496,6 +1496,15 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "alper-dev",
+      "name": "Alper",
+      "avatar_url": "https://avatars.githubusercontent.com/u/137002618?v=4",
+      "profile": "https://github.com/alper-dev",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"
