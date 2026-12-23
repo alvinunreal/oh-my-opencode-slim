@@ -44,3 +44,38 @@ test('truncated previews keep available snippets without claiming full totals', 
   expect(output).toContain('replacement and file totals unavailable');
   expect(output).not.toContain('1 replacements in 1 files');
 });
+
+test('renders empty replacement strings distinctly from missing replacements', () => {
+  const baseMatch = {
+    file: 'repro.js',
+    range: {
+      byteOffset: { start: 0, end: 13 },
+      start: { line: 0, column: 0 },
+      end: { line: 0, column: 13 },
+    },
+    lines: 'console.log();',
+    text: 'console.log();',
+    language: 'javascript',
+  };
+
+  const emptyOutput = formatReplaceResult(
+    {
+      matches: [{ ...baseMatch, replacement: '' }],
+      totalMatches: 1,
+      truncated: false,
+    },
+    true,
+  );
+  expect(emptyOutput).toContain('"console.log();" → ""');
+  expect(emptyOutput).not.toContain('[no replacement]');
+
+  const missingOutput = formatReplaceResult(
+    {
+      matches: [baseMatch],
+      totalMatches: 1,
+      truncated: false,
+    },
+    true,
+  );
+  expect(missingOutput).toContain('"console.log();" → "[no replacement]"');
+});
