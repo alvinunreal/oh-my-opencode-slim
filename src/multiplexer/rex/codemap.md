@@ -9,9 +9,10 @@ busy rebuilds and reconciliation; Rex adds no parallel lifecycle.
 ## Design
 
 - `RexMultiplexer` in `index.ts` implements `Multiplexer`.
-- Both trimmed `REX_SESSION` and `REX_BLOCK` are required. Auto detection
+- A trimmed `REX_BLOCK` is required. Auto detection
   follows cmux-tui/tmux/Zellij/Herdr and precedes kitty/WezTerm/Orca.
-- Split explicitly targets that session and parent block, with
+- Split explicitly targets the parent block — a full block ID names the
+  session that holds it — with
   `--focus=false`, `--cwd`, `--label`, `--json`, `--split` and `--ratio`.
   `--shell=none --` launches the shared shell argv without Rex adding another
   shell. CLI calls use `--autostart=false --timeout 5s`.
