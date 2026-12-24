@@ -71,6 +71,38 @@ Slim. Message transforms use a request-local view of valid/user messages,
 rebuilt after structural edits, preserving phase/council anchors and the
 trailing goal pointer byte-for-byte.
 
+## Image lookup and replay
+
+Auto image routing bounds its host model-catalog lookup to 2 seconds. Concurrent
+and later requests share one bounded promise per plugin generation or config
+reset, including failed or timed-out results. Those results mean unknown, not
+`false`. Image routing keeps that unknown until a fresh generation or config
+reset so a late lookup cannot change historical relay text between requests.
+The separate catalog-existence lookup used for saved model pins retries after
+failed, timed-out, empty or unparseable reads. An older unknown result clears
+only its own cache slot and cannot evict a newer lookup. Native live-profile
+refresh resets the pin cache, not the image-routing decision.
+
+Freshly replayed historical images still decode and hash on every request. Their
+content-addressed workspace files remain the durable deduplication memo; no
+historical decode cache or second image ledger is added. For `H` warm regular-file
+candidates, the candidate-path checks shrink from the source-derived baseline of
+`2H` `lstat` calls plus `H` existence checks to `H` `lstat` calls and no existence
+checks or writes. The focused regression warms four historical images and checks
+these candidate-filtered counts across three fresh replays with later turns,
+including byte-identical historical transformations. Parent/session symlink
+guards and `.gitignore` checks still run; filenames, digests and nudges are
+unchanged. Hard candidate-metadata errors leave the image inline without writing
+or unlinking an indeterminate path; exclusive-create races still advance the
+bounded collision suffix. This is a narrow filesystem-operation reduction, not a reduction in
+the `H` decodes/hashes per replay or an end-to-end latency claim.
+
+Native media storage does not replace this persistence on default OpenCode
+2.6.0+ releases: `media_blob` is enabled by default only in dev/local builds, and
+the context hook receives inline Media without a structured exact
+attachment-to-path map. Slim does not infer paths from neighboring text or enable
+host flags to obtain them. Native media reuse is not claimed here.
+
 ## Optional implementations
 
 The server entry keeps shared coordination in small leaf modules. Optional
@@ -155,7 +187,9 @@ snapshot batches.
 ## Verification
 
 Focused tests count reads/derivations and exercise file replacement, malformed
-configuration, admission identity, event selection and publication. Prompt
+configuration, admission identity, event selection and publication. Image tests
+use deterministic timers for bounded catalog lookup and count candidate-path
+filesystem calls on fresh warm-history replays. Prompt
 snapshots and prefix-stability properties guard model-facing bytes. Build and
 packed-artifact checks cover lazy imports. `bun run verify:optional-loading`
 runs the built server entry in fresh processes, comparing evaluated module

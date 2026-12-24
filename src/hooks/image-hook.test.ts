@@ -380,6 +380,157 @@ describe('processImageAttachments routing', () => {
     expect(nudgeText(message)).toContain(suffixed);
   });
 
+  it('advances to a suffix when an exclusive create races a missing-candidate lstat', async () => {
+    const { workDir, saveDir } = makeTestDir('eexist-race');
+    const sessionDir = path.join(saveDir, 's1');
+    mkdirSync(sessionDir, { recursive: true });
+    const original = Buffer.from('original-media');
+    const occupied = path.join(sessionDir, IMG_CONTENT_NAME);
+    writeFileSync(occupied, original);
+    const fs = await import('node:fs');
+    const originalLstat = fs.lstatSync;
+    const lstat = spyOn(fs, 'lstatSync').mockImplementation(((
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      // Simulate a file appearing between this lstat and the exclusive create.
+      if (String(target) === occupied) return undefined;
+      return (originalLstat as (...args: unknown[]) => unknown)(
+        target,
+        ...rest,
+      );
+    }) as never);
+    try {
+      const message = makeUserMsg([IMG]);
+      processAuto([message], workDir);
+
+      expect(readFileSync(occupied)).toEqual(original);
+      const suffixed = path.join(sessionDir, `image-${IMG_HASH}-1.png`);
+      expect(readFileSync(suffixed)).toEqual(IMG_BYTES);
+      expect(imagePartCount(message)).toBe(0);
+      expect(nudgeText(message)).toContain(suffixed);
+    } finally {
+      lstat.mockRestore();
+    }
+  });
+
+  it('caps collision attempts at 1000 distinct names and retains the original image', async () => {
+    const { workDir, saveDir } = makeTestDir('collision-cap');
+    const sessionDir = path.join(saveDir, 's1');
+    mkdirSync(sessionDir, { recursive: true });
+    const fs = await import('node:fs');
+    const originalLstat = fs.lstatSync;
+    const checked: string[] = [];
+    const nonFile = {
+      isFile: () => false,
+      isSymbolicLink: () => false,
+      isDirectory: () => true,
+    } as unknown as ReturnType<typeof fs.lstatSync>;
+    const lstat = spyOn(fs, 'lstatSync').mockImplementation(((
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      const value = String(target);
+      if (path.dirname(value) === sessionDir) {
+        checked.push(path.basename(value));
+        return nonFile;
+      }
+      return (originalLstat as (...args: unknown[]) => unknown)(
+        target,
+        ...rest,
+      );
+    }) as never);
+    const write = spyOn(fs, 'writeFileSync');
+    const logs: string[] = [];
+    try {
+      const message = makeUserMsg([IMG]);
+      processImageAttachments({
+        messages: [message],
+        workDir,
+        ...AUTO,
+        log: (entry) => logs.push(entry),
+      });
+
+      expect(checked).toHaveLength(1000);
+      expect(new Set(checked).size).toBe(1000);
+      expect(checked[0]).toBe(IMG_CONTENT_NAME);
+      expect(checked.at(-1)).toBe(`image-${IMG_HASH}-999.png`);
+      expect(
+        write.mock.calls.filter(
+          ([target]) => path.dirname(String(target)) === sessionDir,
+        ),
+      ).toHaveLength(0);
+      expect(message.parts).toEqual([IMG]);
+      expect(imagePartCount(message)).toBe(1);
+      expect(nudgeText(message)).toBe('');
+      expect(savedFiles(saveDir)).toEqual([]);
+      expect(logs.some((entry) => entry.includes('max attempts (1000)'))).toBe(
+        true,
+      );
+    } finally {
+      lstat.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it.each(['EACCES', 'EIO'] as const)(
+    'fails open without write or unlink when candidate lstat fails with %s',
+    async (code) => {
+      const { workDir, saveDir } = makeTestDir(`lstat-${code.toLowerCase()}`);
+      writeFileSync(gitignorePath(workDir), IMAGES_GITIGNORE);
+      const sessionDir = path.join(saveDir, 's1');
+      const candidate = path.join(sessionDir, IMG_CONTENT_NAME);
+      const fs = await import('node:fs');
+      const originalLstat = fs.lstatSync;
+      const lstat = spyOn(fs, 'lstatSync').mockImplementation(((
+        target: unknown,
+        ...rest: unknown[]
+      ) => {
+        if (String(target) === candidate) {
+          const error = new Error(
+            `${code}: candidate lstat failed`,
+          ) as NodeJS.ErrnoException;
+          error.code = code;
+          throw error;
+        }
+        return (originalLstat as (...args: unknown[]) => unknown)(
+          target,
+          ...rest,
+        );
+      }) as never);
+      const write = spyOn(fs, 'writeFileSync');
+      const unlink = spyOn(fs, 'unlinkSync');
+      const logs: string[] = [];
+      try {
+        const message = makeUserMsg([IMG]);
+        processImageAttachments({
+          messages: [message],
+          workDir,
+          ...AUTO,
+          log: (entry) => logs.push(entry),
+        });
+
+        // Hard lstat errors must not fall through to an exclusive create or
+        // cleanup unlink; the original image stays inline.
+        expect(
+          write.mock.calls.filter(
+            ([target]) => path.dirname(String(target)) === sessionDir,
+          ),
+        ).toHaveLength(0);
+        expect(unlink.mock.calls).toHaveLength(0);
+        expect(message.parts).toEqual([IMG]);
+        expect(imagePartCount(message)).toBe(1);
+        expect(nudgeText(message)).toBe('');
+        expect(savedFiles(saveDir)).toEqual([]);
+        expect(logs.some((entry) => entry.includes(code))).toBe(true);
+      } finally {
+        lstat.mockRestore();
+        write.mockRestore();
+        unlink.mockRestore();
+      }
+    },
+  );
+
   it('fails open when an image cannot be materialized', () => {
     const workDir = path.join(TEST_DIR, 'unsaved');
     const message = makeUserMsg([
@@ -480,17 +631,80 @@ describe('processImageAttachments routing', () => {
     expect(logMessages.at(-1)).toContain('retained inline');
   });
 
-  it('reuses the content-addressed file without creating a duplicate', () => {
+  it('reuses warm files with one candidate lstat per historical image on fresh replays', async () => {
     const { workDir, saveDir } = makeTestDir('dedup');
-    const first = makeUserMsg([IMG]);
-    const second = makeUserMsg([IMG]);
+    const history = Array.from({ length: 4 }, (_, index) => ({
+      info: { role: 'user', sessionID: 's1', id: `historical-${index}` },
+      parts: [{ ...IMG, filename: `shot-${index}.png` }],
+    }));
+    const durableHistory = JSON.stringify(history);
+    const warm: MessageWithParts[] = JSON.parse(durableHistory);
+    processAuto(warm, workDir);
+    const historicalBytes = JSON.stringify(warm);
+    const candidates = new Set(
+      history.map((_, index) =>
+        path.join(saveDir, 's1', `shot-${index}-${IMG_HASH}.png`),
+      ),
+    );
+    expect(savedFiles(saveDir).sort()).toEqual([...candidates].sort());
+    for (const [index, message] of warm.entries()) {
+      expect(nudgeText(message)).toBe(
+        `[Image saved to:\n- ${path.join(saveDir, 's1', `shot-${index}-${IMG_HASH}.png`)}\nDelegate to @observer.]`,
+      );
+    }
 
-    processAuto([first], workDir);
-    processAuto([second], workDir);
+    const fs = await import('node:fs');
+    const lstat = spyOn(fs, 'lstatSync');
+    const exists = spyOn(fs, 'existsSync');
+    const write = spyOn(fs, 'writeFileSync');
+    try {
+      const laterTurns: MessageWithParts[] = [];
+      for (let replay = 1; replay <= 3; replay++) {
+        laterTurns.push(
+          {
+            info: { role: 'assistant', sessionID: 's1' },
+            parts: [{ type: 'text', text: `Earlier response ${replay}` }],
+          },
+          makeUserMsg([{ type: 'text', text: `Follow-up ${replay}` }]),
+        );
+        // Host replay creates fresh objects; identity memoization cannot help.
+        const messages: MessageWithParts[] = [
+          ...JSON.parse(durableHistory),
+          ...structuredClone(laterTurns),
+        ];
+        processAuto(messages, workDir);
 
-    const files = savedFiles(saveDir);
-    expect(files).toHaveLength(1);
-    expect(nudgeText(second)).toContain(path.basename(files[0] as string));
+        expect(JSON.stringify(messages.slice(0, history.length))).toBe(
+          historicalBytes,
+        );
+        expect(messages.slice(history.length)).toEqual(laterTurns);
+        // Candidate-only counts exclude the unchanged parent/session guards
+        // and .gitignore checks. Previously: 2H lstat + H exists per replay;
+        // now: H lstat. Full image decoding and hashing still run H times.
+        const imagesVisited = replay * history.length;
+        expect(
+          lstat.mock.calls.filter(([target]) => candidates.has(String(target))),
+        ).toHaveLength(imagesVisited);
+        expect(
+          exists.mock.calls.filter(([target]) =>
+            candidates.has(String(target)),
+          ),
+        ).toHaveLength(0);
+        expect(
+          write.mock.calls.filter(([target]) => candidates.has(String(target))),
+        ).toHaveLength(0);
+      }
+    } finally {
+      lstat.mockRestore();
+      exists.mockRestore();
+      write.mockRestore();
+    }
+
+    expect(savedFiles(saveDir).sort()).toEqual([...candidates].sort());
+    for (const candidate of candidates) {
+      expect(readFileSync(candidate)).toEqual(IMG_BYTES);
+    }
+    expect(JSON.stringify(history)).toBe(durableHistory);
   });
 
   it('restores the images gitignore rule when only reused images are saved', () => {
