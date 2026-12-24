@@ -81,12 +81,6 @@ function cleanupOldLogs(logDir: string): void {
   }
 }
 
-function disableFileLoggingSink(): void {
-  if (currentSink.kind === 'disabled') return;
-  loggerGeneration += 1;
-  currentSink = { kind: 'disabled' };
-}
-
 /**
  * Write an actionable failure directly to stderr, redacted and independent
  * of the optional debug file sink. Low-frequency failures use sync fd2 to
@@ -112,10 +106,6 @@ function safeStderr(message: string): void {
 }
 
 function enterStderrFallback(expectedGeneration: number): void {
-  if (isFileLoggingDisabledByEnv()) {
-    disableFileLoggingSink();
-    return;
-  }
   if (expectedGeneration !== loggerGeneration) return;
   if (currentSink.kind === 'stderr') return;
 
@@ -125,29 +115,17 @@ function enterStderrFallback(expectedGeneration: number): void {
 
 function handleAppendFailure(failedGeneration: number, logEntry: string): void {
   if (failedGeneration !== loggerGeneration) return;
-  if (isFileLoggingDisabledByEnv()) {
-    disableFileLoggingSink();
-    return;
-  }
   enterStderrFallback(failedGeneration);
   safeStderr(logEntry.trimEnd());
 }
 
 export function initLogger(tag?: 'tui'): void {
-  // Startup switch: never create, open, clean, or fall back to stderr when
-  // file logging is disabled. Invalidating the sink also drops queued writes
-  // from an earlier init in this process.
-  if (isFileLoggingDisabledByEnv()) {
-    disableFileLoggingSink();
-    return;
+  // The first location fixes the process-wide choice, including across reloads.
+  if (currentSink.kind === 'uninitialized' && isFileLoggingDisabledByEnv()) {
+    currentSink = { kind: 'disabled' };
   }
-  // The sink is a process-global singleton shared by every plugin instance in
-  // this process. Re-initializing with the same log directory is a no-op:
-  // later instances (one per location) reuse the file instead of re-pointing
-  // the sink and re-scanning the directory on every load. A changed log
-  // directory (test isolation, explicit reconfiguration) re-initializes. The
-  // first init also owns the tag: server and client run in separate
-  // processes, so a mixed tag in one directory is not reachable in practice.
+  if (currentSink.kind === 'disabled') return;
+
   const dir = getLogDir();
   if (
     currentSink.kind === 'file' &&
@@ -202,17 +180,10 @@ export async function flushLoggerForTesting(): Promise<void> {
 }
 
 export function log(message: string, data?: unknown): void {
-  // Startup switch: skip timestamp, JSON, redaction, queue, and filesystem
-  // work entirely, and never fall back to stderr for debug entries.
-  if (isFileLoggingDisabledByEnv()) {
-    disableFileLoggingSink();
-    return;
-  }
+  const sink = currentSink;
+  if (sink.kind === 'uninitialized' || sink.kind === 'disabled') return;
   try {
-    const sink = currentSink;
     const entryGeneration = loggerGeneration;
-
-    if (sink.kind === 'uninitialized' || sink.kind === 'disabled') return;
 
     const timestamp = new Date().toISOString();
     let dataStr = '';
@@ -242,15 +213,7 @@ export function log(message: string, data?: unknown): void {
     writeChain = writeChain
       .catch(() => undefined)
       .then(async () => {
-        if (isFileLoggingDisabledByEnv()) {
-          disableFileLoggingSink();
-          return;
-        }
-        if (
-          currentSink.kind === 'disabled' ||
-          entryGeneration !== loggerGeneration
-        )
-          return;
+        if (entryGeneration !== loggerGeneration) return;
         if (currentSink.kind === 'stderr') {
           safeStderr(logEntry.trimEnd());
           return;

@@ -64,15 +64,15 @@ Centralized utilities and shared abstractions used across the oh-my-opencode-sli
    process-wide startup switch. When disabled, initLogger() performs no
    directory creation, file open, or retention scan, and log() returns before
    timestamp, JSON, redaction, queue, or filesystem work.
-2. The first plugin instance in a process calls initLogger() — the sink is
-   process-global, and re-initializing in the same log directory is a no-op. A
-   disabled init invalidates an earlier file sink and its queued writes.
+2. The first `initLogger()` reads the switch. Later instances, queued writes
+   and fallback paths use that choice until restart. Re-initializing an enabled
+   sink in the same directory reuses the file and runs retention.
 3. Logs append to ~/.local/share/opencode/log/oh-my-opencode-slim.<stamp>-<pid>.log
    (client processes use the `tui-` tag)
-4. Old logs and bg-task files (>7 days) are cleaned up once per process
-   initialization; disabled startup leaves them untouched.
+4. Retention removes logs and bg-task files older than 7 days; disabled
+   startup leaves them untouched.
 5. Write queuing prevents blocking; fallback to stderr on failure, but never
-   for debug entries while file logging is disabled.
+   for debug entries when logging was disabled at first initialization.
 6. reportFailure() writes actionable failures (init fatal, health warning, and
    critical v2 registration/lifecycle failures) directly to redacted stderr,
    independent of the file sink.

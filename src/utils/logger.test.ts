@@ -120,69 +120,31 @@ describe('logger', () => {
     }
   });
 
-  test('disabled existing file sink does not append queued or later entries', async () => {
+  test('enabled startup ignores later env changes for queued and new writes', async () => {
     initLogger();
-    log('written before disable');
-    await flushLoggerForTesting();
-    const [file] = logFiles(tmpDir);
-    const filePath = path.join(tmpDir, file);
-
-    log('queued before disable');
+    log('already queued');
     process.env[FILE_LOGGING_DISABLE_ENV] = 'yes';
-    log('after disable');
-    delete process.env[FILE_LOGGING_DISABLE_ENV];
-    log('after re-enable without init');
-    await flushLoggerForTesting();
-
-    const content = fs.readFileSync(filePath, 'utf-8');
-    expect(content).toContain('written before disable');
-    expect(content).not.toContain('queued before disable');
-    expect(content).not.toContain('after disable');
-    expect(content).not.toContain('after re-enable without init');
-  });
-
-  test('disabled initLogger invalidates an existing file sink', async () => {
     initLogger();
-    log('before disabled init');
-    await flushLoggerForTesting();
-    const [file] = logFiles(tmpDir);
-    const filePath = path.join(tmpDir, file);
-
-    process.env[FILE_LOGGING_DISABLE_ENV] = 'true';
-    initLogger();
-    delete process.env[FILE_LOGGING_DISABLE_ENV];
-    log('after re-enable without init');
-    await flushLoggerForTesting();
-
-    const content = fs.readFileSync(filePath, 'utf-8');
-    expect(content).toContain('before disabled init');
-    expect(content).not.toContain('after re-enable without init');
-  });
-
-  test('disabled init drops queued entries after an immediate enabled re-init', async () => {
-    initLogger();
-    log('queued before disabled init');
-    process.env[FILE_LOGGING_DISABLE_ENV] = '1';
-    initLogger();
-    delete process.env[FILE_LOGGING_DISABLE_ENV];
-    initLogger();
-    log('new enabled entry');
+    log('after re-init');
     await flushLoggerForTesting();
 
     const [file] = logFiles(tmpDir);
     const content = fs.readFileSync(path.join(tmpDir, file), 'utf8');
-    expect(content).not.toContain('queued before disabled init');
-    expect(content).toContain('new enabled entry');
+    expect(content).toContain('already queued');
+    expect(content).toContain('after re-init');
   });
 
-  test('resetLogger restores file logging after a disabled init', () => {
+  test('disabled startup stays silent after env changes until logger reset', async () => {
     process.env[FILE_LOGGING_DISABLE_ENV] = '1';
     initLogger();
-    resetLogger();
     delete process.env[FILE_LOGGING_DISABLE_ENV];
-
     initLogger();
-    log('after reset');
+    log('still disabled');
+    await flushLoggerForTesting();
+    expect(logFiles(tmpDir)).toHaveLength(0);
+
+    resetLogger();
+    initLogger();
     expect(logFiles(tmpDir)).toHaveLength(1);
   });
 
@@ -325,11 +287,12 @@ describe('logger', () => {
     }
   });
 
-  test('falls back to stderr when appending a log entry fails', async () => {
+  test('enabled startup keeps append-failure stderr after a later env disable', async () => {
     const logDir = path.join(tmpDir, 'log-dir');
     process.env.OPENCODE_LOG_DIR = logDir;
     initLogger();
     fs.rmSync(logDir, { recursive: true, force: true });
+    process.env[FILE_LOGGING_DISABLE_ENV] = '1';
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
 
     try {
