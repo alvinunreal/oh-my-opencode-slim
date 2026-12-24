@@ -7,9 +7,9 @@ import type { RemoteMcpConfig } from './types';
  * @see https://battle.training
  */
 export function createBattleTrainingMcp(
-  apiKey: string | undefined = process.env.BATTLE_TRAINING_API_KEY,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): RemoteMcpConfig {
-  const trimmed = apiKey?.trim();
+  const trimmed = env.BATTLE_TRAINING_API_KEY?.trim();
   return {
     type: 'remote',
     url: 'https://api.battle.training/mcp',

@@ -49,14 +49,31 @@ describe('createBuiltinMcps', () => {
   });
 
   test('createBattleTrainingMcp attaches Bearer auth header only when key is non-empty', () => {
-    const keyless = createBattleTrainingMcp(undefined);
-    expect(keyless.headers).toBeUndefined();
+    const prev = process.env.BATTLE_TRAINING_API_KEY;
+    process.env.BATTLE_TRAINING_API_KEY = 'exported_ambient_key';
+    try {
+      const keyless = createBattleTrainingMcp({});
+      expect(keyless.headers).toBeUndefined();
 
-    const blank = createBattleTrainingMcp('   ');
-    expect(blank.headers).toBeUndefined();
+      const blank = createBattleTrainingMcp({ BATTLE_TRAINING_API_KEY: '   ' });
+      expect(blank.headers).toBeUndefined();
 
-    const authed = createBattleTrainingMcp('bt_test_key');
-    expect(authed.headers).toEqual({ Authorization: 'Bearer bt_test_key' });
+      const authed = createBattleTrainingMcp({
+        BATTLE_TRAINING_API_KEY: 'bt_test_key',
+      });
+      expect(authed.headers).toEqual({ Authorization: 'Bearer bt_test_key' });
+
+      const fromAmbient = createBattleTrainingMcp();
+      expect(fromAmbient.headers).toEqual({
+        Authorization: 'Bearer exported_ambient_key',
+      });
+    } finally {
+      if (prev === undefined) {
+        delete process.env.BATTLE_TRAINING_API_KEY;
+      } else {
+        process.env.BATTLE_TRAINING_API_KEY = prev;
+      }
+    }
   });
 });
 

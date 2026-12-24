@@ -740,8 +740,13 @@ describe('createV2Setup e2e', () => {
     expect(calls.commandAdds.map((c) => c.name)).toContain('deepwork');
     expect(calls.commandAdds.map((c) => c.name)).toContain('interview');
     expect(calls.commandAdds.map((c) => c.name)).toContain('preset');
-    expect(calls.mcpSets.map((m) => m.name)).toEqual(['context7', 'gh_grep']);
+    expect(calls.mcpSets.map((m) => m.name)).toEqual([
+      'context7',
+      'gh_grep',
+      'battle_training',
+    ]);
     expect(calls.mcpSets.map((m) => m.config)).toEqual([
+      expect.objectContaining({ type: 'remote' }),
       expect.objectContaining({ type: 'remote' }),
       expect.objectContaining({ type: 'remote' }),
     ]);
@@ -2680,8 +2685,12 @@ describe('createV2Setup e2e', () => {
     };
     const cleanup = await createV2Setup()(ctx);
     try {
-      expect(calls.mcpSets.map((m) => m.name)).toEqual(['context7']);
+      expect(calls.mcpSets.map((m) => m.name)).toEqual([
+        'context7',
+        'battle_training',
+      ]);
       expect(calls.mcpSets.map((m) => m.config)).toEqual([
+        expect.objectContaining({ type: 'remote' }),
         expect.objectContaining({ type: 'remote' }),
       ]);
     } finally {
