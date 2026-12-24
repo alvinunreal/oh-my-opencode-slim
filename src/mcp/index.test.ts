@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { createBattleTrainingMcp } from './battle-training';
 import { createBuiltinMcps, getOverriddenBuiltinMcpKeys } from './index';
 
 describe('createBuiltinMcps', () => {
@@ -6,7 +7,7 @@ describe('createBuiltinMcps', () => {
     const mcps = createBuiltinMcps();
     const names = Object.keys(mcps);
 
-    expect(names).toEqual(['context7', 'gh_grep']);
+    expect(names).toEqual(['context7', 'gh_grep', 'battle_training']);
   });
 
   test('MCP configs have required properties', () => {
@@ -35,6 +36,27 @@ describe('createBuiltinMcps', () => {
 
     expect(gh_grep).toBeDefined();
     expect('url' in gh_grep).toBe(true);
+  });
+
+  test('battle_training MCP has correct remote Streamable HTTP structure', () => {
+    const mcps = createBuiltinMcps();
+    const bt = mcps.battle_training;
+
+    expect(bt).toBeDefined();
+    expect(bt.type).toBe('remote');
+    expect('url' in bt && bt.url).toBe('https://api.battle.training/mcp');
+    expect('oauth' in bt && bt.oauth).toBe(false);
+  });
+
+  test('createBattleTrainingMcp attaches Bearer auth header only when key is non-empty', () => {
+    const keyless = createBattleTrainingMcp(undefined);
+    expect(keyless.headers).toBeUndefined();
+
+    const blank = createBattleTrainingMcp('   ');
+    expect(blank.headers).toBeUndefined();
+
+    const authed = createBattleTrainingMcp('bt_test_key');
+    expect(authed.headers).toEqual({ Authorization: 'Bearer bt_test_key' });
   });
 });
 

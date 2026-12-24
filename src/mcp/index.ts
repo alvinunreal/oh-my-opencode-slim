@@ -1,4 +1,5 @@
 import type { McpName } from '../config';
+import { battle_training } from './battle-training';
 import { context7 } from './context7';
 import { gh_grep } from './grep-app';
 import type { McpConfig } from './types';
@@ -8,6 +9,7 @@ export type { McpConfig, RemoteMcpConfig } from './types';
 const allBuiltinMcps: Record<McpName, McpConfig> = {
   context7,
   gh_grep,
+  battle_training,
 };
 
 /** Create all built-in MCP configurations. */

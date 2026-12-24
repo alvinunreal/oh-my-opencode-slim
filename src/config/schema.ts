@@ -444,7 +444,7 @@ export type PresetDefinition = z.infer<typeof PresetDefinitionSchema>;
 export type PresetInput = z.infer<typeof PresetSchema>;
 
 // MCP names
-export type McpName = 'context7' | 'gh_grep';
+export type McpName = 'context7' | 'gh_grep' | 'battle_training';
 
 export const InterviewOutputFolderSchema = z
   .string()
