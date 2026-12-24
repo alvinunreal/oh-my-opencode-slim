@@ -19,24 +19,25 @@ import { isRecord } from '../../utils/guards';
 import { createInternalAgentTextPart } from '../../utils/internal-initiator';
 import { log } from '../../utils/logger';
 import { getClient } from '../../utils/opencode-client';
-import {
-  normalizeAgentHint,
-  resolveSessionAgent,
-} from '../../utils/prompt-agent';
+import { normalizeAgentHint } from '../../utils/prompt-agent';
 import { redactSecretsForLog } from '../../utils/redact';
 import {
   OperationTimeoutError,
   parseModelReference,
   withTimeout,
 } from '../../utils/session';
+import { isHostTimestamp } from '../../utils/session-runtime-status';
 import type { TimerHandle, TimerSeam } from '../../utils/timer-seam';
 import type { ExperimentalV2, V2GenerateModelRef } from '../../v2/client-shim';
 import { isV2InboxEvent } from '../../v2/event-subscription';
 import {
+  admitInternalSynthetic,
+  CONTINUE_WAKE,
   hasInternalAdmissionMetadata,
   isInternalAdmission,
   isInternalSynthetic,
   sameAdmission,
+  stripContinuationWakes,
   type V2Admission,
 } from '../../v2/internal-admissions';
 import {
@@ -48,14 +49,17 @@ import {
 } from '../../v2/model-selection';
 import { resolveV2EventPayload } from '../../v2/runtime-profiles';
 import {
+  isContentFilterStep,
   isNoRouteAnchor,
   noRouteOutcomeID,
   noRouteSelection,
 } from '../../v2/terminal-fallback';
 import type {
+  V2Context,
   V2SessionContextEvent,
   V2SessionPromptEvent,
 } from '../../v2/types';
+import { appendRetryContinuation } from '../cache-safe-injection';
 import { asHttpStatus } from './dedup';
 
 /** Timer port for deterministic test control (see `src/utils/test-timers.ts`):
@@ -83,7 +87,7 @@ const matchesConfiguredEntry = (
   (entry.id === current.id &&
     (entry.variant ?? 'default') === 'default' &&
     chain.filter((other) => other.id === current.id).length === 1);
-type V2RetrySwitchModel = NonNullable<ExperimentalV2['switchModel']>;
+type V2RetrySwitchModel = ExperimentalV2['switchModel'];
 export type ForegroundFallbackService = Pick<
   ForegroundFallbackManager,
   | 'pendingRefusalOutcome'
@@ -94,6 +98,9 @@ export type ForegroundFallbackService = Pick<
   | 'observeExternalPromptIntent'
   | 'stampV2ExternalPrompt'
   | 'noteV2ExternalSelection'
+  | 'handleV2Retry'
+  | 'useNativeContinuations'
+  | 'handleV2PrimaryContext'
   | 'handleEvent'
 >;
 type PolicyLoader = (
@@ -120,7 +127,45 @@ type V2RefusalStep = {
   agent: string;
   model: ChainEntry | undefined;
   epoch: TurnEpoch;
+  failureType?: string;
+  refusal?: { rawFinish: unknown };
 };
+type PrimaryAttempt = {
+  agent: string;
+  model: ChainEntry;
+  selection?: ChainEntry | null;
+  selectionChanged?: true;
+  epoch: TurnEpoch;
+  attempt?: number;
+  retryOffered?: true;
+};
+type PendingContinue = {
+  primary: PrimaryAttempt;
+  attempt: number;
+  previous?: string;
+  terminal?: string;
+};
+const CONTINUE_KEY = 'content-filter-continue/v1/';
+const continueWrites = new Map<string, Promise<unknown>>();
+
+function serializeContinue<T>(sessionID: string, action: () => Promise<T>) {
+  const task = (continueWrites.get(sessionID) ?? Promise.resolve())
+    .catch(() => {})
+    .then(action);
+  continueWrites.set(sessionID, task);
+  return task.finally(() => {
+    if (continueWrites.get(sessionID) === task)
+      continueWrites.delete(sessionID);
+  });
+}
+
+const compacting = (history: Record<string, unknown>[]) =>
+  history.some((row) => row.type === 'compaction' && row.status === 'running');
+
+function latestAssistant(history: Record<string, unknown>[]) {
+  if (compacting(history)) return;
+  return history.findLast((row) => row.type === 'assistant');
+}
 const EXTERNAL_PROMPT_TICKET = 'oh-my-opencode-slim.external-prompt';
 type V2ExternalAdmissions = {
   lastIntent?: V2Admission;
@@ -200,7 +245,7 @@ const PROVIDER_ERROR_PATTERNS = [
   /auth_unavailable/i,
   ...QUOTA_BILLING_PATTERNS,
 ];
-const ACCESS_ERROR_PATTERN = /\b(?:401|403)\b|forbidden|blocked by gateway/i;
+const ACCESS_ERROR_PATTERN = /forbidden|blocked by gateway/i;
 
 // Spent allowance (issue #966): waiting on this provider cannot recover, so
 // the provider is skipped for the descent — unless the same carrier carries
@@ -388,99 +433,61 @@ function httpStatusesInMessages(messages: string[]): Set<number> {
       continue;
     }
     for (const match of message.matchAll(
-      /\b(?:(?:HTTP\s+|status[\s:=]+)(\d{3})\b|upstream request failed:?\s*\[(\d{3})\])/gi,
+      /\b(?:(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+|status(?:\s+code)?[\s:=]+)(\d{3})\b|upstream request failed:?\s*\[(\d{3})\]|(401)(?=\s+unauthorized\b)|(403)(?=\s+forbidden\b))/gi,
     )) {
-      statuses.add(Number(match[1] ?? match[2]));
+      statuses.add(Number(match[1] ?? match[2] ?? match[3] ?? match[4]));
     }
   }
   return statuses;
 }
 
-/** Each provider body is a separate carrier, even if it contains several fields. */
-function errorBodies(error: Record<string, unknown>) {
-  const { data, cause, response } = error;
-  return [
-    nestedField(data, 'body'),
-    nestedField(response, 'body'),
-    nestedField(cause, 'body'),
-    error.body,
-    nestedField(data, 'responseBody'),
-    nestedField(cause, 'responseBody'),
-    error.responseBody,
-  ].flatMap((body) => {
-    if (typeof body !== 'string' && !isRecord(body)) return [];
-    let parsed: unknown = body;
-    if (typeof body === 'string') {
-      try {
-        parsed = JSON.parse(body);
-      } catch {
-        // The original string remains the carrier when JSON parsing fails.
-      }
-    }
-    const detail = nestedField(parsed, 'error');
-    const fields = [detail, parsed].filter(isRecord);
-    const codes = fields.map(({ code }) => code);
-    const raw = fields.length === 0 && typeof parsed === 'string' ? parsed : '';
-    const messages = [
-      raw,
-      detail,
-      ...fields.flatMap(({ message, reason, status, details, code, type }) => [
-        message,
-        reason,
-        status,
-        details,
-        type,
-        typeof code === 'string' && !/^\d+$/.test(code) ? code : undefined,
-      ]),
-    ].filter(
-      (value): value is string => typeof value === 'string' && value !== '',
-    );
-    return [
-      {
-        source: body,
-        raw,
-        messages,
-        statuses: [
-          ...fields.flatMap(({ status, statusCode }) => [statusCode, status]),
-          ...codes,
-        ],
-        billing: codes.some(
-          (code) =>
-            (typeof code === 'string' || typeof code === 'number') &&
-            ZHIPU_BILLING_CODE.test(String(code)),
-        ),
-        rejection:
-          codes.some((code) => code === 1301 || code === '1301') ||
-          fields.some(({ error_type }) => error_type === 'refusal'),
-      },
-    ];
-  });
-}
-
-function extractStatusCode(
-  error: unknown,
-  bodies: ReturnType<typeof errorBodies>,
-): number | undefined {
-  if (!isRecord(error)) return undefined;
-  const { data, cause, response } = error;
-  const dataObj = isRecord(data) ? data : undefined;
-  const causeObj = isRecord(cause) ? cause : undefined;
-  const responseObj = isRecord(response) ? response : undefined;
-
-  const candidates = [
-    error.statusCode,
-    nestedField(dataObj, 'statusCode'),
-    nestedField(causeObj, 'statusCode'),
-    error.status,
-    nestedField(responseObj, 'status'),
-    nestedField(responseObj, 'statusCode'),
-    nestedField(dataObj, 'status'),
-    nestedField(nestedField(dataObj, 'response'), 'status'),
-    nestedField(causeObj, 'status'),
-    nestedField(nestedField(causeObj, 'response'), 'status'),
-    ...bodies.flatMap(({ statuses }) => statuses),
-  ];
-  return candidates.map(asHttpStatus).find((status) => status !== undefined);
+/** Only semantic fields are evidence: request indices aren't HTTP statuses. */
+function providerBody(body: string) {
+  let parsed: unknown = body;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    // Providers can return plain text instead of JSON.
+  }
+  const detail = nestedField(parsed, 'error');
+  const fields = [detail, parsed].filter(isRecord);
+  const codes = fields.map(({ code }) => code);
+  const raw = fields.length === 0 && typeof parsed === 'string' ? parsed : '';
+  const messages = [
+    raw,
+    detail,
+    ...fields.flatMap(({ message, reason, status, details, code, type }) => [
+      message,
+      reason,
+      status,
+      details,
+      type,
+      typeof code === 'string' && !/^\d+$/.test(code) ? code : undefined,
+    ]),
+  ].filter(
+    (value): value is string => typeof value === 'string' && value !== '',
+  );
+  return {
+    raw,
+    messages,
+    status: [
+      ...fields.flatMap(({ status, statusCode }) => [statusCode, status]),
+      ...codes,
+    ]
+      .map(asHttpStatus)
+      .find((value) => value !== undefined),
+    transport: codes.some(
+      (code) => typeof code === 'string' && TRANSPORT_CODES.has(code),
+    ),
+    billing: codes.some(
+      (code) =>
+        (typeof code === 'string' || typeof code === 'number') &&
+        ZHIPU_BILLING_CODE.test(String(code)),
+    ),
+    rejection:
+      codes.some((code) => code === 1301 || code === '1301') ||
+      fields.some(({ error_type }) => error_type === 'refusal'),
+  };
 }
 
 /**
@@ -492,46 +499,6 @@ function extractStatusCode(
  */
 const FREE_TIER_BILLING_PATTERN =
   /free usage exceeded|subscribe to go|free allowance[^.]*\b(?:used up|exhausted)\b|free_tier_limit_reached/i;
-
-function plainErrorMessages(error: unknown): string[] {
-  if (typeof error === 'string') return [error];
-  if (!isRecord(error)) return [];
-  const { data, cause } = error;
-  return [
-    error.message,
-    nestedField(data, 'message'),
-    nestedField(cause, 'message'),
-    nestedField(nestedField(cause, 'data'), 'message'),
-    error.status,
-    nestedField(data, 'status'),
-  ].filter((value): value is string => typeof value === 'string');
-}
-
-function quotaCarriers(
-  error: unknown,
-  plain: string[],
-  bodies: ReturnType<typeof errorBodies>,
-) {
-  const codes = isRecord(error)
-    ? [
-        error.code,
-        nestedField(error.data, 'code'),
-        nestedField(error.cause, 'code'),
-      ]
-        .filter((code) => typeof code === 'string' || typeof code === 'number')
-        .map(String)
-    : [];
-  return [
-    ...[...codes, ...plain].map((text) => ({
-      text,
-      billing: /\b(?:1113|1308|1309|1310)\b/.test(text),
-    })),
-    ...bodies.map(({ raw, messages, billing }) => ({
-      text: messages.join(' '),
-      billing: billing || RAW_ZHIPU_BILLING_CODE.test(raw),
-    })),
-  ];
-}
 
 const ANTIGRAVITY_412_PATTERNS = [
   ACCOUNT_POOL_UNAVAILABLE_PATTERN,
@@ -556,7 +523,6 @@ function isAntigravity412Error(text: string, statusCode?: number): boolean {
 }
 
 function failoverScope(
-  error: unknown,
   type: unknown,
   statusCode: number | undefined,
   texts: ReturnType<typeof errorTexts>,
@@ -567,14 +533,18 @@ function failoverScope(
   if (type === 'provider.invalid-output')
     return incompleteStream ? 'provider' : undefined;
   if (request) return 'request';
-  const { bodies, messages, text, raw, messageStatuses } = texts;
+  const { body, messages, text, raw, messageStatuses } = texts;
   if (
     isAntigravity412Error(text, statusCode) ||
     messageStatuses.has(401) ||
     messageStatuses.has(403) ||
     messageStatuses.has(429) ||
     RAW_ZHIPU_BILLING_CODE.test(raw) ||
-    bodies.some(({ billing }) => billing) ||
+    body?.billing ||
+    body?.transport ||
+    (statusCode !== undefined && PROVIDER_STATUS_CODES.has(statusCode)) ||
+    (typeof type === 'string' && FAILOVER_ERROR_TYPES.has(type)) ||
+    isTransientGatewayError(text, statusCode) ||
     PROVIDER_ERROR_PATTERNS.some((pattern) => pattern.test(text)) ||
     PROVIDER_OUTAGE_PATTERNS.some((pattern) => pattern.test(text)) ||
     messages.some((message) =>
@@ -583,27 +553,13 @@ function failoverScope(
   ) {
     return 'provider';
   }
-  if (isTransientGatewayError(text, statusCode)) return 'provider';
-  if (!isRecord(error)) return undefined;
-  if (
-    (statusCode !== undefined && PROVIDER_STATUS_CODES.has(statusCode)) ||
-    (typeof error.type === 'string' && FAILOVER_ERROR_TYPES.has(error.type)) ||
-    [
-      error.code,
-      nestedField(error.cause, 'code'),
-      nestedField(error.data, 'code'),
-    ].some((code) => typeof code === 'string' && TRANSPORT_CODES.has(code))
-  ) {
-    return 'provider';
-  }
-  return undefined;
 }
 
 // More specific refusal evidence can be wrapped in HTTP 403 or 5xx.
 function isRequestFailure(
   type: unknown,
   statusCode: number | undefined,
-  { bodies, text, raw, messageStatuses }: ReturnType<typeof errorTexts>,
+  { body, text, raw, messageStatuses }: ReturnType<typeof errorTexts>,
 ): boolean {
   return (
     type === 'provider.content-filter' ||
@@ -611,12 +567,10 @@ function isRequestFailure(
     statusCode === 410 ||
     statusCode === 421 ||
     statusCode === 451 ||
-    // Relays answer a missing routed model with a bare 404 "Resource not
-    // found". Gate on the status so unrelated "not found" text stays hard.
     (statusCode === 404 && /\bresource not found\b/i.test(text)) ||
     RAW_REQUEST_CODE.test(raw) ||
     messageStatuses.has(410) ||
-    bodies.some(({ rejection }) => rejection) ||
+    body?.rejection ||
     REQUEST_ERROR_PATTERNS.some((pattern) => pattern.test(text)) ||
     VARIANT_UNAVAILABLE_PATTERN.test(text) ||
     MODEL_UNAVAILABLE_PATTERNS.some((pattern) => pattern.test(text))
@@ -628,7 +582,9 @@ const INCOMPLETE_STREAM_PATTERN =
 
 function allowsExplicitAdvance(
   error: unknown,
-  bodies: ReturnType<typeof errorBodies>,
+  { body: parsed, messageStatuses }: ReturnType<typeof errorTexts>,
+  request: boolean,
+  incomplete: boolean,
 ): boolean {
   if (!isRecord(error)) return false;
   const { type, message, status, response } = error;
@@ -639,8 +595,10 @@ function allowsExplicitAdvance(
       type !== 'provider.invalid-output') ||
     typeof message !== 'string' ||
     (status !== undefined && typeof status !== 'number') ||
-    status === 401 ||
-    status === 403
+    [401, 403].some(
+      (code) =>
+        status === code || parsed?.status === code || messageStatuses.has(code),
+    )
   )
     return false;
   const body = nestedField(response, 'body');
@@ -661,25 +619,9 @@ function allowsExplicitAdvance(
     /"(?:code|status|statusCode)"\s*:\s*"?(?:410|421|451)\b/.test(text)
   )
     return false;
-  if (type === 'provider.free-limit') return true;
-  // Explicit authorization only uses fields present on the native error.
-  const native = errorTexts(
-    [message],
-    typeof body === 'string'
-      ? bodies.filter(({ source }) => source === body).slice(0, 1)
-      : [],
-  );
   return type === 'provider.invalid-output'
-    ? native.messages.some((message) => INCOMPLETE_STREAM_PATTERN.test(message))
-    : !isRequestFailure(
-        type,
-        asHttpStatus(status) ??
-          native.bodies
-            .flatMap(({ statuses }) => statuses)
-            .map(asHttpStatus)
-            .find((code) => code !== undefined),
-        native,
-      );
+    ? incomplete
+    : type === 'provider.free-limit' || !request;
 }
 
 const INLINE_STATUS_CODES = new Set([401, 410]);
@@ -719,42 +661,47 @@ function isPermanentQuotaCarrier(
   );
 }
 
-function errorTexts(plain: string[], bodies: ReturnType<typeof errorBodies>) {
-  const messages = [...plain, ...bodies.flatMap(({ messages }) => messages)];
+function errorTexts(message: string, response: unknown) {
+  const source = nestedField(response, 'body');
+  const body =
+    typeof source === 'string' && source ? providerBody(source) : undefined;
+  const messages = body ? [message, ...body.messages] : [message];
   return {
-    bodies,
+    body,
     messages,
     text: messages.join(' '),
-    raw: [...plain, ...bodies.map(({ raw }) => raw)].join(' '),
+    raw: body?.raw ? `${message} ${body.raw}` : message,
     messageStatuses: httpStatusesInMessages(messages),
   };
 }
 
 function classifyFailure(error: unknown) {
   const type = nestedField(error, 'type');
-  const message = nestedField(error, 'message');
+  const message =
+    typeof error === 'string' ? error : nestedField(error, 'message');
   const noRoute =
     type === 'provider.no-route' && typeof message === 'string'
       ? noRouteSelection(message)
       : undefined;
-  const bodies = isRecord(error) ? errorBodies(error) : [];
-  const plain = plainErrorMessages(error);
-  const texts = errorTexts(plain, bodies);
-  const { text, messages, messageStatuses } = texts;
-  const status = extractStatusCode(error, bodies);
+  const plain = typeof message === 'string' ? message : '';
+  const texts = errorTexts(plain, nestedField(error, 'response'));
+  const { body, text, messages, messageStatuses } = texts;
+  const status = asHttpStatus(nestedField(error, 'status')) ?? body?.status;
   const incomplete =
     type === 'provider.invalid-output' &&
     messages.some((message) => INCOMPLETE_STREAM_PATTERN.test(message));
   const variantUnavailable = VARIANT_UNAVAILABLE_PATTERN.test(text);
-  const scope = failoverScope(
-    error,
-    type,
-    status,
-    texts,
-    incomplete,
-    isRequestFailure(type, status, texts),
-  );
-  const carriers = quotaCarriers(error, plain, bodies);
+  const request = isRequestFailure(type, status, texts);
+  const scope = failoverScope(type, status, texts, incomplete, request);
+  // A retry hint in one carrier cannot cancel a spent allowance in the other.
+  const carriers = [
+    { text: plain, billing: /\b(?:1113|1308|1309|1310)\b/.test(plain) },
+  ];
+  if (body)
+    carriers.push({
+      text: body.messages.join(' '),
+      billing: body.billing || RAW_ZHIPU_BILLING_CODE.test(body.raw),
+    });
   const freeLimit = type === 'provider.free-limit';
   const spent =
     !freeLimit &&
@@ -777,6 +724,7 @@ function classifyFailure(error: unknown) {
   const wholeModel =
     freeLimit ||
     status === 410 ||
+    (status === 404 && /\bresource not found\b/i.test(text)) ||
     messageStatuses.has(410) ||
     (!variantUnavailable &&
       (noRoute !== undefined ||
@@ -793,7 +741,7 @@ function classifyFailure(error: unknown) {
     variantUnavailable,
     noRoute,
     probeEligible: scope === 'provider' && !permanent,
-    explicitAdvance: allowsExplicitAdvance(error, bodies),
+    explicitAdvance: allowsExplicitAdvance(error, texts, request, incomplete),
     freeLimit,
     auth401: type === 'provider.auth' && nestedField(error, 'status') === 401,
   };
@@ -836,8 +784,8 @@ const REFUSAL_CONTINUATION =
   "The previous response was stopped by the provider's content filter. Continue from where it stopped without repeating completed content.";
 const NO_ROUTE_CONTINUATION =
   'The selected model was unavailable. Continue the previous request using the fallback model.';
-/** Transcript tail size for resolving a no-route failure. */
-const FALLBACK_REPLAY_TAIL_MESSAGES = 50;
+const FAILED_REQUEST_CONTINUATION =
+  'The previous request failed. Continue from where it stopped without repeating completed content.';
 
 const FALLBACK_IN_PROGRESS_KEY = Symbol.for(
   'oh-my-opencode-slim.foreground-fallback.in-progress',
@@ -916,7 +864,7 @@ export type ForegroundFallbackOptions = {
  * (built from _modelArray entries in agents.<name>.model).
  */
 export class ForegroundFallbackManager {
-  private readonly input: PluginInput;
+  private readonly input: PluginInput & { experimental_v2?: ExperimentalV2 };
   private readonly resolveAgentName: (agent: string) => string;
   private readonly isRegisteredAgent: (name: string) => boolean;
   private readonly maxRetries: number;
@@ -957,7 +905,11 @@ export class ForegroundFallbackManager {
   private readonly sessionRetryEnabled = new Map<string, boolean>();
   private readonly sessionLaunchAgent = new Map<string, string>();
   private readonly policyTokens = new Map<string, object>();
+  private nativeContinue?: Pick<V2Context, 'session' | 'storage'>;
+  private readonly primaryAttempts = new Map<string, PrimaryAttempt>();
+  private readonly pendingContinues = new Map<string, PendingContinue>();
   private readLaunch?: ReadLaunch;
+  private continueOverrideEnabled?: (sessionID: string) => boolean;
   private retryEnabledFor(
     sessionID: string,
     launch: ReturnType<ReadLaunch>,
@@ -968,14 +920,349 @@ export class ForegroundFallbackManager {
   }
   private loadPolicy?: PolicyLoader;
   private switchLaunch?: SwitchLaunch;
+  useNativeContinuations(ctx: Pick<V2Context, 'session' | 'storage'>): void {
+    this.nativeContinue = ctx;
+  }
+
+  private async continueBalance(sessionID: string) {
+    const value = await this.nativeContinue?.storage.get(
+      CONTINUE_KEY + sessionID,
+    );
+    if (value === undefined) return;
+    if (
+      !isRecord(value) ||
+      (value.used !== 1 && value.used !== 2) ||
+      typeof value.messageID !== 'string' ||
+      !value.messageID ||
+      typeof value.attempt !== 'number' ||
+      !Number.isSafeInteger(value.attempt) ||
+      value.attempt < 1
+    )
+      throw new Error('Invalid content-filter continuation record');
+    return {
+      used: value.used,
+      messageID: value.messageID,
+      attempt: value.attempt,
+    };
+  }
+
+  private canContinue(sessionID: string, primary: PrimaryAttempt): boolean {
+    const launch = this.readLaunch?.(sessionID);
+    const liveAgent = this.sessionAgent.get(sessionID);
+    return (
+      this.isExecutingTurn(sessionID, primary.epoch) &&
+      !primary.selectionChanged &&
+      !this.inProgress.has(sessionID) &&
+      this.isRegisteredAgent(this.resolveAgentName(primary.agent)) &&
+      (liveAgent === undefined ||
+        this.sameAgentOwner(liveAgent, primary.agent)) &&
+      (launch === undefined
+        ? this.retryEnabledFor(sessionID, launch)
+        : launch
+          ? launch.enabled && this.sameAgentOwner(launch.agent, primary.agent)
+          : this.continueOverrideEnabled?.(sessionID) === true)
+    );
+  }
+
+  private async readContinueSelection(
+    sessionID: string,
+    agent: string,
+    retryHook = false,
+  ): Promise<ChainEntry | null | undefined> {
+    const native = this.nativeContinue;
+    if (!native) return;
+    const info = await native.session.get({ sessionID });
+    if (
+      !isRecord(info) ||
+      info.id !== sessionID ||
+      (info.agent != null &&
+        !this.sameAgentOwner(normalizeAgentHint(info.agent), agent))
+    )
+      return;
+    if (retryHook && info.outcome === 'succeeded' && isRecord(info.time)) {
+      const { busy, idle } = info.time;
+      // A summary can retry before the success event reaches the plugin.
+      if (isHostTimestamp(busy) && isHostTimestamp(idle) && idle > busy) return;
+    }
+    return info.model == null ? null : readNativeModel(info.model, true);
+  }
+
+  private async verifyContinueSelection(
+    sessionID: string,
+    primary: PrimaryAttempt,
+    retryHook = false,
+  ) {
+    const current = await this.readContinueSelection(
+      sessionID,
+      primary.agent,
+      retryHook,
+    );
+    return (
+      current !== undefined &&
+      primary.selection !== undefined &&
+      sameEntry(current ?? undefined, primary.selection ?? undefined)
+    );
+  }
+
+  private async useContinueSlot(
+    { sessionID, messages }: V2SessionContextEvent,
+    primary: PrimaryAttempt,
+    messageID: string,
+    attempt: number,
+  ) {
+    const native = this.nativeContinue;
+    if (!native) return;
+    const live = () =>
+      this.isCurrentTurn(sessionID, primary.epoch) &&
+      this.primaryAttempts.get(sessionID) === primary &&
+      this.canContinue(sessionID, primary);
+    return serializeContinue(sessionID, async () => {
+      if (!live()) return;
+      const previous = await this.continueBalance(sessionID);
+      if (
+        previous?.used === 2 ||
+        (previous?.messageID === messageID && previous.attempt === attempt) ||
+        !live() ||
+        !(await this.verifyContinueSelection(sessionID, primary)) ||
+        !live()
+      )
+        return;
+      const key = CONTINUE_KEY + sessionID;
+      await native.storage.set(key, {
+        used: (previous?.used ?? 0) + 1,
+        messageID,
+        attempt,
+      });
+      if (live()) {
+        appendRetryContinuation(messages);
+        return true;
+      }
+      if (previous) await native.storage.set(key, previous);
+      else await native.storage.remove(key);
+    });
+  }
+
+  async handleV2PrimaryContext(event: V2SessionContextEvent) {
+    const native = this.nativeContinue;
+    const { sessionID, agent } = event;
+    const model = readNativeModel(event.model);
+    if (!native || !sessionID || !agent || !model || this.disposed) return;
+    const wake = stripContinuationWakes(event);
+    const previous = this.primaryAttempts.get(sessionID);
+    const primary: PrimaryAttempt = {
+      agent,
+      model,
+      epoch: this.epochFor(sessionID),
+    };
+    this.primaryAttempts.set(sessionID, primary);
+    const pending = this.pendingContinues.get(sessionID);
+    this.pendingContinues.delete(sessionID);
+    const current = () =>
+      this.primaryAttempts.get(sessionID) === primary &&
+      this.isExecutingTurn(sessionID, primary.epoch);
+    try {
+      const selection = await this.readContinueSelection(sessionID, agent);
+      if (!current()) return;
+      // The native resolver can route within the selected provider.
+      if (
+        !selection ||
+        parseModelReference(selection.id)?.providerID === event.model.providerID
+      )
+        primary.selection = selection;
+      if (previous?.epoch.turn !== primary.epoch.turn) return;
+      let messageID = pending?.terminal;
+      if (messageID) {
+        if (wake !== messageID) return;
+      } else {
+        if (!previous.retryOffered) return;
+        const assistant = latestAssistant(
+          await native.session.context({ sessionID }),
+        );
+        if (
+          typeof assistant?.id !== 'string' ||
+          !this.sameAgentOwner(
+            normalizeAgentHint(assistant.agent),
+            previous.agent,
+          ) ||
+          !sameEntry(readNativeModel(assistant.model, true), previous.model) ||
+          !isRecord(assistant.retry) ||
+          typeof assistant.retry.attempt !== 'number' ||
+          !current()
+        )
+          return;
+        primary.attempt = assistant.retry.attempt;
+        if (
+          primary.attempt !== pending?.attempt ||
+          nestedField(assistant.retry.error, 'type') !==
+            'provider.content-filter' ||
+          pending.previous === assistant.id
+        )
+          return;
+        messageID = assistant.id;
+      }
+      if (
+        pending?.primary !== previous ||
+        !this.sameAgentOwner(previous.agent, agent) ||
+        !sameEntry(previous.model, model) ||
+        !sameEntry(
+          previous.selection ?? undefined,
+          primary.selection ?? undefined,
+        )
+      )
+        return;
+      return await this.useContinueSlot(
+        event,
+        primary,
+        messageID,
+        pending.attempt,
+      );
+    } catch (error) {
+      log(
+        '[foreground-fallback] could not confirm content-filter retry',
+        stringifyError(error),
+      );
+    }
+  }
+
+  private primaryFor(
+    sessionID: string,
+    epoch: TurnEpoch,
+    agent: string | undefined,
+    model: ChainEntry | undefined,
+  ) {
+    const primary = this.primaryAttempts.get(sessionID);
+    // A prompt intent fences pending switches, not the executing request.
+    if (
+      primary &&
+      primary.epoch.turn === epoch.turn &&
+      this.sameAgentOwner(primary.agent, agent) &&
+      sameEntry(primary.model, model)
+    )
+      return primary;
+  }
+
+  private async preparePrimaryFailure(
+    sessionID: string,
+    epoch: TurnEpoch,
+    primary: PrimaryAttempt,
+    failure: Failure,
+    attempt: number | undefined,
+    terminal?: string,
+  ): Promise<'retry' | 'leave' | undefined> {
+    const native = this.nativeContinue;
+    if (!native) return;
+    const filtered = failure.type === 'provider.content-filter';
+    const live = () =>
+      this.isCurrentTurn(sessionID, epoch) &&
+      !primary.selectionChanged &&
+      this.primaryAttempts.get(sessionID) === primary;
+    try {
+      const [previous, history] = await Promise.all([
+        filtered ? this.continueBalance(sessionID) : undefined,
+        native.session.context({ sessionID }),
+      ]);
+      // Summaries share the retry hook, and selection events can lag storage.
+      if (
+        !live() ||
+        compacting(history) ||
+        !(await this.verifyContinueSelection(sessionID, primary, !terminal)) ||
+        !live() ||
+        this.pendingContinues.get(sessionID)?.primary === primary ||
+        (terminal &&
+          previous?.messageID === terminal &&
+          previous.attempt === attempt)
+      )
+        return 'leave';
+      const assistant =
+        terminal || filtered
+          ? history.findLast((row) => row.type === 'assistant')
+          : undefined;
+      if (
+        terminal &&
+        (this.v2Steps.has(sessionID) ||
+          (assistant
+            ? assistant.id !== terminal ||
+              nestedField(assistant.error, 'type') !== failure.type ||
+              (assistant.agent !== undefined &&
+                !this.sameAgentOwner(
+                  normalizeAgentHint(assistant.agent),
+                  primary.agent,
+                )) ||
+              (assistant.model !== undefined &&
+                !sameEntry(
+                  readNativeModel(assistant.model, true),
+                  primary.model,
+                ))
+            : filtered))
+      )
+        return 'leave';
+      if (!terminal) primary.retryOffered = true;
+      if (!filtered || previous?.used === 2) return;
+      if (
+        typeof attempt !== 'number' ||
+        !Number.isSafeInteger(attempt) ||
+        attempt < 1 ||
+        !this.canContinue(sessionID, primary)
+      )
+        return 'leave';
+      const pending = {
+        primary,
+        attempt,
+        terminal,
+        previous:
+          typeof assistant?.id === 'string' &&
+          nestedField(assistant.retry, 'attempt') === attempt
+            ? assistant.id
+            : undefined,
+      };
+      this.pendingContinues.set(sessionID, pending);
+      if (terminal) {
+        // Wake the host without committing any text before it resolves the route.
+        await admitInternalSynthetic(
+          native.session,
+          {
+            sessionID,
+            text: '',
+            metadata: { [CONTINUE_WAKE]: terminal },
+            delivery: 'steer',
+            resume: true,
+          },
+          () => {
+            throw new Error('Invalid content-filter continuation admission');
+          },
+        );
+        if (!live()) {
+          if (this.pendingContinues.get(sessionID) === pending)
+            this.pendingContinues.delete(sessionID);
+          return 'leave';
+        }
+      }
+      return 'retry';
+    } catch (error) {
+      if (
+        terminal &&
+        (!live() ||
+          nestedField(error, '_tag') === 'Session.SyntheticConflictError') &&
+        this.pendingContinues.get(sessionID)?.terminal === terminal
+      )
+        this.pendingContinues.delete(sessionID);
+      log(
+        '[foreground-fallback] could not confirm primary failure',
+        stringifyError(error),
+      );
+      return 'leave';
+    }
+  }
   setPolicyLoader(
     load: PolicyLoader,
     readLaunch: ReadLaunch,
     switchLaunch?: SwitchLaunch,
+    continueOverrideEnabled?: (sessionID: string) => boolean,
   ): void {
     this.loadPolicy = load;
     this.readLaunch = readLaunch;
     this.switchLaunch = switchLaunch;
+    this.continueOverrideEnabled = continueOverrideEnabled;
   }
   private hydratePolicy(sessionID: string) {
     if (!this.loadPolicy) return;
@@ -1289,6 +1576,8 @@ export class ForegroundFallbackManager {
     this.turnEpoch.clear();
     this.downProviders.clear();
     this.authGrace.clear();
+    this.primaryAttempts.clear();
+    this.pendingContinues.clear();
   }
 
   private rememberOutcome(key: string, outcome: ChildOutcome) {
@@ -1303,10 +1592,8 @@ export class ForegroundFallbackManager {
   private refusalOutcome(
     sessionID: string,
     step: V2RefusalStep,
-    error: unknown,
-    rawFinish?: unknown,
+    failure: Failure,
     probe?: FallbackDescent,
-    failure = classifyFailure(error),
   ): Promise<string | undefined> {
     const key = `${sessionID}\0${step.assistantMessageID}`;
     const existing = this.childOutcomes.get(key);
@@ -1315,7 +1602,7 @@ export class ForegroundFallbackManager {
       key,
       probe
         ? this.continueAfterProbeRollback(sessionID, step, probe)
-        : this.handleV2Refusal(sessionID, step, failure, rawFinish),
+        : this.handleV2Refusal(sessionID, step, failure),
     );
     const { message } = failure;
     if (typeof message === 'string' && message)
@@ -1677,6 +1964,8 @@ export class ForegroundFallbackManager {
     this.sessionRetryEnabled.delete(id);
     this.authGrace.delete(id);
     this.v2Steps.delete(id);
+    this.primaryAttempts.delete(id);
+    this.pendingContinues.delete(id);
     // An in-flight switch releases inProgress in its own finally block.
     this.turnEpoch.delete(id);
     this.externalAdmissions.delete(id);
@@ -1862,9 +2151,7 @@ export class ForegroundFallbackManager {
       }
       return;
     }
-    const switchModel = (
-      this.input as PluginInput & { experimental_v2?: ExperimentalV2 }
-    ).experimental_v2?.switchModel;
+    const switchModel = this.input.experimental_v2?.switchModel;
     if (!switchModel) return;
     this.restoring.add(sessionID);
     let keepMarker = false;
@@ -2110,6 +2397,16 @@ export class ForegroundFallbackManager {
           sessionID: id,
         });
         this.forgetSession(id);
+        const native = this.nativeContinue;
+        if (native)
+          await serializeContinue(id, () =>
+            native.storage.remove(CONTINUE_KEY + id),
+          ).catch((error) =>
+            log(
+              '[foreground-fallback] continuation removal failed',
+              stringifyError(error),
+            ),
+          );
       }
       return;
     }
@@ -2120,6 +2417,27 @@ export class ForegroundFallbackManager {
     )
       return;
     switch (type) {
+      case 'session.execution.started':
+        if (typeof props.sessionID === 'string')
+          this.v2Steps.delete(props.sessionID);
+        break;
+
+      case 'session.model.selected':
+        if (typeof props.sessionID === 'string') {
+          const primary = this.primaryAttempts.get(props.sessionID);
+          if (
+            primary &&
+            !sameEntry(
+              primary.selection ?? undefined,
+              readNativeModel(props.model, true),
+            )
+          ) {
+            primary.selectionChanged = true;
+            this.pendingContinues.delete(props.sessionID);
+          }
+        }
+        break;
+
       case 'session.execution.failed':
         await this.handleV2ExecutionFailed(props, rawEvent);
         break;
@@ -2137,9 +2455,27 @@ export class ForegroundFallbackManager {
         break;
 
       case 'session.step.ended':
-      case 'session.execution.succeeded':
         await this.handleV2StepEnded(type, props);
         break;
+
+      case 'session.execution.succeeded': {
+        const { sessionID } = props;
+        if (typeof sessionID !== 'string') break;
+        const primary = this.primaryAttempts.get(sessionID);
+        const turn = this.turnEpoch.get(sessionID)?.turn;
+        if (
+          (rawEvent.created !== undefined &&
+            !(await this.confirmV2Success(sessionID, rawEvent.created))) ||
+          this.disposed ||
+          this.turnEpoch.get(sessionID)?.turn !== turn ||
+          this.primaryAttempts.get(sessionID) !== primary
+        )
+          break;
+        this.primaryAttempts.delete(sessionID);
+        this.pendingContinues.delete(sessionID);
+        await this.handleV2StepEnded(type, props);
+        break;
+      }
 
       case 'session.status':
         this.handleSessionStatus(props);
@@ -2221,6 +2557,39 @@ export class ForegroundFallbackManager {
   ): Promise<void> {
     if (typeof props.sessionID !== 'string' || !isRecord(props.error)) return;
     const { sessionID, error } = props;
+    const failure = classifyFailure(error);
+    const step = this.v2Steps.get(sessionID);
+    this.pendingContinues.delete(sessionID);
+    if (
+      step?.refusal &&
+      failure.type === 'provider.content-filter' &&
+      (props.assistantMessageID === undefined ||
+        props.assistantMessageID === step.assistantMessageID)
+    ) {
+      this.v2Steps.delete(sessionID);
+      void this.refusalOutcome(sessionID, step, failure);
+      return;
+    }
+    const primary =
+      step && this.primaryFor(sessionID, step.epoch, step.agent, step.model);
+    const mode = this.interventionMode(sessionID);
+    if (
+      mode &&
+      step &&
+      failure.type !== undefined &&
+      step.failureType === failure.type &&
+      primary &&
+      !primary.retryOffered &&
+      !primary.selectionChanged &&
+      this.isExecutingTurn(sessionID, step.epoch) &&
+      failure.scope &&
+      (mode !== 'explicit' || failure.explicitAdvance)
+    ) {
+      // The failed step identifies the request when no retry decision ran.
+      this.v2Steps.delete(sessionID);
+      await this.refusalOutcome(sessionID, step, failure);
+      return;
+    }
     const epoch = this.epochFor(sessionID);
     const descent = this.descent.get(sessionID);
     const attempt = descent?.reprobeAttempt;
@@ -2231,7 +2600,6 @@ export class ForegroundFallbackManager {
       this.isExecutingTurn(sessionID, attempt.epoch)
         ? descent
         : undefined;
-    const failure = classifyFailure(error);
     const { id: model, variant } = failure.noRoute ?? {};
     if (
       probe &&
@@ -2246,15 +2614,10 @@ export class ForegroundFallbackManager {
     ) {
       const outcome = await this.handleV2NoRoute(
         sessionID,
-        error,
-        {
-          ...(typeof rawEvent.id === 'string'
-            ? { executionID: rawEvent.id }
-            : {}),
-          time: { completed: rawEvent.created, created: rawEvent.created },
-        },
-        probe,
         failure,
+        rawEvent.id,
+        rawEvent.created,
+        probe,
       );
       if (outcome === 'obsolete') return;
     }
@@ -2272,6 +2635,10 @@ export class ForegroundFallbackManager {
     const descent = this.descent.get(sessionID);
     const attempt = descent?.reprobeAttempt;
     const step = this.v2Steps.get(sessionID);
+    this.v2Steps.delete(sessionID);
+    this.advanceTurn(sessionID, false);
+    this.primaryAttempts.delete(sessionID);
+    this.pendingContinues.delete(sessionID);
     if (
       !descent ||
       !attempt ||
@@ -2302,9 +2669,7 @@ export class ForegroundFallbackManager {
       return;
     const epoch = this.epochFor(sessionID);
     const fallback = toNativeModel(descent.retained);
-    const switchModel = (
-      this.input as PluginInput & { experimental_v2?: ExperimentalV2 }
-    ).experimental_v2?.switchModel;
+    const switchModel = this.input.experimental_v2?.switchModel;
     if (!fallback || !switchModel || this.disposed) return;
 
     this.restoring.add(sessionID);
@@ -2396,7 +2761,6 @@ export class ForegroundFallbackManager {
     kind: 'restore' | 'probe rollback' = 'probe rollback',
   ): Promise<{ selection: ChainEntry; agent?: string } | undefined> {
     const session = getClient(this.input).session;
-    if (typeof session.get !== 'function') return;
     const result = await withTimeout(
       session.get({ path: { id: sessionID } }),
       HOST_CALL_TIMEOUT_MS,
@@ -2582,17 +2946,15 @@ export class ForegroundFallbackManager {
   private handleV2StepFailed(props: Record<string, unknown>): void {
     if (
       typeof props.sessionID === 'string' &&
-      typeof props.assistantMessageID === 'string' &&
-      props.finish === 'content-filter'
+      typeof props.assistantMessageID === 'string'
     ) {
       const step = this.v2Steps.get(props.sessionID);
-      if (step?.assistantMessageID === props.assistantMessageID)
-        void this.refusalOutcome(
-          props.sessionID,
-          step,
-          props.error,
-          props.rawFinish,
-        );
+      if (step?.assistantMessageID !== props.assistantMessageID) return;
+      const type = nestedField(props.error, 'type');
+      if (typeof type === 'string') step.failureType = type;
+      // Stop or a native retry can still win after the step is published.
+      if (isContentFilterStep(props))
+        step.refusal = { rawFinish: props.rawFinish };
     }
   }
 
@@ -2608,6 +2970,8 @@ export class ForegroundFallbackManager {
         props.finish === 'length')
     ) {
       const step = this.v2Steps.get(props.sessionID);
+      if (type === 'session.execution.succeeded' && step?.refusal)
+        this.v2Steps.delete(props.sessionID);
       const restored = this.restoredFrom.get(props.sessionID);
       if (
         type === 'session.step.ended' &&
@@ -2656,6 +3020,35 @@ export class ForegroundFallbackManager {
     }
   }
 
+  private async confirmV2Success(
+    sessionID: string,
+    created: unknown,
+  ): Promise<boolean> {
+    if (!this.nativeContinue) return true;
+    if (!isHostTimestamp(created)) return false;
+    try {
+      const info = await withTimeout(
+        this.nativeContinue.session.get({ sessionID }),
+        HOST_CALL_TIMEOUT_MS,
+        'foreground execution lookup timed out',
+        this.timerSeam,
+      );
+      const busy = nestedField(nestedField(info, 'time'), 'busy');
+      // shortcut: a same-millisecond success is ambiguous until the host exposes an execution ID.
+      return (
+        nestedField(info, 'id') === sessionID &&
+        isHostTimestamp(busy) &&
+        created > busy
+      );
+    } catch (error) {
+      log('[foreground-fallback] could not confirm execution success', {
+        sessionID,
+        error: stringifyError(error),
+      });
+      return false;
+    }
+  }
+
   private handleSessionStatus(props: Record<string, unknown>): void {
     const sessionID = props.sessionID ?? nestedField(props.info, 'id');
     if (typeof sessionID !== 'string' || !sessionID) return;
@@ -2682,25 +3075,45 @@ export class ForegroundFallbackManager {
       agent?: string;
       model: { providerID: string; id: string; variant?: string };
       error: unknown;
+      attempt?: number;
       decision?: { retry: boolean; delay?: number };
     },
     switchModel: V2RetrySwitchModel,
   ): Promise<void> {
+    if (this.disposed) return;
     const { sessionID } = event;
     const failure = classifyFailure(event.error);
-    const selection = fromNativeModel(event.model);
-    const { id: from, variant } = selection;
+    const effective = fromNativeModel(event.model);
+    const epoch = this.epochFor(sessionID);
+    const hint = normalizeAgentHint(event.agent);
+    const primary = this.primaryFor(sessionID, epoch, hint, effective);
+    if (this.nativeContinue && !primary) return;
+    // A concurrent summary has its own counter, not the next primary retry.
+    if (primary?.attempt !== undefined && event.attempt !== primary.attempt + 1)
+      return;
     let failover = false;
     try {
-      if (this.disposed) return;
-      const epoch = this.epochFor(sessionID);
-      const hint = normalizeAgentHint(event.agent);
       if (hint) this.acceptAgent(sessionID, hint);
       const policy = this.hydratePolicy(sessionID);
       if (policy && (!(await policy) || !this.isCurrentTurn(sessionID, epoch)))
         return;
+      if (primary) {
+        const continuation = await this.preparePrimaryFailure(
+          sessionID,
+          epoch,
+          primary,
+          failure,
+          event.attempt,
+        );
+        if (!this.isCurrentTurn(sessionID, epoch)) return;
+        if (continuation === 'retry')
+          event.decision = { retry: true, delay: 0 };
+        if (continuation) return;
+      }
       const mode = this.interventionMode(sessionID);
       if (!mode || this.inProgress.has(sessionID)) return;
+      const selection = primary?.selection ?? effective;
+      const { id: from, variant } = selection;
       const operational = mode === 'explicit';
       const restored = this.restoredFrom.get(sessionID);
       this.restoredFrom.delete(sessionID);
@@ -2780,7 +3193,7 @@ export class ForegroundFallbackManager {
           probe?.retained,
           operational,
         );
-        if (nextModel)
+        if (nextModel && this.isCurrentTurn(sessionID, epoch))
           event.decision = { retry: true, delay: this.retryDelayMs };
       } finally {
         this.inProgress.delete(sessionID);
@@ -2795,7 +3208,7 @@ export class ForegroundFallbackManager {
       log('[foreground-fallback] v2 retry hook observed', {
         sessionID,
         agent: event.agent,
-        from,
+        from: effective.id,
         failover,
         steering: this.retryEnabledFor(sessionID, this.readLaunch?.(sessionID)),
         type: typeof error?.type === 'string' ? error.type : undefined,
@@ -2954,21 +3367,17 @@ export class ForegroundFallbackManager {
 
   private async handleV2NoRoute(
     sessionID: string,
-    error: Record<string, unknown>,
-    entry: Record<string, unknown>,
+    reason: Failure,
+    executionID: unknown,
+    failedAt: number,
     probe?: FallbackDescent,
-    reason = classifyFailure(error),
   ): Promise<'obsolete' | undefined> {
     if (
       this.disposed ||
-      error.type !== 'provider.no-route' ||
-      typeof error.message !== 'string' ||
-      !isRecord(entry.time) ||
-      typeof entry.time.completed !== 'number' ||
-      !Number.isFinite(entry.time.completed)
+      typeof reason.message !== 'string' ||
+      !Number.isFinite(failedAt)
     )
       return;
-    const failedAt = entry.time.completed;
     if (failedAt < this.startedAt) return 'obsolete';
     const epoch = this.epochFor(sessionID);
     try {
@@ -2996,60 +3405,31 @@ export class ForegroundFallbackManager {
         !policyLive()
       )
         return;
-      const current = isRecord(data.model) ? data.model : undefined;
+      const current = readNativeModel(data.model, !launch);
       if (
         launch &&
         (!this.readLaunch?.(sessionID) ||
           data.agent !== launch.agent ||
-          !attributed ||
-          typeof current?.providerID !== 'string' ||
-          typeof current.id !== 'string' ||
-          (current.variant !== undefined &&
-            typeof current.variant !== 'string') ||
+          !current ||
+          current.id !== attributed ||
           (failedVariant !== undefined &&
             failedVariant !== (current.variant ?? 'default')) ||
-          `${current.providerID}/${current.id}` !== attributed ||
-          !this.resolveChain(
-            launch.agent,
-            { id: attributed, variant: current.variant },
-            sessionID,
-          ).length)
+          !this.resolveChain(launch.agent, current, sessionID).length)
       )
         return;
       if (typeof data.parentID === 'string' && data.parentID) {
         this.sessionParent.set(sessionID, data.parentID);
       }
-      let anchor = entry;
+      let anchor: string;
       if (launch) {
-        const executionID =
-          typeof entry.executionID === 'string' ? entry.executionID : undefined;
-        if (!executionID) return;
-        anchor = { ...entry, id: executionID };
-      }
-      if (typeof anchor.id !== 'string') {
-        let history: { data?: unknown; error?: unknown };
-        try {
-          history = await withTimeout(
-            session.messages({ path: { id: sessionID } }),
-            HOST_CALL_TIMEOUT_MS,
-            'foreground no-route context lookup timed out',
-          );
-          if (
-            responseError(history) !== undefined ||
-            !Array.isArray(history.data)
-          )
-            throw new Error('foreground no-route context unavailable');
-        } catch (error) {
-          if (data.parentID) throw error;
-          history = await withTimeout(
-            session.messages({
-              path: { id: sessionID },
-              query: { limit: FALLBACK_REPLAY_TAIL_MESSAGES },
-            }),
-            HOST_CALL_TIMEOUT_MS,
-            'foreground no-route tail lookup timed out',
-          );
-        }
+        if (typeof executionID !== 'string' || !executionID) return;
+        anchor = executionID;
+      } else {
+        const history = await withTimeout(
+          session.messages({ path: { id: sessionID } }),
+          HOST_CALL_TIMEOUT_MS,
+          'foreground no-route context lookup timed out',
+        );
         if (
           responseError(history) !== undefined ||
           !Array.isArray(history.data)
@@ -3061,53 +3441,29 @@ export class ForegroundFallbackManager {
             isRecord(message.info) &&
             isNoRouteAnchor(message.info.role, message.info.status),
         );
-        if (!isRecord(input) || !isRecord(input.info)) return;
-        anchor = {
-          ...input.info,
-          id:
-            typeof input.info.id === 'string'
-              ? noRouteOutcomeID(input.info.id, error.message)
-              : undefined,
-        };
+        const info = input?.info;
+        if (!info || typeof info.time?.created !== 'number') return;
+        if (info.time.created > failedAt) return 'obsolete';
+        if (typeof info.id !== 'string') return;
+        anchor = noRouteOutcomeID(info.id, reason.message);
       }
-      if (
-        isRecord(anchor.time) &&
-        typeof anchor.time.created === 'number' &&
-        anchor.time.created > failedAt
-      )
-        return 'obsolete';
-      if (
-        typeof anchor.id !== 'string' ||
-        !isRecord(anchor.time) ||
-        typeof anchor.time.created !== 'number' ||
-        !this.isCurrentTurn(sessionID, epoch) ||
-        !policyLive()
-      )
-        return;
-      let agent =
-        normalizeAgentHint(data.agent) ??
-        normalizeAgentHint(anchor.agent) ??
-        this.sessionAgent.get(sessionID) ??
-        (await resolveSessionAgent(getClient(this.input), sessionID, {
-          directory: this.input.directory,
-        }));
+      if (!this.isCurrentTurn(sessionID, epoch) || !policyLive()) return;
+      let agent = this.v2AgentName(sessionID, data.agent);
       if (
         !agent &&
         data.id === sessionID &&
         data.parentID == null &&
         data.agent == null
       ) {
-        const native = (
-          this.input as PluginInput & { experimental_v2?: ExperimentalV2 }
-        ).experimental_v2;
-        const owner = normalizeAgentHint(await native?.resolveDefaultAgent?.());
+        const owner = normalizeAgentHint(
+          await this.input.experimental_v2?.resolveDefaultAgent?.(),
+        );
         if (!this.isCurrentTurn(sessionID, epoch) || !policyLive()) return;
         agent = this.sessionAgent.get(sessionID);
         if (!agent && owner && this.hasFallbackChain(sessionID, owner))
           agent = owner;
       }
-      if (!agent || !this.isCurrentTurn(sessionID, epoch) || !policyLive())
-        return;
+      if (!agent) return;
       const failedModel = reason.noRoute?.id;
       if (probe) {
         if (
@@ -3118,35 +3474,27 @@ export class ForegroundFallbackManager {
           return;
         this.recordRequestRejection(sessionID, probe.origin, reason);
       }
-      const failure = launch
-        ? attributed
-        : (failedModel ??
-          (typeof current?.providerID === 'string' &&
-          typeof current.id === 'string'
-            ? `${current.providerID}/${current.id}`
-            : this.sessionModel.get(sessionID)?.id));
-      const observed = readNativeModel(current);
+      const failure =
+        failedModel ?? current?.id ?? this.sessionModel.get(sessionID)?.id;
       const model =
         failure && parseModelReference(failure)
           ? {
               id: failure,
               variant:
                 failedVariant ??
-                (observed?.id === failure ? observed.variant : undefined),
+                (current?.id === failure ? current.variant : undefined),
             }
           : undefined;
       await this.refusalOutcome(
         sessionID,
         {
-          assistantMessageID: anchor.id,
+          assistantMessageID: anchor,
           agent,
           model,
           epoch,
         },
-        error,
-        undefined,
-        probe,
         reason,
+        probe,
       );
     } catch (error) {
       log('[foreground-fallback] v2 no-route lookup failed', {
@@ -3175,7 +3523,7 @@ export class ForegroundFallbackManager {
         await this.sendV2Continuation(
           sessionID,
           this.sessionAgent.get(sessionID) ?? step.agent,
-          true,
+          'provider.no-route',
           step.epoch,
         )
       )
@@ -3194,12 +3542,33 @@ export class ForegroundFallbackManager {
     sessionID: string,
     step: V2RefusalStep,
     failure: Failure,
-    rawFinish: unknown,
   ): Promise<string | undefined> {
-    const epoch = step.epoch;
+    if (!this.isExecutingTurn(sessionID, step.epoch)) return;
+    const epoch = this.epochFor(sessionID);
+    const primary = this.primaryFor(sessionID, epoch, step.agent, step.model);
     const policy = this.hydratePolicy(sessionID);
     if ((policy && !(await policy)) || !this.isCurrentTurn(sessionID, epoch))
       return;
+    if (
+      this.nativeContinue &&
+      !primary &&
+      failure.type === 'provider.content-filter'
+    )
+      return;
+    // No-route is anchored to the execution before a primary request exists.
+    if (primary && failure.type !== 'provider.no-route') {
+      const continuation = await this.preparePrimaryFailure(
+        sessionID,
+        epoch,
+        primary,
+        failure,
+        (primary.attempt ?? 0) + 1,
+        step.assistantMessageID,
+      );
+      if (!this.isCurrentTurn(sessionID, epoch) || continuation === 'leave')
+        return;
+      if (continuation === 'retry') return primary.model.id;
+    }
     const mode = this.interventionMode(sessionID);
     if (!mode) return;
     const operational = mode === 'explicit';
@@ -3210,9 +3579,7 @@ export class ForegroundFallbackManager {
         ? this.restoredFrom.get(sessionID)
         : undefined;
     this.restoredFrom.delete(sessionID);
-    const switchModel = (
-      this.input as PluginInput & { experimental_v2?: ExperimentalV2 }
-    ).experimental_v2?.switchModel;
+    const switchModel = this.input.experimental_v2?.switchModel;
     if (
       this.disposed ||
       this.inProgress.has(sessionID) ||
@@ -3220,13 +3587,12 @@ export class ForegroundFallbackManager {
       (!operational && !switchModel)
     )
       return;
-    const selection = step.model;
+    const selection = primary?.selection ?? step.model;
     const from = selection?.id;
     const probe = operational
       ? undefined
       : this.failedProbe(sessionID, selection, epoch, step.assistantMessageID);
     if (!operational && this.lateAttempt(sessionID, selection)) return;
-    this.v2Steps.delete(sessionID);
     const current = operational ? selection : this.sessionModel.get(sessionID);
     if (!this.resolveChain(agent, current, sessionID).length) return;
     const policyLive = this.policyFence(sessionID);
@@ -3235,11 +3601,10 @@ export class ForegroundFallbackManager {
       sessionID,
       agent: step.agent,
       from,
-      rawFinish,
+      rawFinish: step.refusal?.rawFinish,
     });
     try {
       const session = getClient(this.input).session;
-      if (typeof session.get !== 'function') return;
       const result = await withTimeout(
         session.get({ path: { id: sessionID } }),
         HOST_CALL_TIMEOUT_MS,
@@ -3248,6 +3613,7 @@ export class ForegroundFallbackManager {
       const data: unknown = result.data;
       const launch = this.readLaunch?.(sessionID);
       if (
+        !this.isCurrentTurn(sessionID, epoch) ||
         !policyLive() ||
         !this.retryEnabledFor(sessionID, launch) ||
         !isRecord(data)
@@ -3272,7 +3638,6 @@ export class ForegroundFallbackManager {
           !sameEntry(observed, selection))
       )
         return;
-      if (!this.isCurrentTurn(sessionID, epoch)) return;
       if (operational && !launch) return;
       if (agent) this.acceptAgent(sessionID, agent);
       const continuationPolicyLive = this.policyFence(sessionID);
@@ -3290,23 +3655,30 @@ export class ForegroundFallbackManager {
             selection,
             failure,
             switchModel,
-            // The selection is durable across turns, but not session deletion.
+            // An issued native switch remains durable across turns.
             () =>
               !this.disposed &&
               this.turnEpoch.get(sessionID)?.lifetime === epoch.lifetime,
             probe?.retained,
             operational,
           );
-      if (!nextModel || !continuationPolicyLive()) return;
+      if (
+        !nextModel ||
+        !this.isCurrentTurn(sessionID, epoch) ||
+        !continuationPolicyLive()
+      )
+        return;
       if (
         await this.sendV2Continuation(
           sessionID,
           step.agent,
-          failure.type === 'provider.no-route',
+          failure.type,
           epoch,
         )
-      )
+      ) {
+        if (!this.isCurrentTurn(sessionID, epoch)) return;
         return nextModel;
+      }
     } catch (err) {
       // A timed-out admission may still land; only its busy event releases
       // the continuation fence, never this uncertain failure.
@@ -3325,11 +3697,16 @@ export class ForegroundFallbackManager {
   private async sendV2Continuation(
     sessionID: string,
     agentName: string,
-    noRoute: boolean,
+    failureType: unknown,
     epoch: TurnEpoch,
   ): Promise<boolean> {
     if (!this.isCurrentTurn(sessionID, epoch)) return false;
-    const text = noRoute ? NO_ROUTE_CONTINUATION : REFUSAL_CONTINUATION;
+    const text =
+      failureType === 'provider.no-route'
+        ? NO_ROUTE_CONTINUATION
+        : failureType === 'provider.content-filter'
+          ? REFUSAL_CONTINUATION
+          : FAILED_REQUEST_CONTINUATION;
     this.awaitingRun.add(sessionID);
     const promptResult = await withTimeout(
       getClient(this.input).session.promptAsync({

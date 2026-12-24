@@ -610,7 +610,9 @@ describe('v2 setup feature gates', () => {
             }
           : {}),
       });
-      const { ctx, promptHooks, retryHooks } = makeCtx(projectDir);
+      const { ctx, promptHooks, contextHooks, retryHooks } =
+        makeCtx(projectDir);
+      ctx.session.context = async () => [];
       if (marketplace) {
         ctx.agent.list = async () => [
           {
@@ -643,10 +645,19 @@ describe('v2 setup feature gates', () => {
           messageID: 'msg_static_fallback',
           prompt: { text: 'hello' },
         } as never);
-        const event = {
+        const request = {
           sessionID: 'ses_static_fallback',
           agent,
           model: { providerID: 'test', id: 'primary' },
+        };
+        await contextHooks[0]({
+          ...request,
+          messages: [],
+          system: [],
+          tools: {},
+        } as never);
+        const event = {
+          ...request,
           error: {
             type: 'provider.rate-limit',
             status: 429,

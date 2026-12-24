@@ -45,6 +45,7 @@ export type V2EventSubscriptionType =
   | (typeof IDENTITY_TYPES)[number]
   | (typeof LIFECYCLE_TYPES)[number]
   | (typeof STEP_TYPES)[number]
+  | 'session.model.selected'
   | InboxEventType
   | (typeof INPUT_TYPES)[number]
   | (typeof INTERVIEW_TEXT_TYPES)[number];
@@ -72,6 +73,7 @@ export function buildV2EventSubscriptionTypes(
     for (const type of LIFECYCLE_TYPES) types.add(type);
   }
   if (options.fallback) {
+    types.add('session.model.selected');
     for (const type of STEP_TYPES) types.add(type);
     for (const type of INBOX_TYPES) types.add(type);
   }

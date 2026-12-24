@@ -51,6 +51,7 @@ import {
 import * as loggerModule from './utils/logger';
 import * as zip from './utils/zip-extractor';
 import { createSessionPromptBridge } from './v2/setup';
+import type { V2SessionPromptEvent } from './v2/types';
 
 async function requireMarketplaceService(bridge: RegistryFactoryBridge) {
   const service = await bridge.getMarketplaceService?.();
@@ -762,7 +763,7 @@ describe('plugin tool registration', () => {
       expect(visiblePrompt?.match(/<Marketplace agents>/g)).toHaveLength(1);
       const switchModel = mock(async () => ({}));
       const retry = async (id: string) => {
-        await hooks['v2.session.retry']?.(
+        await hooks.fallbackService?.handleV2Retry(
           {
             sessionID: 'marketplace-fallback',
             agent: 'SelectedVisible',
@@ -807,7 +808,7 @@ describe('plugin tool registration', () => {
     }
   });
 
-  test('fresh desired projection checks the native MCP inventory', async () => {
+  test('fresh desired projection uses newly enabled builtin MCPs', async () => {
     const originalEnv = { ...process.env };
     const root = await mkdtemp(
       '/tmp/oh-my-opencode-slim-marketplace-fresh-mcp-',
@@ -2897,7 +2898,7 @@ describe('plugin config model inheritance', () => {
         return output.message.agent;
       };
       const retry = (sessionID: string) =>
-        hooks['v2.session.retry']?.(
+        hooks.fallbackService?.handleV2Retry(
           {
             sessionID,
             model: { providerID: 'test', id: 'slim' },
@@ -2968,7 +2969,7 @@ describe('plugin config model inheritance', () => {
         })(),
       ).toBeUndefined();
       const switchModel = mock(async () => ({}));
-      await hooks['v2.session.retry']?.(
+      await hooks.fallbackService?.handleV2Retry(
         {
           sessionID: 'parent',
           agent: 'orchestrator',
@@ -2989,26 +2990,32 @@ describe('plugin config model inheritance', () => {
         })(),
       ).toBe('backup/child#max');
 
-      // v2's model-discovery update can contain no parts. With timed probes
-      // unconfigured, it still clears the old provider mark so children do
-      // not stay routed away from a newly selected parent provider.
-      const selected = { providerID: 'provider', modelID: 'primary' };
-      await hooks['chat.message']?.(
-        {
-          sessionID: 'parent',
-          messageID: 'manual-model-context',
-          agent: 'orchestrator',
-          model: selected,
-        } as never,
-        {
-          message: {
-            id: 'manual-model-context',
-            sessionID: 'parent',
-            role: 'assistant',
-            model: selected,
-          },
-        } as never,
+      // Correlate an external prompt with its first observed selection.
+      const bridge = createSessionPromptBridge(
+        async () => {},
+        hooks.fallbackService,
       );
+      const prompt: V2SessionPromptEvent = {
+        sessionID: 'parent',
+        messageID: 'manual-model-context',
+        prompt: { text: 'continue' },
+      };
+      const finish = bridge.observePromptIntent(prompt);
+      await bridge.handlePrompt(prompt);
+      finish?.();
+      await bridge.observeContext({
+        sessionID: prompt.sessionID,
+        agent: 'orchestrator',
+        model: { providerID: 'provider', id: 'primary' },
+        messages: [
+          {
+            id: prompt.messageID,
+            role: 'user',
+            content: [],
+            metadata: prompt.metadata,
+          },
+        ],
+      } as never);
       expect(
         (hooks as any)['v2.resolveDelegatedModel']({
           agentType: 'operator',
@@ -3614,9 +3621,6 @@ describe('plugin foreground fallback host gating', () => {
   let originalEnv: typeof process.env;
   let projectDir: string;
 
-  const V2_NOTICE =
-    '[foreground-fallback] v2 replay fallback disabled (no atomic per-turn model switch); retry-hook steering active';
-
   const createFallbackClient = () => {
     const noop = async () => ({});
     const messages = mock(async () => ({ data: [] }));
@@ -3698,7 +3702,10 @@ describe('plugin foreground fallback host gating', () => {
     });
     try {
       await hooks.config?.({ agent: {} });
-      await hooks['v2.session.retry']?.(retry() as never, switchModel as never);
+      await hooks.fallbackService?.handleV2Retry(
+        retry() as never,
+        switchModel as never,
+      );
       expect(switchModel).not.toHaveBeenCalled();
       await hooks['chat.message']?.(
         {
@@ -3712,7 +3719,10 @@ describe('plugin foreground fallback host gating', () => {
           parts: [],
         } as never,
       );
-      await hooks['v2.session.retry']?.(retry() as never, switchModel as never);
+      await hooks.fallbackService?.handleV2Retry(
+        retry() as never,
+        switchModel as never,
+      );
       expect(switchModel).toHaveBeenCalledTimes(1);
     } finally {
       await hooks.dispose?.();
@@ -3763,7 +3773,7 @@ describe('plugin foreground fallback host gating', () => {
       await hooks.config?.({ agent: {} });
       let sessionID = 'configured-reprobe';
       const fallback = () =>
-        hooks['v2.session.retry']?.(
+        hooks.fallbackService?.handleV2Retry(
           {
             sessionID,
             agent: 'orchestrator',
@@ -3783,15 +3793,7 @@ describe('plugin foreground fallback host gating', () => {
       const bridge = createSessionPromptBridge(
         async (input) =>
           hooks['chat.message']?.(input as never, undefined as never),
-        hooks.fallbackService?.observeExternalPromptIntent.bind(
-          hooks.fallbackService,
-        ),
-        hooks.fallbackService?.noteV2ExternalSelection.bind(
-          hooks.fallbackService,
-        ),
-        hooks.fallbackService?.stampV2ExternalPrompt.bind(
-          hooks.fallbackService,
-        ),
+        hooks.fallbackService,
       );
       const context = (
         messageID: string,
@@ -3937,33 +3939,6 @@ describe('plugin foreground fallback host gating', () => {
     }
   });
 
-  test('v2 host logs the steering notice once', async () => {
-    const captured: string[] = [];
-    const capture = spyOn(loggerModule, 'log').mockImplementation(
-      (message: string) => {
-        captured.push(message);
-      },
-    );
-    try {
-      const { client } = createFallbackClient();
-      const hooks = await plugin({
-        client,
-        directory: projectDir,
-        worktree: projectDir,
-        serverUrl: new URL('http://127.0.0.1:4096'),
-      } as never);
-
-      // The startup notice is emitted exactly once.
-      expect(captured.filter((message) => message === V2_NOTICE)).toHaveLength(
-        1,
-      );
-
-      await hooks.dispose?.();
-    } finally {
-      capture.mockRestore();
-    }
-  });
-
   test('v2 host: retry-hook steering advances the chain in place', async () => {
     const { client, abort, promptAsync } = createFallbackClient();
     const hooks = await plugin({
@@ -3985,7 +3960,7 @@ describe('plugin foreground fallback host gating', () => {
         error: { message: 'Rate limit exceeded' },
         decision: { retry: true, delay: 2_000 },
       };
-      await hooks['v2.session.retry']?.(
+      await hooks.fallbackService?.handleV2Retry(
         retryEvent as never,
         switchModel as never,
       );
@@ -4036,7 +4011,7 @@ describe('plugin foreground fallback host gating', () => {
         error: { message: 'rate limit' },
         decision: { retry: true, delay: 2_000 },
       };
-      await hooks['v2.session.retry']?.(
+      await hooks.fallbackService?.handleV2Retry(
         retryEvent as never,
         switchModel as never,
       );
@@ -4080,15 +4055,15 @@ describe('plugin foreground fallback host gating', () => {
       await hooks.event?.({
         event: { type: 'session.step.started', data },
       } as never);
+      const error = { type: 'provider.content-filter', message: 'blocked' };
       await hooks.event?.({
         event: {
           type: 'session.step.failed',
-          data: {
-            ...data,
-            finish: 'content-filter',
-            error: { type: 'provider.content-filter', message: 'blocked' },
-          },
+          data: { ...data, finish: 'content-filter', error },
         },
+      } as never);
+      await hooks.event?.({
+        event: { type: 'session.execution.failed', data: { sessionID, error } },
       } as never);
       await settle();
     };
@@ -4108,14 +4083,16 @@ describe('plugin foreground fallback host gating', () => {
       expect(promptAsync).toHaveBeenCalledTimes(1);
       await start('epoch-external');
       expect(switchModel).toHaveBeenCalledTimes(2);
-      await hooks['chat.message']?.(
-        {
-          sessionID: 'epoch-external',
-          agent: 'orchestrator',
-          parts: [{ type: 'text', text: 'new turn' }],
-        } as never,
-        {} as never,
+      const bridge = createSessionPromptBridge(
+        async () => {},
+        hooks.fallbackService,
       );
+      const finish = bridge.observePromptIntent({
+        sessionID: 'epoch-external',
+        messageID: 'new-prompt',
+        prompt: { text: 'new turn' },
+      });
+      finish?.();
       second.resolve();
       await settle();
       expect(promptAsync).toHaveBeenCalledTimes(1);
@@ -4149,7 +4126,7 @@ describe('plugin foreground fallback host gating', () => {
         } as never,
         {} as never,
       );
-      await hooks['v2.session.retry']?.(
+      await hooks.fallbackService?.handleV2Retry(
         {
           sessionID: 'changed-agent',
           agent: 'oracle',
@@ -4172,7 +4149,7 @@ describe('plugin foreground fallback host gating', () => {
         } as never,
         {} as never,
       );
-      await hooks['v2.session.retry']?.(
+      await hooks.fallbackService?.handleV2Retry(
         {
           sessionID: 'compaction-agent',
           agent: 'compaction',
@@ -4232,18 +4209,19 @@ describe('plugin foreground fallback host gating', () => {
       await hooks.event?.({
         event: { type: 'session.step.started', data },
       } as never);
+      const error = { type: 'provider.content-filter', message: 'blocked' };
       await hooks.event?.({
         event: {
           type: 'session.step.failed',
-          data: {
-            ...data,
-            finish: 'content-filter',
-            error: { type: 'provider.content-filter', message: 'blocked' },
-          },
+          data: { ...data, finish: 'content-filter', error },
         },
       } as never);
-      // The refusal outcome is created by the failed step event itself; the
-      // pending-outcome read only observes it.
+      await hooks.event?.({
+        event: {
+          type: 'session.execution.failed',
+          data: { sessionID: data.sessionID, error },
+        },
+      } as never);
       const pending = hooks.fallbackService?.pendingRefusalOutcome(
         data.sessionID,
         data.assistantMessageID,
@@ -4286,7 +4264,7 @@ describe('plugin foreground fallback host gating', () => {
         {} as never,
       );
       const switchModel = mock(async () => ({}));
-      await hooks['v2.session.retry']?.(
+      await hooks.fallbackService?.handleV2Retry(
         {
           sessionID: 'sidebar-switch',
           agent: 'orchestrator',
@@ -4323,7 +4301,7 @@ describe('plugin foreground fallback host gating', () => {
     }
   });
 
-  test('v2 host with fallback explicitly disabled: no notice, no steering', async () => {
+  test('v2 host with fallback explicitly disabled: registered without steering', async () => {
     await Bun.write(
       `${projectDir}/oh-my-opencode-slim.json`,
       JSON.stringify({
@@ -4334,17 +4312,9 @@ describe('plugin foreground fallback host gating', () => {
         },
       }),
     );
-    const captured: string[] = [];
-    const capture = spyOn(loggerModule, 'log').mockImplementation(
-      (message: string) => {
-        captured.push(message);
-      },
-    );
+    const hooks = await createHooks();
     try {
-      const hooks = await createHooks();
-      expect(captured.filter((message) => message === V2_NOTICE)).toHaveLength(
-        0,
-      );
+      expect(hooks.fallbackService).toBeDefined();
       // Steering follows the same user switch: a configured chain must not
       // make the retry hook act when fallback is disabled.
       const switchModel = mock(async () => ({}));
@@ -4355,19 +4325,18 @@ describe('plugin foreground fallback host gating', () => {
         error: { message: 'Rate limit exceeded' },
         decision: { retry: true, delay: 2_000 },
       };
-      await hooks['v2.session.retry']?.(
+      await hooks.fallbackService?.handleV2Retry(
         retryEvent as never,
         switchModel as never,
       );
       expect(switchModel).not.toHaveBeenCalled();
       expect(retryEvent.decision).toEqual({ retry: true, delay: 2_000 });
-      await hooks.dispose?.();
     } finally {
-      capture.mockRestore();
+      await hooks.dispose?.();
     }
   });
 
-  test('v2 host with foreground-fallback hook disabled: no notice, no steering', async () => {
+  test('v2 host with foreground-fallback hook disabled: no service or steering', async () => {
     await Bun.write(
       `${projectDir}/oh-my-opencode-slim.json`,
       JSON.stringify({
@@ -4380,46 +4349,22 @@ describe('plugin foreground fallback host gating', () => {
         },
       }),
     );
-    const captured: string[] = [];
-    const capture = spyOn(loggerModule, 'log').mockImplementation(
-      (message: string) => {
-        captured.push(message);
-      },
-    );
+    const hooks = await createHooks();
     try {
-      const hooks = await createHooks();
-      expect(captured.filter((message) => message === V2_NOTICE)).toHaveLength(
-        0,
-      );
-      // disabled_hooks gates steering identically to fallback.enabled.
-      const switchModel = mock(async () => ({}));
-      const retryEvent = {
-        sessionID: 'sess-v2-hook-off',
-        agent: 'orchestrator',
-        model: { providerID: 'openai', id: 'gpt-b' },
-        error: { message: 'Rate limit exceeded' },
-        decision: { retry: true, delay: 2_000 },
-      };
-      await hooks['v2.session.retry']?.(
-        retryEvent as never,
-        switchModel as never,
-      );
-      expect(switchModel).not.toHaveBeenCalled();
-      expect(retryEvent.decision).toEqual({ retry: true, delay: 2_000 });
+      expect(hooks.fallbackService).toBeUndefined();
       await hooks.config?.({ agent: {} });
       const result = await hooks['v2.refreshProfiles']({ detached: true });
       if (!result.ok) throw new Error(result.reason);
       const delegate = (isAvailable: (model: { id: string }) => boolean) =>
         hooks['v2.resolveDelegatedModel']({
           agentType: 'explorer',
-          parentSessionID: retryEvent.sessionID,
+          parentSessionID: 'sess-v2-hook-off',
           bundle: result.bundle,
         })(isAvailable);
       expect(delegate(() => true)).toBe('retired/primary');
       expect(delegate(({ id }) => id === 'backup')).toBeUndefined();
-      await hooks.dispose?.();
     } finally {
-      capture.mockRestore();
+      await hooks.dispose?.();
     }
   });
 });

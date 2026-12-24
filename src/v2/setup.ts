@@ -114,6 +114,7 @@ import {
   observeSyntheticHistory,
   recordInternalAdmission,
   sameAdmission,
+  stripContinuationWakes,
   type V2Admission,
 } from './internal-admissions';
 import type { V2InterviewBridge } from './interview-bridge';
@@ -248,7 +249,6 @@ export type V1ChatMessageInput = {
   model?: { providerID: string; modelID: string; variant?: string };
   messageID?: string;
   parts?: unknown[];
-  v2Admission?: true;
 };
 
 /** Deps injected into the single session context hook. */
@@ -754,6 +754,7 @@ export type ChatHeaderSessionStates = Map<string, ChatHeaderSessionState>;
 export function observeChatHeaderState(
   states: ChatHeaderSessionStates,
   event: V2SessionContextEvent,
+  continuationInserted = false,
 ): void {
   const trailing = trailingUserMessage(event.messages);
   if (!trailing) return;
@@ -764,6 +765,7 @@ export function observeChatHeaderState(
   states.set(event.sessionID, {
     ...(messageID ? { messageID } : {}),
     internal:
+      continuationInserted ||
       metadataMarked ||
       (messageID ? isInternalAdmission(event.sessionID, messageID) : false),
   });
@@ -888,6 +890,7 @@ export function createSessionCompactionBridge(
     try {
       if (!event || typeof event !== 'object') return;
       if (!Array.isArray(event.messages)) return;
+      stripContinuationWakes(event);
       // Same v1-view bridging as the context handler's messages
       // transform: `parts` shares the `content` array reference so
       // in-place part edits propagate, and `event.messages` is rebuilt
@@ -1284,13 +1287,12 @@ export function createPermissionRulesBridge(
  */
 export function createSessionPromptBridge(
   chatMessage: (input: V1ChatMessageInput, output: unknown) => Promise<void>,
-  noteExternalPromptIntent?: (
-    sessionID: string,
-    messageID: string,
-    ticket?: number,
-  ) => unknown,
-  noteExternalSelection?: ForegroundFallbackManager['noteV2ExternalSelection'],
-  stampExternalPrompt?: ForegroundFallbackManager['stampV2ExternalPrompt'],
+  fallback?: Pick<
+    ForegroundFallbackService,
+    | 'observeExternalPromptIntent'
+    | 'noteV2ExternalSelection'
+    | 'stampV2ExternalPrompt'
+  >,
 ): V2SessionPromptBridge {
   const preparing = new Map<
     string,
@@ -1326,7 +1328,7 @@ export function createSessionPromptBridge(
 
   return {
     observePromptIntent(event) {
-      if (!noteExternalPromptIntent) return;
+      if (!fallback) return;
       if (!event || typeof event !== 'object') return;
       const sessionID = event.sessionID;
       const messageID = event.messageID;
@@ -1345,26 +1347,21 @@ export function createSessionPromptBridge(
       // Only metadata proves a Slim admission; marker text alone (which a
       // user can paste) skips the fence without widening the registry.
       if (internalMetadata) recordInternalAdmission(sessionID, messageID);
-      if (internalMetadata || (internalMarker && !stampExternalPrompt)) return;
-
-      if (isInternalAdmission(sessionID, messageID)) {
-        return;
-      }
+      if (internalMetadata || isInternalAdmission(sessionID, messageID)) return;
 
       const key = admissionKey(sessionID, messageID);
       let slot = preparing.get(key);
-      const ticket = stampExternalPrompt?.(event, slot?.ticket);
+      const ticket = fallback.stampV2ExternalPrompt(event, slot?.ticket);
       if (!slot) {
         slot = { count: 0, ticket };
         preparing.set(key, slot);
         try {
-          const finish = internalMarker
-            ? undefined
-            : noteExternalPromptIntent(sessionID, messageID, ticket);
-          if (typeof finish === 'function')
-            slot.finish = () => {
-              finish();
-            };
+          if (!internalMarker)
+            slot.finish = fallback.observeExternalPromptIntent(
+              sessionID,
+              messageID,
+              ticket,
+            );
         } catch (err) {
           log('[v2] external prompt intent observer failed', String(err));
         }
@@ -1436,7 +1433,7 @@ export function createSessionPromptBridge(
       const ticket =
         !isInternalAdmission(sessionID, messageID) &&
         !isInternalSynthetic(sessionID, messageID)
-          ? (slot?.ticket ?? stampExternalPrompt?.(event))
+          ? (slot?.ticket ?? fallback?.stampV2ExternalPrompt(event))
           : undefined;
       const admission = { messageID, ticket };
       if (sameAdmission(seenAdmissions.get(sessionID), admission)) return;
@@ -1445,7 +1442,6 @@ export function createSessionPromptBridge(
       const input: V1ChatMessageInput = {
         sessionID,
         messageID,
-        ...(noteExternalSelection ? { v2Admission: true } : {}),
         ...(state?.agent ? { agent: state.agent } : {}),
         ...(state?.model ? { model: state.model } : {}),
         ...(parts.length > 0 ? { parts } : {}),
@@ -1498,7 +1494,8 @@ export function createSessionPromptBridge(
       }
       const trailing = trailingUserMessage(event.messages);
       const trailingId = trailing?.id;
-      if (model) noteExternalSelection?.(sessionID, event.messages, model);
+      if (model)
+        fallback?.noteV2ExternalSelection(sessionID, event.messages, model);
       const pending = pendingPrompts.get(sessionID);
       if (pending) {
         if (agent && previous?.agent !== agent) {
@@ -1530,7 +1527,6 @@ export function createSessionPromptBridge(
         ...(agent ? { agent } : {}),
         ...(model ? { model } : {}),
         ...(trailingId ? { messageID: trailingId } : {}),
-        ...(noteExternalSelection ? { v2Admission: true } : {}),
       });
     },
 
@@ -1905,9 +1901,9 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
     let stopPermissionPromptAdmission: (() => Promise<void>) | undefined;
     let stopPermissionEventIntake: (() => Promise<void>) | undefined;
     let v1Hooks: Record<string, unknown> | undefined;
-    let switchModel: NonNullable<
-      ReturnType<typeof buildPluginInput>['experimental_v2']
-    >['switchModel'];
+    let switchModel: ReturnType<
+      typeof buildPluginInput
+    >['experimental_v2']['switchModel'];
     let registryBridge: RegistryFactoryBridge | undefined;
 
     const boundedPermissionStop = (
@@ -1930,24 +1926,11 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       (await listHostAgents(ctx.agent)).find(isVisiblePrimary)?.id;
     try {
       log('[v2] importing v1 factory...');
-      // Capability probe: the v2 model registry (`ctx.model`) resolves the
-      // catalog ⊕ config view the host itself uses for media gating. Powers
-      // capability-aware image routing; hosts without the domain keep the
-      // conservative default.
-      const modelDomain = (ctx as V2Context).model?.list
-        ? (ctx as V2Context).model
-        : undefined;
-      log('[v2] ctx.model', { available: Boolean(modelDomain) });
       const pluginInput = {
-        ...buildPluginInput(ctx, {
-          ...(modelDomain ? { modelDomain } : {}),
-          ...(typeof ctx.agent?.list === 'function'
-            ? { resolveDefaultAgent: defaultAgent }
-            : {}),
-        }),
+        ...buildPluginInput(ctx, defaultAgent),
         pluginConfigSnapshot: startupConfigSnapshot,
       };
-      switchModel = pluginInput.experimental_v2?.switchModel;
+      switchModel = pluginInput.experimental_v2.switchModel;
       log('[v2] calling OhMyOpenCodeLite...');
       v1Hooks = (await OhMyOpenCodeLite(
         pluginInput as never,
@@ -1971,6 +1954,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
     const fallback = v1Hooks.fallbackService as
       | ForegroundFallbackService
       | undefined;
+    fallback?.useNativeContinuations(ctx);
 
     // Fail-loud unwinding: session hooks register
     // unconditionally, so any throw from here through the return below
@@ -2378,7 +2362,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         presetRoutingEnabled ||
         sidebarEnabled ||
         ((liveRefreshEnabled || registryBridge.hasSelectedMarketplaceAgents) &&
-          typeof v1Hooks['v2.session.retry'] === 'function');
+          !!fallback);
       const factoryRefreshProfiles = v1Hooks['v2.refreshProfiles'] as
         | ((options?: {
             allowInvalidFallback?: boolean;
@@ -2464,11 +2448,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         setSessionTeamResolver?.(
           (sessionID) => presets.peek(sessionID)?.bundle,
         );
-        if (
-          presets.available &&
-          ctx.rpc?.register &&
-          isCommandEnabled('preset', { disabledCommands })
-        ) {
+        if (isCommandEnabled('preset', { disabledCommands })) {
           const registration = await registerSessionPresetRpc(ctx.rpc, {
             read: ({ sessionID }) => presets.readState(sessionID),
             apply: ({ sessionID, presetName }, { signal }) =>
@@ -2827,12 +2807,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
       // first request but preserving per-call models. Existing children keep
       // their profile until an authorized continuation adopts a changed bound
       // team; parents and foreign agents are never touched.
-      //
-      // Created BEFORE the native prompt hook below so the hook can await
-      // `ensureSessionProfile`: the prompt hook is the guaranteed
-      // request-path capture (a child's first admission cannot race the
-      // asynchronous event pump), while `observeEvent` remains a
-      // prewarm/cleanup consumer of `session.created`/`session.deleted`.
       let promptBridge: V2SessionPromptBridge | undefined;
       // Session-frozen profiles exist only with preset routing; `off` never
       // captures or switches a child profile, so the bridge is not built.
@@ -2853,26 +2827,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             }
           : (false as const);
       };
-      const switchLaunch:
-        | NonNullable<
-            Parameters<ForegroundFallbackManager['setPolicyLoader']>[2]
-          >
-        | undefined =
-        typeof switchModel === 'function'
-          ? async (sessionID, from, model, operation) => {
-              const presets = sessionPresets;
-              if (!presets)
-                throw new Error('Session fallback binding unavailable');
-              await presets.switchLaunchModel(
-                sessionID,
-                from,
-                model,
-                () => switchModel(sessionID, model),
-                operation.canAdvance,
-                operation.signal,
-              );
-            }
-          : undefined;
       const pinBoundSessionChains = (
         sessionID: string,
         identity?: Parameters<ForegroundFallbackManager['pinSessionChains']>[3],
@@ -2893,38 +2847,44 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           launch,
         );
       };
-      if (presetRoutingEnabled) {
+      if (sessionPresets) {
         const presets = sessionPresets;
-        if (!presets) throw new Error('Session preset routing unavailable');
-        if (presets.available)
-          fallback?.setPolicyLoader(
-            (sessionID, signal) => {
-              const pending = presets.loadFallbackBinding(sessionID, signal);
-              if (pending)
-                return pending.then(() => {
-                  if (!signal.aborted) pinBoundSessionChains(sessionID);
-                });
-              pinBoundSessionChains(sessionID);
-            },
-            (sessionID) => launchFor(fallbackBinding(sessionID)),
-            switchLaunch,
-          );
+        fallback?.setPolicyLoader(
+          (sessionID, signal) => {
+            const pending = presets.loadFallbackBinding(sessionID, signal);
+            if (pending)
+              return pending.then(() => {
+                if (!signal.aborted) pinBoundSessionChains(sessionID);
+              });
+            pinBoundSessionChains(sessionID);
+          },
+          (sessionID) => launchFor(fallbackBinding(sessionID)),
+          (sessionID, from, model, operation) =>
+            presets.switchLaunchModel(
+              sessionID,
+              from,
+              model,
+              () => switchModel(sessionID, model),
+              operation.canAdvance,
+              operation.signal,
+            ),
+          (sessionID) => {
+            const binding = fallbackBinding(sessionID);
+            return (
+              (binding?.execution ?? binding?.bundle)?.fallbackEnabled === true
+            );
+          },
+        );
         const { modelExistsInCatalog } = await import(
           '../utils/model-image-capability'
         );
         sessionProfileBridge = createSessionProfileBridge({
           profiles: () => currentProfiles,
-          profilesForSession: async (sessionID) =>
-            sessionAdmissionProfiles(
-              await presets.ensure(sessionID),
-              currentProfiles,
-              registeredProfiles,
-            ),
           preserveSessionModel: (sessionID) =>
             presets.peek(sessionID)?.preserveModel === true,
           isModelAvailable: (ref) =>
             modelExistsInCatalog(ref, {
-              ...(ctx.model?.list ? { modelDomain: ctx.model } : {}),
+              modelDomain: ctx.model,
               cache: modelCatalogCache,
             }),
           registeredProfiles,
@@ -2938,7 +2898,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         });
       }
 
-      if (ctx.session) {
+      {
         // Native per-admission prompt hook (v2): `session.prompt` fires once
         // per admitted input with the eventual inbox User messageID — the
         // identity v1 chat.message consumers key on. With it registered the
@@ -2947,12 +2907,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         // contexts — a registration failure fails setup).
         {
           const bridge = chatMessage
-            ? createSessionPromptBridge(
-                chatMessage,
-                fallback?.observeExternalPromptIntent.bind(fallback),
-                fallback?.noteV2ExternalSelection.bind(fallback),
-                fallback?.stampV2ExternalPrompt.bind(fallback),
-              )
+            ? createSessionPromptBridge(chatMessage, fallback)
             : undefined;
           promptBridge = bridge;
           const preparePrompt = async (event: V2SessionPromptEvent) => {
@@ -2984,28 +2939,25 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             const profiles = sessionProfileBridge;
             if (presets && profiles) {
               // Freeze and switch the inference profile before the admitted
-              // input's first model request; the event stream is only a
-              // prewarm.
+              // input's first model request.
               const admission = await presets.ensureAdmission(event.sessionID);
-              const binding =
-                profiles.effectiveBinding(event.sessionID) ?? admission?.record;
               // A resumed, already-profiled child may acquire an explicit
               // per-call model. Re-pin its execution policy on every admission.
-              if (admission)
+              if (admission) {
                 pinBoundSessionChains(event.sessionID, admission.identity);
-              await profiles.ensureSessionProfile(
-                event.sessionID,
-                admission?.identity,
-                admission
-                  ? {
-                      profiles: sessionAdmissionProfiles(
-                        binding,
-                        currentProfiles,
-                        registeredProfiles,
-                      ),
-                    }
-                  : undefined,
-              );
+                await profiles.ensureSessionProfile(
+                  event.sessionID,
+                  admission.identity,
+                  {
+                    profiles: sessionAdmissionProfiles(
+                      profiles.effectiveBinding(event.sessionID) ??
+                        admission.record,
+                      currentProfiles,
+                      registeredProfiles,
+                    ),
+                  },
+                );
+              }
             }
             await bridge?.handlePrompt(event);
           };
@@ -3025,13 +2977,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           log('[v2] native session prompt hook registered');
         }
 
-        // Per-message agent attribution: stored history (markers included)
-        // via the session domain read. Optional: hosts without a context
-        // read degrade attribution to the event's current agent.
-        const contextRead = ctx.session.context;
-        const sessionContextRead = contextRead
-          ? (sessionID: string) => contextRead({ sessionID })
-          : undefined;
         const variantCompatibleOptions = async (
           options: Record<string, unknown>,
           modelRef: V2SessionContextEvent['model'],
@@ -3046,13 +2991,11 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             return options;
           }
           try {
-            const catalog = ctx.model?.list
-              ? await withTimeout(
-                  ctx.model.list(),
-                  2_000,
-                  'Model variant lookup timed out',
-                )
-              : undefined;
+            const catalog = await withTimeout(
+              ctx.model.list(),
+              2_000,
+              'Model variant lookup timed out',
+            );
             const models =
               isRecord(catalog) && Array.isArray(catalog.data)
                 ? catalog.data
@@ -3161,7 +3104,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             observeChatHeaders: chatHeaderStates
               ? (event) => observeChatHeaderState(chatHeaderStates, event)
               : undefined,
-            sessionContext: sessionContextRead,
+            sessionContext: (sessionID) => ctx.session.context({ sessionID }),
             messagesTransform,
             isCouncilCaller,
             refusalRecovery,
@@ -3169,7 +3112,13 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
               ? applyRuntimeProfile
               : undefined,
           });
-          const reg = await ctx.session.hook('context', handler);
+          const reg = await ctx.session.hook('context', async (event) => {
+            await handler(event);
+            if (await fallback?.handleV2PrimaryContext(event)) {
+              if (chatHeaderStates)
+                observeChatHeaderState(chatHeaderStates, event, true);
+            }
+          });
           disposers.push(() => reg.dispose());
           log('[v2] session context hook registered');
         }
@@ -3220,11 +3169,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           log('[v2] chat.headers bridge registered (session.model.request)');
         }
 
-        // v2 native compaction hook: strip the plugin's tagged
-        // synthetic injections from the host's summarization request so
-        // the compacted transcript never bakes volatile board/status
-        // content. Install only alongside a tagged injector.
-        if (v1Hooks['v2.hasPromptTags'] === true) {
+        // Keep tagged injections and empty continuation wakes out of summaries.
+        if (v1Hooks['v2.hasPromptTags'] === true || fallback) {
           const reg = await ctx.session.hook(
             'compaction',
             createSessionCompactionBridge(),
@@ -3233,22 +3179,11 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           log('[v2] compaction bridge registered (session.compaction)');
         }
 
-        const retryHook = v1Hooks['v2.session.retry'] as
-          | ForegroundFallbackManager['handleV2Retry']
-          | undefined;
-        // Without switchModel the retry hook must not register: it would mask
-        // the deferred fallback path on hosts that can't switch in place.
-        const nativeSwitch = switchModel;
-        if (typeof retryHook === 'function' && nativeSwitch) {
-          try {
-            const reg = await ctx.session.hook('retry', (event) =>
-              retryHook(event, nativeSwitch),
-            );
-            disposers.push(() => reg.dispose());
-            log('[v2] retry hook registered');
-          } catch (err) {
-            log('[v2] retry hook registration failed', String(err));
-          }
+        if (fallback) {
+          const reg = await ctx.session.hook('retry', (event) =>
+            fallback.handleV2Retry(event, switchModel),
+          );
+          disposers.push(() => reg.dispose());
         }
 
         // ── Tool execute hooks ──
@@ -3358,12 +3293,14 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       rememberCapture(key, { bundle: null, explicitModel });
                     return;
                   }
-                  if (presets.available && !nativePresetWrapperReady)
+                  if (!nativePresetWrapperReady)
                     throw new Error(
                       'Native subagent session preset wrapper unavailable',
                     );
                   await ensureFinalizedProfiles();
-                  const binding = await presets.ensure(parentSessionID);
+                  const admission =
+                    await presets.ensureAdmission(parentSessionID);
+                  const binding = admission?.record;
                   // A child's independent Apply wins over its in-flight
                   // execution.
                   const bundle =
@@ -3375,18 +3312,10 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                     | { providerID: string; id: string; variant?: string }
                     | undefined;
                   if (bundle?.inheritance[agentType]) {
-                    const response = await ctx.session.get?.({
-                      sessionID: parentSessionID,
-                    });
-                    const info =
-                      isRecord(response) && isRecord(response.data)
-                        ? response.data
-                        : response;
-                    const stored = isRecord(info) ? info.model : undefined;
                     // Session.Info.model is a pin, not the host's resolved default.
-                    const model = isRecord(stored)
-                      ? stored
-                      : promptBridge?.modelForSession(parentSessionID);
+                    const model =
+                      admission?.identity.model ??
+                      promptBridge?.modelForSession(parentSessionID);
                     if (
                       !isRecord(model) ||
                       typeof model.providerID !== 'string' ||
@@ -3400,12 +3329,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       parentModel = {
                         providerID: model.providerID,
                         id: model.id,
-                        // Native 2.1.2 session/info.fromRow projects an absent
-                        // stored variant as "default". That is a
-                        // default-selection sentinel, not an explicit
-                        // subagent #variant. Keep named variants, and leave
-                        // explicit per-call/profile variants untouched by
-                        // normalizing only this observed parent ref.
+                        // The parent's "default" sentinel isn't an explicit #variant.
                         ...(typeof model.variant === 'string' &&
                         model.variant !== 'default'
                           ? { variant: model.variant }
@@ -3619,7 +3543,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             }
             const eventTypes = buildV2EventSubscriptionTypes({
               sidebar: sidebarEnabled,
-              fallback: typeof v1Hooks['v2.session.retry'] === 'function',
+              fallback: !!fallback,
               companion: pluginConfig.companion?.enabled === true,
               cacheMonitor:
                 !pluginConfig.disabled_hooks?.includes('cache-monitor'),
@@ -3649,35 +3573,20 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                       continue;
                     }
                     await batchEvent(async () => {
-                      await interviewBridge?.handleEvent(next.value);
+                      // On failure Interview reads the outcome claimed by fallback.
+                      const failed = rawType === 'session.execution.failed';
+                      if (!failed)
+                        await interviewBridge?.handleEvent(next.value);
                       let presetRemoval: Promise<void> | undefined;
-                      // Only reduced hosts retain legacy created prewarming.
-                      // With persistence, native progress must bind before the
-                      // first capture; a created event may precede that barrier.
                       if (
-                        sessionPresets &&
-                        sessionProfileBridge &&
-                        rawType === 'session.created' &&
-                        !sessionPresets.available
-                      ) {
-                        // Never hold the shared event pump behind a deferred
-                        // roster. The awaited prompt barrier captures later.
-                        if (
-                          permissionSnapshotReady &&
-                          !permissionSnapshotFailure
-                        ) {
-                          await ensureFinalizedProfiles();
-                          await sessionProfileBridge.observeEvent(next.value);
-                        }
-                      } else if (
                         sessionPresets &&
                         sessionProfileBridge &&
                         rawType === 'session.deleted'
                       ) {
-                        await sessionProfileBridge.observeEvent(next.value);
                         const payload = resolveV2EventPayload(next.value);
                         const id = payload.sessionID ?? payload.id;
-                        if (typeof id === 'string')
+                        if (typeof id === 'string' && id) {
+                          sessionProfileBridge.remove(id);
                           presetRemoval = sessionPresets
                             .remove(id)
                             .catch((error) => {
@@ -3686,6 +3595,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                                 String(error),
                               );
                             });
+                        }
                       }
                       try {
                         if (eventHook) {
@@ -3699,6 +3609,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
                           }
                         }
                       } finally {
+                        if (failed)
+                          await interviewBridge?.handleEvent(next.value);
                         if (presetRemoval) await presetRemoval;
                       }
                     });
@@ -3720,8 +3632,6 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
         } catch (err) {
           log('[v2] event.subscribe failed', String(err));
         }
-      } else {
-        throw new Error('ctx.session is unavailable');
       }
       // ── Health check: surface silent zero-registration failures ──
       // Every bridge is fail-soft; without this, a fully broken registration

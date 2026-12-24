@@ -41,6 +41,7 @@ import { stateFilePath } from '../companion/manager';
 import { RuntimeConfig } from '../config/runtime';
 import { acquireMarketplaceLease } from '../marketplace/lease';
 import { MarketplaceStore } from '../marketplace/store';
+import { INTERNAL_INITIATOR_METADATA_KEY } from '../utils/internal-initiator';
 import { flushLoggerForTesting } from '../utils/logger';
 import { tick } from '../utils/test-timers';
 import * as configWatch from './config-watch';
@@ -52,6 +53,7 @@ import type {
   V2Context,
   V2PermissionRule,
   V2SessionPresetRpcHandlers,
+  V2SessionPromptEvent,
 } from './types';
 
 type CapturedTool = {
@@ -262,6 +264,7 @@ function makeMockV2Context(
   // rebuilds. The registration handle removes its callback on disposal.
   const ctx = {
     app: { name: 'opencode', version: 'v2-e2e' },
+    rpc: { register: async () => reg('rpc.register') },
     options: {},
     storage: {
       get: async (key: string) => structuredClone(stored.get(key)),
@@ -1353,14 +1356,26 @@ describe('createV2Setup e2e', () => {
         ),
       ).rejects.toThrow('location mismatch');
       expect(calls.retryHookCb).toBeFunction();
-      const retry = async (sessionID: string, providerID: string, id: string) =>
-        calls.retryHookCb?.({
-          sessionID,
-          agent: 'explorer',
-          model: { providerID, id },
+      const retry = async (
+        sessionID: string,
+        providerID: string,
+        id: string,
+      ) => {
+        const model = identities.get(sessionID).model;
+        expect(model).toMatchObject({ providerID, id });
+        const request = { sessionID, agent: 'explorer', model };
+        await calls.contextHookCb?.({
+          ...request,
+          messages: [],
+          system: [],
+          tools: {},
+        });
+        await calls.retryHookCb?.({
+          ...request,
           error: { message: 'quota exceeded' },
           decision: { retry: true },
         });
+      };
       const launch = async (
         callID: string,
         parentID: string,
@@ -2269,12 +2284,13 @@ describe('createV2Setup e2e', () => {
   }, 20_000);
 
   const prepareExplicitFallbackHarness = async (
-    explicit = true,
+    explicit: boolean | string = true,
     explorerModels: Array<string | { id: string; variant: string }> = [
       { id: 'p/model', variant: 'high' },
       { id: 'p/model', variant: 'low' },
       'q/backup',
     ],
+    maxRetries = 1,
   ) => {
     const configPath = path.join(
       projectDir,
@@ -2286,7 +2302,7 @@ describe('createV2Setup e2e', () => {
         configPath,
         JSON.stringify({
           companion: { enabled: false },
-          fallback: { enabled, maxRetries: 1 },
+          fallback: { enabled, maxRetries },
           agents: {
             orchestrator: { model: ['p/root-model', 'q/root-backup'] },
             explorer: { model: explorerModels },
@@ -2295,6 +2311,12 @@ describe('createV2Setup e2e', () => {
       );
     await writeConfig(true);
     const { ctx, calls, nativeSubagent } = makeMockV2Context(projectDir);
+    const events = createEventQueue();
+    ctx.event.subscribe = () => events.iterable;
+    const history = new Map<string, Record<string, unknown>[]>();
+    ctx.session.context = async ({ sessionID }) => history.get(sessionID) ?? [];
+    const balanceKey = (sessionID: string) =>
+      `content-filter-continue/v1/${sessionID}`;
     const identities = new Map<string, any>([
       [
         'root',
@@ -2358,39 +2380,50 @@ describe('createV2Setup e2e', () => {
     const dispose = async () => {
       await cleanup();
     };
-    const admit = async (sessionID: string) => {
+    const admit = async (
+      sessionID: string,
+      messageID = `resume-${sessionID}`,
+    ) => {
       const promptHook = calls.promptHookCb;
       if (!promptHook) throw new Error('prompt hook not registered');
-      await promptHook({
+      const event: V2SessionPromptEvent = {
         sessionID,
-        messageID: `resume-${sessionID}`,
+        messageID,
         prompt: { text: 'resume' },
-      });
+      };
+      await promptHook(event);
+      return event;
     };
     try {
       await calls.activatePlugins();
       await admit('root');
-      const call = {
-        tool: 'subagent',
-        sessionID: 'root',
-        id: 'explicit-launch',
-        input: {
-          agent: 'explorer',
-          prompt: 'work',
-          background: false,
-          ...(explicit ? { model: 'p/model#high' } : {}),
-        },
+      const launch = async (model?: string, sessionID?: string) => {
+        const call = {
+          tool: 'subagent',
+          sessionID: 'root',
+          id: sessionID ? 'explicit-resume' : 'explicit-launch',
+          input: {
+            agent: 'explorer',
+            prompt: 'work',
+            background: false,
+            ...(model ? { model } : {}),
+            ...(sessionID ? { sessionID } : {}),
+          },
+        };
+        if (!calls.toolBeforeCb)
+          throw new Error('tool before hook not registered');
+        await calls.toolBeforeCb(call);
+        const result = (await nativeSubagent.execute(call.input, {
+          sessionID: 'root',
+          id: call.id,
+          signal: new AbortController().signal,
+          progress: async () => {},
+        })) as any;
+        return result.metadata.sessionID as string;
       };
-      if (!calls.toolBeforeCb)
-        throw new Error('tool before hook not registered');
-      await calls.toolBeforeCb(call);
-      const result = (await nativeSubagent.execute(call.input, {
-        sessionID: 'root',
-        id: 'explicit-launch',
-        signal: new AbortController().signal,
-        progress: async () => {},
-      })) as any;
-      const childID = result.metadata.sessionID as string;
+      const childID = await launch(
+        explicit === true ? 'p/model#high' : explicit || undefined,
+      );
       const readRecord = async () => {
         const record = (await ctx.storage?.get(
           `session-preset/v1/${childID}`,
@@ -2398,27 +2431,91 @@ describe('createV2Setup e2e', () => {
         if (!record) throw new Error('session preset record missing');
         return record;
       };
+      const primary = async (
+        sessionID: string,
+        model = identities.get(sessionID).model,
+        admission?: Awaited<ReturnType<typeof admit>>,
+      ) => {
+        const { agent } = identities.get(sessionID);
+        const request = {
+          sessionID,
+          agent,
+          model,
+          tools: {},
+          system: [{ type: 'text', text: 'stable system' }],
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'text', text: 'stable user' }],
+              ...(admission && {
+                id: admission.messageID,
+                metadata: admission.metadata,
+              }),
+            },
+          ],
+        };
+        await calls.contextHookCb?.(request);
+        return request;
+      };
+      const retry = async ({
+        sessionID = childID,
+        error,
+        decision = { retry: false },
+        attempt = 1,
+        model = identities.get(sessionID).model,
+      }: {
+        sessionID?: string;
+        error: unknown;
+        decision?: { retry: boolean };
+        attempt?: number;
+        model?: { providerID: string; id: string; variant?: string };
+      }) => {
+        if (!calls.retryHookCb) throw new Error('retry hook not registered');
+        const { agent } = identities.get(sessionID);
+        const event = { sessionID, agent, model, error, decision, attempt };
+        await calls.retryHookCb(event);
+        return event.decision;
+      };
       return {
         identities,
         switches,
         childID,
+        launch,
         admit,
         writeConfig,
         readRecord,
-        retry: async ({
-          sessionID = childID,
-          error,
-          decision,
-        }: {
-          sessionID?: string;
-          error: unknown;
-          decision: { retry: boolean };
-        }) => {
-          if (!calls.retryHookCb) throw new Error('retry hook not registered');
-          const { agent, model } = identities.get(sessionID);
-          const event = { sessionID, agent, model, error, decision };
-          await calls.retryHookCb(event);
-          return event.decision;
+        events,
+        history,
+        ctx,
+        modelRequest: async (request: Awaited<ReturnType<typeof primary>>) => {
+          const event = { ...request, kind: 'primary' as const, headers: {} };
+          await calls.modelRequestHookCb?.(event);
+          return event.headers;
+        },
+        retry,
+        primary,
+        balance: (sessionID = childID) =>
+          ctx.storage.get(balanceKey(sessionID)),
+        exhaust: (sessionID = childID) =>
+          ctx.storage.set(balanceKey(sessionID), {
+            used: 2,
+            messageID: 'previous-rejection',
+            attempt: 2,
+          }),
+        confirm: async (
+          sessionID: string,
+          attempt: number,
+          error: unknown,
+          model = identities.get(sessionID).model,
+          requestModel = model,
+        ) => {
+          const { agent } = identities.get(sessionID);
+          const id = `assistant-${attempt}`;
+          history.set(sessionID, [
+            ...(history.get(sessionID) ?? []),
+            { type: 'assistant', id, agent, model, retry: { attempt, error } },
+          ]);
+          return primary(sessionID, requestModel);
         },
         expectAdvance: async (model: unknown, start: number) => {
           expect(switches.at(-1)).toEqual({ sessionID: childID, model });
@@ -2456,6 +2553,8 @@ describe('createV2Setup e2e', () => {
         }),
       );
       await harness.recreate();
+      await harness.exhaust();
+      await harness.primary(harness.childID);
       await harness.retry({
         error: { type: 'provider.content-filter', message: 'content filter' },
         decision: { retry: false },
@@ -2477,14 +2576,32 @@ describe('createV2Setup e2e', () => {
       'q/backup',
     ]);
     try {
+      await harness.primary(harness.childID);
+      for (const body of [
+        '{"error":{"message":"401 Unauthorized"}}',
+        'HTTP/1.1 401 Unauthorized',
+        'upstream status code 403',
+      ]) {
+        await harness.retry({
+          error: {
+            type: 'provider.internal',
+            status: 502,
+            message: 'Bad Gateway',
+            response: { body },
+          },
+          decision: { retry: false },
+        });
+        expect(harness.switches).toEqual([]);
+      }
       await harness.retry({
         error: {
           type: 'provider.free-limit',
-          message: 'The usage limit has been reached',
+          message: 'The usage limit has been reached. Retry in 401.25s.',
         },
         decision: { retry: true },
       });
       await harness.expectAdvance({ providerID: 'p', id: 'paid' }, 2);
+      await harness.primary(harness.childID);
       const incomplete = {
         type: 'provider.invalid-output',
         message: 'OpenAI Chat stream ended without finish_reason',
@@ -2523,6 +2640,7 @@ describe('createV2Setup e2e', () => {
           sessionID: 'root',
           error: { type: 'provider.transport', message: 'socket hang up' },
         };
+        await harness.primary('root');
         await harness.retry({ ...rootError, decision: { retry: true } });
         expect(harness.switches).toEqual([]);
         await harness.writeConfig(false);
@@ -2553,6 +2671,8 @@ describe('createV2Setup e2e', () => {
           model,
         });
         await harness.admit(sessionID);
+        await harness.exhaust(sessionID);
+        await harness.primary(sessionID);
         await harness.retry({
           sessionID,
           error: { type: 'provider.content-filter', message: 'blocked' },
@@ -2570,19 +2690,129 @@ describe('createV2Setup e2e', () => {
     }
   });
 
-  test('an explicit subagent launch advances same-model variants and cold-recovers its launch position', async () => {
+  test('explicit child continuations share two durable slots then advance same-model variants', async () => {
     const harness = await prepareExplicitFallbackHarness();
     try {
+      const { childID, identities } = harness;
+      const child = identities.get(childID);
+      const original = child.model;
+      const finish = {
+        type: 'provider.content-filter',
+        message: 'content filter',
+      };
+      const http = {
+        type: 'provider.content-filter',
+        status: 400,
+        message: 'Request was filtered',
+        response: { body: '{"error":{"code":"content_filter"}}' },
+      };
       expect((await harness.readRecord()).explicitLaunch).toEqual({
         agent: 'explorer',
         start: 0,
       });
-      expect(
-        await harness.retry({
-          error: { type: 'provider.content-filter', message: 'content filter' },
-          decision: { retry: false },
-        }),
-      ).toMatchObject({ retry: true });
+      const originalRequest = await harness.primary(childID);
+      expect(await harness.retry({ error: finish, attempt: 1 })).toEqual({
+        retry: true,
+        delay: 0,
+      });
+      child.model = { ...original, variant: 'low' };
+      expect((await harness.confirm(childID, 1, finish)).messages).toEqual(
+        originalRequest.messages,
+      );
+      expect(await harness.balance()).toBeUndefined();
+      child.model = original;
+      await harness.primary(childID);
+      await harness.admit(childID, 'queued-before-retry');
+      expect(await harness.retry({ error: finish, attempt: 2 })).toEqual({
+        retry: true,
+        delay: 0,
+      });
+      // A concurrent compaction can ask for a retry without publishing
+      // an assistant retry or rebuilding the primary request.
+      expect(await harness.retry({ error: finish, attempt: 3 })).toEqual({
+        retry: false,
+      });
+      expect(await harness.balance()).toBeUndefined();
+      const first = await harness.confirm(childID, 2, finish);
+      expect(first).toEqual({
+        ...originalRequest,
+        messages: [
+          ...originalRequest.messages,
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'CONTINUE' }],
+          },
+        ],
+      });
+      expect(await harness.balance()).toEqual({
+        used: 1,
+        messageID: 'assistant-2',
+        attempt: 2,
+      });
+      expect(harness.switches).toEqual([]);
+      harness.events.push({
+        type: 'session.execution.succeeded',
+        data: { sessionID: childID },
+      });
+      await harness.events.drained();
+      await harness.admit(childID, 'new-external-input');
+      child.model = { ...original, variant: 'low' };
+      harness.history.set(childID, [
+        { type: 'compaction', status: 'completed' },
+      ]);
+      await harness.recreate();
+      await harness.primary(childID);
+      expect(await harness.retry({ error: http, attempt: 3 })).toEqual({
+        retry: true,
+        delay: 0,
+      });
+      const second = await harness.confirm(childID, 3, http);
+      expect(second.model).toEqual(child.model);
+      expect(second.messages.at(-1)?.content).toEqual([
+        { type: 'text', text: 'CONTINUE' },
+      ]);
+      expect(await harness.balance()).toEqual({
+        used: 2,
+        messageID: 'assistant-3',
+        attempt: 3,
+      });
+      expect(harness.switches).toEqual([]);
+      for (const [id, parentID] of [
+        ['root', undefined],
+        ['sibling', 'root'],
+      ]) {
+        if (parentID) identities.set(id, { ...child, id, parentID });
+        await harness.admit(id);
+        await harness.primary(id);
+        expect(
+          await harness.retry({ sessionID: id, error: finish, attempt: 2 }),
+        ).toEqual({ retry: true, delay: 0 });
+        await harness.confirm(id, 2, finish);
+        expect(await harness.balance(id)).toEqual({
+          used: 1,
+          messageID: 'assistant-2',
+          attempt: 2,
+        });
+      }
+      child.model = original;
+      await harness.primary(childID);
+      harness.events.push({
+        type: 'session.execution.succeeded',
+        data: { sessionID: childID },
+      });
+      await harness.events.drained();
+      // A background summary can fail after success without a compaction row.
+      expect(await harness.retry({ error: http, attempt: 2 })).toEqual({
+        retry: false,
+      });
+      expect(harness.switches).toEqual([]);
+      expect((await harness.readRecord()).explicitLaunch).toMatchObject({
+        start: 0,
+      });
+      await harness.primary(childID);
+      expect(await harness.retry({ error: finish })).toMatchObject({
+        retry: true,
+      });
       expect(harness.switches).toHaveLength(1);
       await harness.expectAdvance(
         { providerID: 'p', id: 'model', variant: 'low' },
@@ -2591,18 +2821,464 @@ describe('createV2Setup e2e', () => {
       // Recreate the plugin with the same storage and native identities, and
       // fail again before any prompt admission reloads per-session state.
       await harness.recreate();
-      expect(
-        await harness.retry({
-          error: { type: 'provider.content-filter', message: 'content filter' },
-          decision: { retry: false },
-        }),
-      ).toMatchObject({ retry: true });
+      await harness.primary(childID);
+      harness.history.set(childID, [{ type: 'compaction', status: 'running' }]);
+      const summary = await harness.retry({ error: http, attempt: 2 });
+      expect(harness.switches).toHaveLength(1);
+      expect(summary).toEqual({ retry: false });
+      await harness.expectAdvance(
+        { providerID: 'p', id: 'model', variant: 'low' },
+        1,
+      );
+      harness.history.set(childID, [{ type: 'compaction', status: 'failed' }]);
+      expect(await harness.retry({ error: finish })).toMatchObject({
+        retry: true,
+      });
       expect(harness.switches).toHaveLength(2);
       await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 2);
     } finally {
       await harness.dispose();
     }
   }, 20_000);
+
+  test.each(['outside the chain', 'resumed with an override'])(
+    'an explicit child %s continues twice without switching',
+    async (scenario) => {
+      const resumed = scenario === 'resumed with an override';
+      const harness = await prepareExplicitFallbackHarness(
+        resumed || 'manual/model#high',
+      );
+      try {
+        const { childID } = harness;
+        if (resumed)
+          expect(await harness.launch('p/model#low', childID)).toBe(childID);
+        expect(await harness.readRecord()).toMatchObject({
+          explicitModel: true,
+        });
+        expect((await harness.readRecord()).explicitLaunch).toBe(
+          resumed ? false : undefined,
+        );
+        const error = { type: 'provider.content-filter', message: 'blocked' };
+        const first = await harness.primary(childID);
+        for (const attempt of [2, 3]) {
+          expect(await harness.retry({ error, attempt })).toEqual({
+            retry: true,
+            delay: 0,
+          });
+          expect(
+            (await harness.confirm(childID, attempt, error)).messages,
+          ).toEqual([
+            ...first.messages,
+            { role: 'user', content: [{ type: 'text', text: 'CONTINUE' }] },
+          ]);
+        }
+        expect(await harness.balance()).toMatchObject({ used: 2 });
+        expect(await harness.retry({ error, attempt: 4 })).toEqual({
+          retry: false,
+        });
+        expect(harness.switches).toEqual([]);
+      } finally {
+        await harness.dispose();
+      }
+    },
+  );
+
+  test('a routed continuation fences user selection and keeps the effective model', async () => {
+    const harness = await prepareExplicitFallbackHarness(
+      'github-copilot/auto#fast',
+      [{ id: 'github-copilot/auto', variant: 'fast' }, 'q/backup'],
+    );
+    try {
+      const { childID, identities } = harness;
+      const child = identities.get(childID);
+      const persisted = child.model;
+      const effective = { providerID: 'github-copilot', id: 'routed' };
+      const error = { type: 'provider.content-filter', message: 'blocked' };
+      const retry = (attempt: number) =>
+        harness.retry({ model: effective, error, attempt });
+      await harness.primary(childID, effective);
+      expect(await retry(2)).toEqual({ retry: true, delay: 0 });
+      child.model = { ...persisted, variant: 'slow' };
+      expect(
+        (await harness.confirm(childID, 2, error, effective)).messages,
+      ).toHaveLength(1);
+      expect(await harness.balance()).toBeUndefined();
+      child.model = persisted;
+      await harness.primary(childID, effective);
+      expect(await retry(3)).toEqual({ retry: true, delay: 0 });
+      const rerouted = { ...effective, id: 'different-route' };
+      expect(
+        (await harness.confirm(childID, 3, error, effective, rerouted))
+          .messages,
+      ).toHaveLength(1);
+      expect(await harness.balance()).toBeUndefined();
+      await harness.primary(childID, effective);
+      for (const attempt of [4, 5]) {
+        expect(await retry(attempt)).toEqual({ retry: true, delay: 0 });
+        await harness.admit(childID, `queued-before-confirmation-${attempt}`);
+        const request = await harness.confirm(
+          childID,
+          attempt,
+          error,
+          effective,
+        );
+        expect(request.messages.at(-1)?.content).toEqual([
+          { type: 'text', text: 'CONTINUE' },
+        ]);
+      }
+      expect(await harness.balance()).toMatchObject({ used: 2 });
+      expect(child.model).toEqual(persisted);
+      expect(await retry(6)).toMatchObject({ retry: true });
+      await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 1);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('a root native continuation is an internal initiator only for its request', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      harness.identities.get('root').model = {
+        providerID: 'github-copilot',
+        id: 'model',
+      };
+      const error = { type: 'provider.content-filter', message: 'blocked' };
+      expect(await harness.modelRequest(await harness.primary('root'))).toEqual(
+        {},
+      );
+      expect(
+        await harness.retry({ sessionID: 'root', error, attempt: 2 }),
+      ).toEqual({ retry: true, delay: 0 });
+      const request = await harness.confirm('root', 2, error);
+      expect(request.messages.at(-1)).toEqual({
+        role: 'user',
+        content: [{ type: 'text', text: 'CONTINUE' }],
+      });
+      expect(await harness.modelRequest(request)).toEqual({
+        'x-initiator': 'agent',
+      });
+      // Background summarization has its own retry counter and no history row.
+      await harness.retry({
+        sessionID: 'root',
+        error: {
+          type: 'provider.internal',
+          status: 502,
+          message: 'Bad Gateway',
+        },
+        decision: { retry: true },
+        attempt: 2,
+      });
+      expect(
+        await harness.retry({ sessionID: 'root', error, attempt: 3 }),
+      ).toEqual({ retry: true, delay: 0 });
+      expect((await harness.confirm('root', 3, error)).messages).toEqual(
+        request.messages,
+      );
+      expect(await harness.balance('root')).toMatchObject({ used: 2 });
+      expect(await harness.modelRequest(await harness.primary('root'))).toEqual(
+        {},
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('a continuation superseded during the durable write releases its slot', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      const { childID, ctx } = harness;
+      const set = ctx.storage.set;
+      const writing = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      ctx.storage.set = async (key, value) => {
+        if (key === `content-filter-continue/v1/${childID}`) {
+          writing.resolve();
+          await release.promise;
+        }
+        return set(key, value);
+      };
+      const first = await harness.primary(childID);
+      const error = { type: 'provider.content-filter', message: 'blocked' };
+      expect(await harness.retry({ error, attempt: 2 })).toEqual({
+        retry: true,
+        delay: 0,
+      });
+      const request = harness.confirm(childID, 2, error);
+      await writing.promise;
+      try {
+        await harness.admit(childID, 'newer-input');
+      } finally {
+        release.resolve();
+      }
+      expect((await request).messages).toEqual(first.messages);
+      expect(await harness.balance()).toBeUndefined();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('the child descends when the host ends a step without asking for another retry', async () => {
+    const harness = await prepareExplicitFallbackHarness(true, undefined, 10);
+    try {
+      const { childID, identities, history, events, ctx, admit } = harness;
+      const admitted = Promise.withResolvers<unknown>();
+      ctx.session.synthetic = async (input) => {
+        admitted.resolve(input);
+        return {
+          sessionID: childID,
+          id: 'msg_continued',
+          type: 'synthetic',
+          delivery: input.delivery,
+          payload: input,
+        };
+      };
+      const refused = { type: 'provider.content-filter', message: 'blocked' };
+      await harness.primary(childID);
+      for (const attempt of [2, 3]) {
+        expect(await harness.retry({ error: refused, attempt })).toEqual({
+          retry: true,
+          delay: 0,
+        });
+        await harness.confirm(childID, attempt, refused);
+      }
+      const original = identities.get(childID).model;
+      expect(await harness.retry({ error: refused, attempt: 4 })).toMatchObject(
+        { retry: true },
+      );
+      const backup = identities.get(childID).model;
+      expect(backup).toEqual({ providerID: 'p', id: 'model', variant: 'low' });
+      const error = {
+        type: 'provider.internal',
+        message: 'Bad Gateway',
+        status: 502,
+      };
+      for (let attempt = 5; attempt <= 11; attempt++) {
+        await harness.confirm(
+          childID,
+          attempt - 1,
+          attempt === 5 ? refused : error,
+          attempt === 5 ? original : backup,
+          backup,
+        );
+        expect(
+          await harness.retry({ error, attempt, decision: { retry: true } }),
+        ).toEqual({ retry: true });
+      }
+      await harness.confirm(childID, 11, error);
+      // Only the background summary is offered a retry during this attempt.
+      await harness.retry({ error, attempt: 2, decision: { retry: true } });
+      const step = {
+        sessionID: childID,
+        assistantMessageID: 'assistant-12',
+        agent: 'explorer',
+        model: backup,
+      };
+      history.set(childID, [
+        {
+          type: 'assistant',
+          id: step.assistantMessageID,
+          agent: step.agent,
+          model: backup,
+          error,
+        },
+      ]);
+      events.push({ type: 'session.step.started', data: step });
+      await events.drained();
+      // Preparing another prompt doesn't deliver it or rebuild this request.
+      await admit(childID, 'queued-input');
+      events.push({ type: 'session.step.failed', data: { ...step, error } });
+      events.push({
+        type: 'session.execution.failed',
+        data: { sessionID: childID, error },
+      });
+      await events.drained();
+      await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 2);
+      expect(await admitted.promise).toMatchObject({
+        sessionID: childID,
+        delivery: 'steer',
+        resume: true,
+      });
+      expect(await harness.balance()).toMatchObject({ used: 2 });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('a prompt during a terminal switch keeps the explicit child cursor without continuing', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    try {
+      const { childID, ctx, events } = harness;
+      const { agent, model } = await harness.primary(childID);
+      const step = {
+        sessionID: childID,
+        assistantMessageID: 'a',
+        agent,
+        model,
+      };
+      const error = {
+        type: 'provider.internal',
+        status: 502,
+        message: 'Bad Gateway',
+      };
+      harness.history.set(childID, [
+        { type: 'assistant', id: step.assistantMessageID, agent, model, error },
+      ]);
+      ctx.session.synthetic = jest.fn(async () => {});
+      const switchModel = ctx.session.switchModel;
+      let queued: Promise<V2SessionPromptEvent> | undefined;
+      ctx.session.switchModel = async (input) => {
+        await switchModel(input);
+        queued ??= harness.admit(childID);
+      };
+      events.push({ type: 'session.step.started', data: step });
+      events.push({ type: 'session.step.failed', data: { ...step, error } });
+      events.push({
+        type: 'session.execution.failed',
+        data: { sessionID: childID, error },
+      });
+      await events.drained();
+      const next = await queued;
+      expect(ctx.session.synthetic).not.toHaveBeenCalled();
+      await harness.expectAdvance({ ...model, variant: 'low' }, 1);
+      await harness.primary(childID, undefined, next);
+      await harness.retry({ error });
+      await harness.expectAdvance({ providerID: 'q', id: 'backup' }, 2);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('an ordinary child terminal can descend without a prior retry, but needs the failed assistant', async () => {
+    const harness = await prepareExplicitFallbackHarness(false);
+    try {
+      const { childID, identities, history, events } = harness;
+      const { agent, model } = identities.get(childID);
+      const error = { type: 'provider.internal', message: 'Bad Gateway' };
+      const fail = async (id: string, failedID: string) => {
+        await harness.primary(childID);
+        events.push({
+          type: 'session.execution.started',
+          data: { sessionID: childID },
+        });
+        events.push({
+          type: 'session.step.started',
+          data: { sessionID: childID, assistantMessageID: id, agent, model },
+        });
+        events.push({
+          type: 'session.step.failed',
+          data: { sessionID: childID, assistantMessageID: failedID, error },
+        });
+        events.push({
+          type: 'session.execution.failed',
+          data: { sessionID: childID, error },
+        });
+        await events.drained();
+      };
+      await fail('current', 'stale');
+      expect(harness.switches).toEqual([]);
+      history.set(childID, [
+        { type: 'assistant', id: 'older', agent, model, error },
+      ]);
+      await fail('unconfirmed', 'unconfirmed');
+      expect(harness.switches).toEqual([]);
+
+      history.set(childID, [
+        { type: 'assistant', id: 'terminal', agent, model, error },
+      ]);
+      await fail('terminal', 'terminal');
+      expect(harness.switches).toEqual([
+        {
+          sessionID: childID,
+          model: { providerID: 'p', id: 'model', variant: 'low' },
+        },
+      ]);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  test('a delayed success preserves the next execution’s offered continuation', async () => {
+    const harness = await prepareExplicitFallbackHarness();
+    const { childID, ctx, events, identities } = harness;
+    const blocked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const remove = ctx.storage.remove;
+    ctx.storage.remove = async (key) => {
+      if (key === 'content-filter-continue/v1/settling-session') {
+        blocked.resolve();
+        await release.promise;
+      }
+      return remove(key);
+    };
+    try {
+      const child = identities.get(childID);
+      const execution = (edge: 'started' | 'succeeded', created: number) => ({
+        type: `session.execution.${edge}`,
+        created,
+        data: { sessionID: childID },
+      });
+      child.time = { created: 1, updated: 10, busy: 10 };
+      events.push(execution('started', 10));
+      await harness.primary(childID);
+      await events.drained();
+
+      events.push({
+        type: 'session.deleted',
+        data: { id: 'settling-session' },
+      });
+      await blocked.promise;
+      events.push(execution('succeeded', 20));
+      const next = await harness.admit(childID, 'next-execution');
+      child.time = { ...child.time, busy: 30, idle: 20 };
+      events.push(execution('started', 30));
+      // The native context hook sees the new input before Slim drains the bus.
+      await harness.primary(childID, child.model, next);
+      const error = { type: 'provider.content-filter', message: 'blocked' };
+      expect(await harness.retry({ error })).toEqual({ retry: true, delay: 0 });
+      release.resolve();
+      await events.drained();
+
+      const continued = await harness.confirm(childID, 1, error);
+      expect(continued.messages.at(-1)?.content).toEqual([
+        { type: 'text', text: 'CONTINUE' },
+      ]);
+      child.time.idle = 40;
+      events.push(execution('succeeded', 40));
+      await events.drained();
+      expect(await harness.retry({ error })).toEqual({ retry: false });
+      expect(harness.switches).toHaveLength(0);
+    } finally {
+      release.resolve();
+      await harness.dispose();
+    }
+  });
+
+  test('a running compaction keeps its native 502 retry and the child launch position', async () => {
+    const harness = await prepareExplicitFallbackHarness(true, undefined, 0);
+    try {
+      const { childID, history } = harness;
+      await harness.primary(childID);
+      history.set(childID, [{ type: 'compaction', status: 'running' }]);
+      const decision = { retry: true, delay: 1000 };
+      expect(
+        await harness.retry({
+          error: {
+            type: 'provider.internal',
+            status: 502,
+            message: 'Bad Gateway',
+          },
+          attempt: 2,
+          decision,
+        }),
+      ).toEqual(decision);
+      expect(harness.switches).toEqual([]);
+      expect((await harness.readRecord()).explicitLaunch).toMatchObject({
+        start: 0,
+      });
+    } finally {
+      await harness.dispose();
+    }
+  });
 
   test('a manual later selection with a successor does not switch or move the persisted launch position', async () => {
     const harness = await prepareExplicitFallbackHarness();
@@ -2614,6 +3290,8 @@ describe('createV2Setup e2e', () => {
         id: 'model',
         variant: 'low',
       };
+      await harness.exhaust();
+      await harness.primary(harness.childID);
       await harness.retry({
         error: { type: 'provider.content-filter', message: 'content filter' },
         decision: { retry: true },
@@ -2623,6 +3301,25 @@ describe('createV2Setup e2e', () => {
         agent: 'explorer',
         start: 0,
       });
+      await harness.exhaust('root');
+      const { model } = await harness.primary('root');
+      const manual = { providerID: 'p', id: 'manual' };
+      harness.identities.get('root').model = manual;
+      // The retry hook can run before the event pump delivers the selection.
+      const decision = await harness.retry({
+        sessionID: 'root',
+        model,
+        attempt: 2,
+        error: { type: 'provider.content-filter', message: 'blocked' },
+      });
+      harness.events.push({
+        type: 'session.model.selected',
+        data: { sessionID: 'root', model: manual },
+      });
+      await harness.events.drained();
+      expect(decision).toEqual({ retry: false });
+      expect(harness.identities.get('root').model).toEqual(manual);
+      expect(harness.switches).toEqual([]);
     } finally {
       await harness.dispose();
     }
@@ -5758,9 +6455,6 @@ describe('createV2Setup e2e', () => {
 
   test('batch-deferred MCP and agent transforms finalize before child prompts', async () => {
     const { ctx, calls, events } = makeMockV2Context(projectDir);
-    // Permission readiness still protects reduced hosts, but their legacy
-    // created prewarm must not hold the shared event pump behind the roster.
-    delete (ctx as any).storage;
     const mcp = ctx.mcp as unknown as {
       transform: (callback: (draft: unknown) => void) => Promise<{
         dispose: () => void;
@@ -5822,9 +6516,8 @@ describe('createV2Setup e2e', () => {
         type: 'session.deleted',
         data: { sessionID: 'unrelated-deleted' },
       });
-      // Let the event pump cache the child while its initial plugin roster is
-      // still empty; finalization must reclassify it rather than lose it.
-      await Bun.sleep(25);
+      // Event intake must not wait for the still-pending agent roster.
+      await events.drained();
       expect(events.pulled()).toBeGreaterThanOrEqual(2);
 
       const agentDraft = {
@@ -6568,7 +7261,9 @@ describe('createV2Setup e2e', () => {
       await flushLoggerForTesting();
       expect(remove.mock.calls.map(([key]) => key)).toEqual([
         'session-preset/v1/ses_gone',
+        'content-filter-continue/v1/ses_gone',
         'session-preset/v1/ses_legacy',
+        'content-filter-continue/v1/ses_legacy',
       ]);
       const deletions = readPluginLog()
         .split('\n')
@@ -6783,6 +7478,7 @@ describe('createV2Setup e2e', () => {
           },
           fixer: {
             inheritModelFrom: 'session',
+            variant: 'default',
             model: ['test/other', { id: 'test/alias', variant: 'low' }],
           },
           oracle: {
@@ -6891,28 +7587,37 @@ describe('createV2Setup e2e', () => {
     const { ctx, events } = makeMockV2Context(projectDir);
     const sessionID = 'root-no-route-no-agent';
     const created = Date.now();
-    ctx.agent.list = async () => [
-      { id: 'hidden', mode: 'primary', hidden: true },
-      { id: 'explorer', mode: 'all' },
-      { id: 'orchestrator', mode: 'primary' },
-    ];
+    ctx.agent.list = async () => ({
+      location: ctx.location,
+      data: [
+        { id: 'hidden', mode: 'primary', hidden: true },
+        { id: 'explorer', mode: 'all' },
+        { id: 'orchestrator', mode: 'primary' },
+      ],
+    });
     ctx.session.get = async () => ({
       id: sessionID,
-      directory: projectDir,
+      location: { directory: projectDir },
       model: { providerID: 'test', id: 'current' },
     });
-    ctx.session.context = async () => [
+    ctx.session.context = jest.fn(async () => [
       { id: 'msg_user', type: 'user', time: { created } },
-    ];
+    ]);
     const switched: unknown[] = [];
     ctx.session.switchModel = async (input) => {
       switched.push(input);
     };
     ctx.session.hook = async () => ({ dispose() {} });
     const continued = Promise.withResolvers<unknown>();
-    ctx.session.prompt = async (input) => {
+    ctx.session.synthetic = async (input) => {
       continued.resolve(input);
-      return {};
+      return {
+        id: 'msg_continued',
+        type: 'synthetic',
+        sessionID,
+        delivery: input.delivery,
+        payload: input,
+      };
     };
     const cleanup = await createV2Setup()(ctx);
     try {
@@ -6927,7 +7632,13 @@ describe('createV2Setup e2e', () => {
           },
         },
       });
-      expect(await continued.promise).toMatchObject({ sessionID });
+      expect(await continued.promise).toMatchObject({
+        sessionID,
+        delivery: 'steer',
+        resume: true,
+        metadata: { [INTERNAL_INITIATOR_METADATA_KEY]: true },
+      });
+      expect(ctx.session.context).toHaveBeenCalledTimes(1);
       expect(switched).toEqual([
         { sessionID, model: { providerID: 'test', id: 'explorer-backup' } },
       ]);
@@ -6956,33 +7667,27 @@ describe('createV2Setup e2e', () => {
     const { ctx, calls } = makeMockV2Context(projectDir);
 
     const switchCalls: unknown[] = [];
-    let switchHoldPromise: Promise<void> | undefined;
+    const switching = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    ctx.session.context = async () => [];
     ctx.session.switchModel = async (input) => {
       switchCalls.push(input);
-      if (switchHoldPromise) {
-        await switchHoldPromise;
-      }
+      switching.resolve();
+      await hold.promise;
     };
 
     const sid = 'ses_intent_race';
-    let admissionAwaitingResolve: () => void = () => {};
-    const admissionAwaiting = new Promise<void>((resolve) => {
-      admissionAwaitingResolve = resolve;
-    });
-    const { promise: admissionRelease, reject: rejectAdmission } =
-      Promise.withResolvers<void>();
-
-    const originalSessionGet = ctx.session.get;
-    ctx.session.get = async (input: { sessionID: string }) => {
-      if (input.sessionID === sid) {
-        admissionAwaitingResolve();
-        await admissionRelease;
-      }
-      return originalSessionGet(input);
+    const route = {
+      sessionID: sid,
+      agent: 'orchestrator',
+      model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
     };
+    const request = { ...route, error: { message: 'rate limit' } };
+    const primary = () =>
+      calls.contextHookCb?.({ ...route, messages: [], system: [], tools: {} });
+    const admission = Promise.withResolvers<void>();
 
     const cleanup = await createV2Setup()(ctx);
-    let releaseSwitch: () => void = () => {};
     try {
       const retryHook = calls.retryHookCb;
       if (!retryHook) throw new Error('retry hook not registered');
@@ -6990,36 +7695,19 @@ describe('createV2Setup e2e', () => {
       if (!promptHook) throw new Error('prompt hook not registered');
 
       // 1. First failure on non-head model: absorbs 1 host retry per maxRetries: 1
-      const absorbDecision = { retry: true, delay: 500 };
-      const absorbEvent = {
-        sessionID: sid,
-        agent: 'orchestrator',
-        model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
-        error: { message: 'rate limit' },
-        decision: absorbDecision,
-      };
+      await primary();
+      const absorbEvent = { ...request, decision: { retry: true, delay: 500 } };
       await retryHook(absorbEvent);
       expect(switchCalls).toHaveLength(0);
-      expect(absorbDecision).toEqual({ retry: true, delay: 500 });
+      expect(absorbEvent.decision).toEqual({ retry: true, delay: 500 });
 
-      // 2. Second failure: budget absorbed, selects fallback model (openai/gpt-4o) and calls switchModel
-      const { promise: holdPromise, resolve: resolver } =
-        Promise.withResolvers<void>();
-      releaseSwitch = resolver;
-      switchHoldPromise = holdPromise;
-
-      const oldSwitchDecision = { retry: false };
-      const oldSwitchEvent = {
-        sessionID: sid,
-        agent: 'orchestrator',
-        model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
-        error: { message: 'rate limit' },
-        decision: oldSwitchDecision,
-      };
+      // 2. Second failure: budget absorbed, calls switchModel.
+      await primary();
+      const oldSwitchEvent = { ...request, decision: { retry: false } };
       const retryPromise = retryHook(oldSwitchEvent);
 
       // Verify switchModel was called and is currently in flight
-      for (let i = 0; i < 5; i++) await Promise.resolve();
+      await switching.promise;
       expect(switchCalls).toHaveLength(1);
       expect(switchCalls[0]).toEqual({
         sessionID: sid,
@@ -7027,6 +7715,13 @@ describe('createV2Setup e2e', () => {
       });
 
       // 3. A native prompt hook arrives with UNKNOWN agent/model before context
+      const entered = Promise.withResolvers<void>();
+      const originalSessionGet = ctx.session.get;
+      ctx.session.get = async (input) => {
+        entered.resolve();
+        await admission.promise;
+        return originalSessionGet(input);
+      };
       const promptPromise = promptHook({
         sessionID: sid,
         messageID: 'msg_prompt_user_1',
@@ -7036,32 +7731,32 @@ describe('createV2Setup e2e', () => {
       // Wait until the prompt hook enters sessionPresets.ensureAdmission -> session.get,
       // proving that the first-line bridge.observePromptIntent has ALREADY executed
       // synchronously before the permission/profile/admission await.
-      await admissionAwaiting;
+      await entered.promise;
 
       // 4. Now release the OLD host switch while prompt hook is still held in admission await
-      releaseSwitch();
+      hold.resolve();
       await retryPromise;
 
       // The old switch must be suppressed: decision is NOT mutated to retry
-      expect(oldSwitchDecision).toEqual({ retry: false });
+      expect(oldSwitchEvent.decision).toEqual({ retry: false });
 
       // 5. Fail the prompt admission (e.g. permission check or profile failure)
-      rejectAdmission(new Error('admission refused: permission denied'));
+      admission.reject(new Error('admission refused: permission denied'));
       await expect(promptPromise).rejects.toThrow(
         'admission refused: permission denied',
       );
+      ctx.session.get = originalSessionGet;
 
-      // 6. Because admission failed, message.updated was never emitted and retry budget was NOT reset.
-      // Subsequent actual retry must SWITCH to fallback model rather than re-absorbing a fresh budget.
-      switchHoldPromise = undefined;
-      const subsequentDecision = { retry: true, delay: 500 };
-      const subsequentEvent = {
+      // 6. The next request fails after a queued prompt is prepared but not
+      // delivered. Its retry can still descend without resetting the budget.
+      await primary();
+      await promptHook({
         sessionID: sid,
-        agent: 'orchestrator',
-        model: { providerID: 'anthropic', id: 'claude-opus-4-5' },
-        error: { message: 'rate limit' },
-        decision: subsequentDecision,
-      };
+        messageID: 'msg_prompt_queued',
+        prompt: { text: 'queued external prompt' },
+      });
+      const subsequentDecision = { retry: true, delay: 500 };
+      const subsequentEvent = { ...request, decision: subsequentDecision };
       await retryHook(subsequentEvent);
 
       expect(switchCalls).toHaveLength(2);
@@ -7069,12 +7764,10 @@ describe('createV2Setup e2e', () => {
         sessionID: sid,
         model: { providerID: 'openai', id: 'gpt-4o' },
       });
-      expect(subsequentDecision).toEqual({ retry: true, delay: 500 });
+      expect(subsequentEvent.decision).toEqual({ retry: true, delay: 500 });
     } finally {
-      releaseSwitch();
-      try {
-        rejectAdmission(new Error('cleanup'));
-      } catch {}
+      hold.resolve();
+      admission.resolve();
       await cleanup();
     }
   });

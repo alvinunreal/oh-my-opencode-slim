@@ -2868,14 +2868,24 @@ describe('createSessionPromptBridge (native session.prompt hook)', () => {
 });
 
 describe('createSessionPromptBridge external prompt intent feed', () => {
+  function observeIntents(
+    observeExternalPromptIntent: (sessionID: string, messageID: string) => void,
+  ) {
+    return createSessionPromptBridge(async () => {}, {
+      stampV2ExternalPrompt: () => 1,
+      observeExternalPromptIntent(sessionID, messageID) {
+        observeExternalPromptIntent(sessionID, messageID);
+        return undefined;
+      },
+      noteV2ExternalSelection() {},
+    });
+  }
+
   test('observePromptIntent feeds external intent synchronously before handlePrompt', () => {
     const intents: Array<{ sessionID: string; messageID: string }> = [];
-    const bridge = createSessionPromptBridge(
-      async () => {},
-      (sessionID, messageID) => {
-        intents.push({ sessionID, messageID });
-      },
-    );
+    const bridge = observeIntents((sessionID, messageID) => {
+      intents.push({ sessionID, messageID });
+    });
 
     bridge.observePromptIntent({
       sessionID: 'ses_intent',
@@ -2890,12 +2900,9 @@ describe('createSessionPromptBridge external prompt intent feed', () => {
 
   test('observePromptIntent ignores invalid inputs and empty IDs', () => {
     const intents: Array<{ sessionID: string; messageID: string }> = [];
-    const bridge = createSessionPromptBridge(
-      async () => {},
-      (sessionID, messageID) => {
-        intents.push({ sessionID, messageID });
-      },
-    );
+    const bridge = observeIntents((sessionID, messageID) => {
+      intents.push({ sessionID, messageID });
+    });
 
     bridge.observePromptIntent(null as any);
     bridge.observePromptIntent({ sessionID: '', messageID: 'msg_1' });
@@ -2907,12 +2914,9 @@ describe('createSessionPromptBridge external prompt intent feed', () => {
 
   test('observePromptIntent filters internal metadata, text marker, and existing internal admission', () => {
     const intents: Array<{ sessionID: string; messageID: string }> = [];
-    const bridge = createSessionPromptBridge(
-      async () => {},
-      (sessionID, messageID) => {
-        intents.push({ sessionID, messageID });
-      },
-    );
+    const bridge = observeIntents((sessionID, messageID) => {
+      intents.push({ sessionID, messageID });
+    });
 
     // 1. Metadata internal
     bridge.observePromptIntent({
@@ -2945,12 +2949,9 @@ describe('createSessionPromptBridge external prompt intent feed', () => {
   });
 
   test('a throwing intent observer does not throw or break the bridge', () => {
-    const bridge = createSessionPromptBridge(
-      async () => {},
-      () => {
-        throw new Error('intent observer exploded');
-      },
-    );
+    const bridge = observeIntents(() => {
+      throw new Error('intent observer exploded');
+    });
 
     expect(() => {
       bridge.observePromptIntent({
