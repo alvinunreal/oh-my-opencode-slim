@@ -44,6 +44,7 @@ project, never an ancestor.
 | `OH_MY_OPENCODE_SLIM_PRESET` | Override the configured preset selection |
 | `OPENCODE_DISABLE_PROJECT_CONFIG` | Skip project configuration, prompts and project Skill discovery |
 | `OH_MY_OPENCODE_SLIM_DISABLE` | `1`, `true`, `yes` or `on` skips all Slim setup; OpenCode still loads the package |
+| `OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING` | `1`, `true`, `yes` or `on` disables Slim's independent debug log file (no directory creation, retention, or writes) while keeping direct stderr failure reports. Process-wide startup switch: set it for the server and TUI processes separately; restart to apply |
 
 Run `oh-my-opencode-slim doctor` from the project to inspect discovered layers
 and warnings. Unreadable or invalid layers are normally skipped without losing

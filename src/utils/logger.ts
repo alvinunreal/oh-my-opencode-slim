@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isFileLoggingDisabledByEnv } from './env';
 import { redactSecretsForLog } from './redact';
 
 const LOG_PREFIX = 'oh-my-opencode-slim.';
@@ -9,19 +10,17 @@ const LOG_SUFFIX = '.log';
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 /**
- * Process identity for the log file name. `opencode` loads this plugin once
- * per location inside a single server process, and the sink below is
- * process-global, so one file per process is the correct unit. The pid
- * suffix keeps two processes that start within the same second from
- * colliding on the file name.
+ * Lazily computed process identity for the log file name. `opencode` loads
+ * this plugin once per location inside a single server process, and the sink
+ * below is process-global, so one file per process is the correct unit. The
+ * pid suffix keeps two processes that start within the same second from
+ * colliding on the file name. A disabled startup never computes it.
  */
-const PROCESS_LOG_STAMP = new Date()
-  .toISOString()
-  .replace(/[-:]/g, '')
-  .slice(0, 15);
+let processLogStamp: string | undefined;
 
 type LogSink =
   | { kind: 'uninitialized' }
+  | { kind: 'disabled' }
   | { kind: 'file'; filePath: string }
   | { kind: 'stderr' };
 
@@ -82,6 +81,22 @@ function cleanupOldLogs(logDir: string): void {
   }
 }
 
+/**
+ * Write an actionable failure directly to stderr, redacted and independent
+ * of the optional debug file sink. Low-frequency failures use sync fd2 to
+ * avoid TUI console capture and unhandled stderr-stream errors.
+ */
+export function reportFailure(message: string): void {
+  try {
+    fs.writeSync(
+      2,
+      `${redactSecretsForLog(`[oh-my-opencode-slim] ${message}`)}\n`,
+    );
+  } catch {
+    // Error reporting must not replace the original failure.
+  }
+}
+
 function safeStderr(message: string): void {
   try {
     console.error(message);
@@ -99,18 +114,18 @@ function enterStderrFallback(expectedGeneration: number): void {
 }
 
 function handleAppendFailure(failedGeneration: number, logEntry: string): void {
+  if (failedGeneration !== loggerGeneration) return;
   enterStderrFallback(failedGeneration);
   safeStderr(logEntry.trimEnd());
 }
 
 export function initLogger(tag?: 'tui'): void {
-  // The sink is a process-global singleton shared by every plugin instance in
-  // this process. Re-initializing with the same log directory is a no-op:
-  // later instances (one per location) reuse the file instead of re-pointing
-  // the sink and re-scanning the directory on every load. A changed log
-  // directory (test isolation, explicit reconfiguration) re-initializes. The
-  // first init also owns the tag: server and client run in separate
-  // processes, so a mixed tag in one directory is not reachable in practice.
+  // The first location fixes the process-wide choice, including across reloads.
+  if (currentSink.kind === 'uninitialized' && isFileLoggingDisabledByEnv()) {
+    currentSink = { kind: 'disabled' };
+  }
+  if (currentSink.kind === 'disabled') return;
+
   const dir = getLogDir();
   if (
     currentSink.kind === 'file' &&
@@ -129,9 +144,13 @@ export function initLogger(tag?: 'tui'): void {
   try {
     fs.mkdirSync(dir, { recursive: true });
 
+    processLogStamp ??= new Date()
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .slice(0, 15);
     const nextLogFile = path.join(
       dir,
-      `${LOG_PREFIX}${tag ? `${tag}-` : ''}${PROCESS_LOG_STAMP}-${process.pid}${LOG_SUFFIX}`,
+      `${LOG_PREFIX}${tag ? `${tag}-` : ''}${processLogStamp}-${process.pid}${LOG_SUFFIX}`,
     );
     fs.closeSync(fs.openSync(nextLogFile, 'a'));
 
@@ -151,6 +170,7 @@ export function initLogger(tag?: 'tui'): void {
 export function resetLogger(): void {
   loggerGeneration += 1;
   currentSink = { kind: 'uninitialized' };
+  processLogStamp = undefined;
   writeChain = Promise.resolve();
 }
 
@@ -160,11 +180,10 @@ export async function flushLoggerForTesting(): Promise<void> {
 }
 
 export function log(message: string, data?: unknown): void {
+  const sink = currentSink;
+  if (sink.kind === 'uninitialized' || sink.kind === 'disabled') return;
   try {
-    const sink = currentSink;
     const entryGeneration = loggerGeneration;
-
-    if (sink.kind === 'uninitialized') return;
 
     const timestamp = new Date().toISOString();
     let dataStr = '';
@@ -194,10 +213,8 @@ export function log(message: string, data?: unknown): void {
     writeChain = writeChain
       .catch(() => undefined)
       .then(async () => {
-        if (
-          entryGeneration === loggerGeneration &&
-          currentSink.kind === 'stderr'
-        ) {
+        if (entryGeneration !== loggerGeneration) return;
+        if (currentSink.kind === 'stderr') {
           safeStderr(logEntry.trimEnd());
           return;
         }
