@@ -24,7 +24,6 @@ const PANE_ENV_KEYS = [
   'KITTY_WINDOW_ID',
   'WEZTERM_PANE',
   'ORCA_TERMINAL_HANDLE',
-  'REX_SESSION',
   'REX_BLOCK',
   'TERM_PROGRAM',
   'CMUX_TUI_SOCKET',
@@ -129,7 +128,6 @@ describe('multiplexer factory', () => {
   });
 
   test('returns a rex instance when type is rex', async () => {
-    process.env.REX_SESSION = 'session-1';
     process.env.REX_BLOCK = 'block-1';
 
     const { getMultiplexer } = await importFreshFactory('rex-explicit');
@@ -137,9 +135,7 @@ describe('multiplexer factory', () => {
     expect(getMultiplexer({ ...BASE_CONFIG, type: 'rex' })?.type).toBe('rex');
   });
 
-  test('auto-detects Rex only when both session and block are present', async () => {
-    process.env.REX_SESSION = 'session-1';
-
+  test('auto-detects Rex only when the block is present', async () => {
     const { getMultiplexer } = await importFreshFactory('auto-rex-partial');
     expect(getMultiplexer({ ...BASE_CONFIG, type: 'auto' })).toBeNull();
 
@@ -395,7 +391,6 @@ describe('multiplexer factory', () => {
   });
 
   test('auto selects nested tmux and zellij before Rex, and Rex before kitty', async () => {
-    process.env.REX_SESSION = 'session-1';
     process.env.REX_BLOCK = 'block-1';
     process.env.KITTY_WINDOW_ID = '4';
     const { getMultiplexer: rexBeforeKitty } =

@@ -221,13 +221,14 @@ sizes.
 
 **Superlogical Rex** — set `multiplexer.type` to `"rex"` or `"auto"` and
 start OpenCode inside a Rex terminal with `rex` on the client's `PATH`.
-Both `REX_SESSION` and `REX_BLOCK` must be non-empty after trimming; the
-adapter never falls back to the focused block. Detection order is cmux-tui →
-tmux → Zellij → Herdr → Rex → kitty → WezTerm → Orca, so nested tmux/Zellij
-sessions take precedence over Rex.
+`REX_BLOCK` must be non-empty after trimming; the adapter never falls back
+to the focused block. Detection order is cmux-tui → tmux → Zellij → Herdr →
+Rex → kitty → WezTerm → Orca, so nested tmux/Zellij sessions take precedence
+over Rex.
 
 Each viewer is a split of the original parent block, explicitly addressed
-with `--session` and `--block`, with `--focus=false`, `--cwd` and `--label`.
+with `--block`, with `--focus=false`, `--cwd` and `--label`. Rex derives the
+session from the full block ID.
 The shared viewer helpers select full TUI or mini for the host version.
 Layout settings select a direction and new-pane percentage only; there is no
 dedicated agent area, equalization or layout rebalancing. Close targets the
@@ -740,8 +741,8 @@ removed or changed behavior, with migration guidance:
 
 **Rex**
 
-- Both `REX_SESSION` and `REX_BLOCK` must be non-empty, and `rex` must be on
-  the TUI client's `PATH`. Explicit `"rex"` still requires admission to match;
+- `REX_BLOCK` must be non-empty after trimming, and `rex` must be on the TUI
+  client's `PATH`. Explicit `"rex"` still requires admission to match;
   a nested tmux or Zellij session wins detection.
 - No pane with a password-bearing viewer or on Windows is intentional; see
   [Rex](#rex). The child still runs on the server.
