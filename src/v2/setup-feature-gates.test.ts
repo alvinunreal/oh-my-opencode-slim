@@ -833,6 +833,7 @@ describe('v2 setup feature gates', () => {
       // no timer seam. Await the operation itself, not a guessed sleep.
       for (const [index, name] of ['first', 'second'].entries()) {
         const event = request(name);
+        const originalJson = JSON.stringify(event);
         const started = performance.now();
         await context(event as never);
         const elapsed = performance.now() - started;
@@ -851,6 +852,36 @@ describe('v2 setup feature gates', () => {
             text: `[Image saved to:\n- ${savedPath}\nDelegate to @observer.]`,
           },
         ]);
+
+        if (index === 0) {
+          // A late catalog resolution must not replace this generation's
+          // sticky unknown: replay the same original bytes and require
+          // byte-identical transformed output (same saved path and nudge)
+          // with no new list call or duplicate file.
+          const transformedJson = JSON.stringify(event);
+          catalog.resolve({
+            data: [
+              {
+                id: 'primary',
+                providerID: 'test',
+                capabilities: { input: ['text', 'image'] },
+              },
+            ],
+          });
+          const replay = request(name);
+          expect(JSON.stringify(replay)).toBe(originalJson);
+          await context(replay as never);
+          expect(JSON.stringify(replay)).toBe(transformedJson);
+          expect(listCalls).toBe(1);
+          expect(fs.readdirSync(imageDir)).toHaveLength(1);
+          expect(fs.readFileSync(savedPath)).toEqual(png);
+          expect(replay.messages[0]?.content).toEqual([
+            {
+              type: 'text',
+              text: `[Image saved to:\n- ${savedPath}\nDelegate to @observer.]`,
+            },
+          ]);
+        }
       }
     } finally {
       catalog.resolve({ data: [] });

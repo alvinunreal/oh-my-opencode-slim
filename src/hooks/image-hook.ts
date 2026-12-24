@@ -124,9 +124,11 @@ function writeUniqueFile(
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     let entry: ReturnType<typeof lstatSync> | undefined;
     try {
-      entry = lstatSync(candidate);
-    } catch {
-      // The exclusive create below handles missing or unreadable candidates.
+      entry = lstatSync(candidate, { throwIfNoEntry: false });
+    } catch (e) {
+      // An unreadable candidate is not proof of absence; do not touch it.
+      log(`[image-hook] failed to inspect image candidate: ${e}`);
+      return null;
     }
     if (entry) {
       // lstat never follows symlinks. Only a regular file is a durable memo;

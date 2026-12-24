@@ -76,9 +76,12 @@ trailing goal pointer byte-for-byte.
 Auto image routing bounds its host model-catalog lookup to 2 seconds. Concurrent
 and later requests share one bounded promise per plugin generation or config
 reset, including failed or timed-out results. Those results mean unknown, not
-`false`, so routing keeps its conservative interception behavior. The separate
-catalog-existence lookup used for saved model pins retains its retry-on-unknown
-contract.
+`false`. Image routing keeps that unknown until a fresh generation or config
+reset so a late lookup cannot change historical relay text between requests.
+The separate catalog-existence lookup used for saved model pins retries after
+failed, timed-out, empty or unparseable reads. An older unknown result clears
+only its own cache slot and cannot evict a newer lookup. Native live-profile
+refresh resets the pin cache, not the image-routing decision.
 
 Freshly replayed historical images still decode and hash on every request. Their
 content-addressed workspace files remain the durable deduplication memo; no
@@ -89,7 +92,9 @@ checks or writes. The focused regression warms four historical images and checks
 these candidate-filtered counts across three fresh replays with later turns,
 including byte-identical historical transformations. Parent/session symlink
 guards and `.gitignore` checks still run; filenames, digests and nudges are
-unchanged. This is a narrow filesystem-operation reduction, not a reduction in
+unchanged. Hard candidate-metadata errors leave the image inline without writing
+or unlinking an indeterminate path; exclusive-create races still advance the
+bounded collision suffix. This is a narrow filesystem-operation reduction, not a reduction in
 the `H` decodes/hashes per replay or an end-to-end latency claim.
 
 Native media storage does not replace this persistence on default OpenCode

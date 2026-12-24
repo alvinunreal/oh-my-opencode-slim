@@ -422,13 +422,22 @@ describe('modelExistsInCatalog', () => {
     );
   });
 
-  test('treats empty or unparseable catalogs as unknown', async () => {
+  test('treats empty or unparseable catalogs as unknown and retries', async () => {
     for (const payload of [{ data: [] }, {}, { data: 'not-an-array' }]) {
+      let calls = 0;
       const deps: ModelImageCapabilityDeps = {
         cache: {},
-        modelDomain: { list: async () => payload },
+        modelDomain: {
+          list: async () => {
+            calls++;
+            return payload;
+          },
+        },
       };
       await expect(modelExistsInCatalog(REF, deps)).resolves.toBeUndefined();
+      expect(deps.cache.promise).toBeUndefined();
+      await expect(modelExistsInCatalog(REF, deps)).resolves.toBeUndefined();
+      expect(calls).toBe(2);
     }
   });
 
@@ -446,5 +455,165 @@ describe('modelExistsInCatalog', () => {
     await expect(modelExistsInCatalog(REF, deps)).resolves.toBeUndefined();
     await expect(modelExistsInCatalog(REF, deps)).resolves.toBeUndefined();
     expect(calls).toBe(2);
+  });
+});
+
+describe('shared catalog memo', () => {
+  type Deferred<T> = ReturnType<typeof Promise.withResolvers<T>>;
+  type TimerHarness = ReturnType<typeof createTimerHarness>;
+  const freshCatalog = {
+    data: [{ ...REF, capabilities: { input: ['text', 'image'] } }],
+  };
+
+  for (const order of ['exists-first', 'image-first'] as const) {
+    test(`${order} shares one bounded fetch and settles unknown at the deadline`, async () => {
+      const timers = createTimerHarness();
+      const catalog = Promise.withResolvers<unknown>();
+      let calls = 0;
+      const deps: ModelImageCapabilityDeps = {
+        cache: {},
+        timers,
+        modelDomain: {
+          list: () => {
+            calls++;
+            return catalog.promise;
+          },
+        },
+      };
+      let existsSettled = 0;
+      let imageSettled = 0;
+      const exists = () =>
+        modelExistsInCatalog(REF, deps).then((value) => {
+          existsSettled++;
+          return value;
+        });
+      const image = () =>
+        modelAcceptsImageInput(REF, deps).then((value) => {
+          imageSettled++;
+          return value;
+        });
+      const requests =
+        order === 'exists-first' ? [exists(), image()] : [image(), exists()];
+
+      expect(calls).toBe(1);
+      expect(timers.pending()).toBe(1);
+      await timers.advance(1_999);
+      expect(existsSettled).toBe(0);
+      expect(imageSettled).toBe(0);
+      expect(timers.pending()).toBe(1);
+      await timers.advance(1);
+      // Settle before await: an unbounded lookup must fail, not hang.
+      expect(existsSettled).toBe(1);
+      expect(imageSettled).toBe(1);
+      expect(timers.pending()).toBe(0);
+      await expect(Promise.all(requests)).resolves.toEqual([
+        undefined,
+        undefined,
+      ]);
+      expect(calls).toBe(1);
+    });
+  }
+
+  const staleCases: Array<{
+    name: string;
+    settle: (stale: Deferred<unknown>, timers: TimerHarness) => Promise<void>;
+  }> = [
+    {
+      name: 'empty catalog',
+      settle: async (stale) => stale.resolve({ data: [] }),
+    },
+    {
+      name: 'rejected fetch',
+      settle: async (stale) => stale.reject(new Error('stale catalog failure')),
+    },
+    {
+      name: 'timeout',
+      settle: async (_stale, timers) => {
+        await timers.advance(2_000);
+      },
+    },
+  ];
+
+  for (const { name, settle } of staleCases) {
+    test(`a stale exists lookup cannot clear a newer slot (${name})`, async () => {
+      const timers = createTimerHarness();
+      const stale = Promise.withResolvers<unknown>();
+      let calls = 0;
+      const deps: ModelImageCapabilityDeps = {
+        cache: {},
+        timers,
+        modelDomain: {
+          list: () => {
+            calls++;
+            return calls === 1 ? stale.promise : freshCatalog;
+          },
+        },
+      };
+
+      const first = modelExistsInCatalog(REF, deps);
+      deps.cache.promise = undefined;
+      const second = modelExistsInCatalog(REF, deps);
+      const current = deps.cache.promise;
+      expect(current).toBeDefined();
+      await expect(second).resolves.toBe(true);
+      expect(deps.cache.promise).toBe(current);
+
+      await settle(stale, timers);
+      await expect(first).resolves.toBeUndefined();
+      expect(deps.cache.promise).toBe(current);
+      const callsBefore = calls;
+      await expect(modelExistsInCatalog(REF, deps)).resolves.toBe(true);
+      expect(calls).toBe(callsBefore);
+    });
+  }
+
+  test('keeps capability unknown sticky while pin lookups retry on unknown', async () => {
+    const timers = createTimerHarness();
+    const catalog = Promise.withResolvers<unknown>();
+    let calls = 0;
+    const modelDomain = {
+      list: () => {
+        calls++;
+        return catalog.promise;
+      },
+    };
+    const imageDeps: ModelImageCapabilityDeps = {
+      cache: {},
+      timers,
+      modelDomain,
+    };
+    const pinDeps: ModelImageCapabilityDeps = {
+      cache: {},
+      timers,
+      modelDomain,
+    };
+
+    const image = modelAcceptsImageInput(REF, imageDeps);
+    await timers.advance(2_000);
+    await expect(image).resolves.toBeUndefined();
+    expect(await imageDeps.cache.promise).toBeNull();
+    expect(timers.pending()).toBe(0);
+
+    const pin = modelExistsInCatalog(REF, pinDeps);
+    await timers.advance(2_000);
+    await expect(pin).resolves.toBeUndefined();
+    expect(pinDeps.cache.promise).toBeUndefined();
+    expect(timers.pending()).toBe(0);
+
+    // Late registry recovery is adopted by neither slot, and no retry is
+    // scheduled; the sticky image slot keeps its generation-level unknown.
+    catalog.resolve(freshCatalog);
+    await tick();
+    expect(pinDeps.cache.promise).toBeUndefined();
+    await expect(
+      modelAcceptsImageInput(REF, imageDeps),
+    ).resolves.toBeUndefined();
+    expect(calls).toBe(2);
+    expect(timers.pending()).toBe(0);
+
+    // Only the pin slot retries on its next lookup.
+    await expect(modelExistsInCatalog(REF, pinDeps)).resolves.toBe(true);
+    expect(calls).toBe(3);
+    expect(timers.pending()).toBe(0);
   });
 });

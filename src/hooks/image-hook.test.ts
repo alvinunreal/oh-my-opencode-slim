@@ -380,6 +380,157 @@ describe('processImageAttachments routing', () => {
     expect(nudgeText(message)).toContain(suffixed);
   });
 
+  it('advances to a suffix when an exclusive create races a missing-candidate lstat', async () => {
+    const { workDir, saveDir } = makeTestDir('eexist-race');
+    const sessionDir = path.join(saveDir, 's1');
+    mkdirSync(sessionDir, { recursive: true });
+    const original = Buffer.from('original-media');
+    const occupied = path.join(sessionDir, IMG_CONTENT_NAME);
+    writeFileSync(occupied, original);
+    const fs = await import('node:fs');
+    const originalLstat = fs.lstatSync;
+    const lstat = spyOn(fs, 'lstatSync').mockImplementation(((
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      // Simulate a file appearing between this lstat and the exclusive create.
+      if (String(target) === occupied) return undefined;
+      return (originalLstat as (...args: unknown[]) => unknown)(
+        target,
+        ...rest,
+      );
+    }) as never);
+    try {
+      const message = makeUserMsg([IMG]);
+      processAuto([message], workDir);
+
+      expect(readFileSync(occupied)).toEqual(original);
+      const suffixed = path.join(sessionDir, `image-${IMG_HASH}-1.png`);
+      expect(readFileSync(suffixed)).toEqual(IMG_BYTES);
+      expect(imagePartCount(message)).toBe(0);
+      expect(nudgeText(message)).toContain(suffixed);
+    } finally {
+      lstat.mockRestore();
+    }
+  });
+
+  it('caps collision attempts at 1000 distinct names and retains the original image', async () => {
+    const { workDir, saveDir } = makeTestDir('collision-cap');
+    const sessionDir = path.join(saveDir, 's1');
+    mkdirSync(sessionDir, { recursive: true });
+    const fs = await import('node:fs');
+    const originalLstat = fs.lstatSync;
+    const checked: string[] = [];
+    const nonFile = {
+      isFile: () => false,
+      isSymbolicLink: () => false,
+      isDirectory: () => true,
+    } as unknown as ReturnType<typeof fs.lstatSync>;
+    const lstat = spyOn(fs, 'lstatSync').mockImplementation(((
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      const value = String(target);
+      if (path.dirname(value) === sessionDir) {
+        checked.push(path.basename(value));
+        return nonFile;
+      }
+      return (originalLstat as (...args: unknown[]) => unknown)(
+        target,
+        ...rest,
+      );
+    }) as never);
+    const write = spyOn(fs, 'writeFileSync');
+    const logs: string[] = [];
+    try {
+      const message = makeUserMsg([IMG]);
+      processImageAttachments({
+        messages: [message],
+        workDir,
+        ...AUTO,
+        log: (entry) => logs.push(entry),
+      });
+
+      expect(checked).toHaveLength(1000);
+      expect(new Set(checked).size).toBe(1000);
+      expect(checked[0]).toBe(IMG_CONTENT_NAME);
+      expect(checked.at(-1)).toBe(`image-${IMG_HASH}-999.png`);
+      expect(
+        write.mock.calls.filter(
+          ([target]) => path.dirname(String(target)) === sessionDir,
+        ),
+      ).toHaveLength(0);
+      expect(message.parts).toEqual([IMG]);
+      expect(imagePartCount(message)).toBe(1);
+      expect(nudgeText(message)).toBe('');
+      expect(savedFiles(saveDir)).toEqual([]);
+      expect(logs.some((entry) => entry.includes('max attempts (1000)'))).toBe(
+        true,
+      );
+    } finally {
+      lstat.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it.each(['EACCES', 'EIO'] as const)(
+    'fails open without write or unlink when candidate lstat fails with %s',
+    async (code) => {
+      const { workDir, saveDir } = makeTestDir(`lstat-${code.toLowerCase()}`);
+      writeFileSync(gitignorePath(workDir), IMAGES_GITIGNORE);
+      const sessionDir = path.join(saveDir, 's1');
+      const candidate = path.join(sessionDir, IMG_CONTENT_NAME);
+      const fs = await import('node:fs');
+      const originalLstat = fs.lstatSync;
+      const lstat = spyOn(fs, 'lstatSync').mockImplementation(((
+        target: unknown,
+        ...rest: unknown[]
+      ) => {
+        if (String(target) === candidate) {
+          const error = new Error(
+            `${code}: candidate lstat failed`,
+          ) as NodeJS.ErrnoException;
+          error.code = code;
+          throw error;
+        }
+        return (originalLstat as (...args: unknown[]) => unknown)(
+          target,
+          ...rest,
+        );
+      }) as never);
+      const write = spyOn(fs, 'writeFileSync');
+      const unlink = spyOn(fs, 'unlinkSync');
+      const logs: string[] = [];
+      try {
+        const message = makeUserMsg([IMG]);
+        processImageAttachments({
+          messages: [message],
+          workDir,
+          ...AUTO,
+          log: (entry) => logs.push(entry),
+        });
+
+        // Hard lstat errors must not fall through to an exclusive create or
+        // cleanup unlink; the original image stays inline.
+        expect(
+          write.mock.calls.filter(
+            ([target]) => path.dirname(String(target)) === sessionDir,
+          ),
+        ).toHaveLength(0);
+        expect(unlink.mock.calls).toHaveLength(0);
+        expect(message.parts).toEqual([IMG]);
+        expect(imagePartCount(message)).toBe(1);
+        expect(nudgeText(message)).toBe('');
+        expect(savedFiles(saveDir)).toEqual([]);
+        expect(logs.some((entry) => entry.includes(code))).toBe(true);
+      } finally {
+        lstat.mockRestore();
+        write.mockRestore();
+        unlink.mockRestore();
+      }
+    },
+  );
+
   it('fails open when an image cannot be materialized', () => {
     const workDir = path.join(TEST_DIR, 'unsaved');
     const message = makeUserMsg([
