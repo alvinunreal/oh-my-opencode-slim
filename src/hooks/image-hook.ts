@@ -189,7 +189,7 @@ export function processImageAttachments(args: {
   messages: MessageWithParts[];
   workDir: string;
   imageRouting: 'auto' | 'direct';
-  disabledAgents: ReadonlySet<string>;
+  observerAgent: string | undefined;
   /** Whether the turn's model accepts image input, from the host-resolved
    * capabilities. Unknown (`undefined`) falls through to interception. */
   modelAcceptsImages?: boolean;
@@ -202,7 +202,7 @@ export function processImageAttachments(args: {
   view?: MessageTransformView;
   log: (msg: string) => void;
 }): boolean {
-  const { messages, workDir, imageRouting, disabledAgents, log } = args;
+  const { messages, workDir, imageRouting, observerAgent, log } = args;
   // Direct mode always keeps attachments inline.
   if (imageRouting === 'direct') return false;
   // Native vision wins when the host confirms the request model accepts images.
@@ -212,7 +212,7 @@ export function processImageAttachments(args: {
 
   // Keep original parts when observer is unavailable. The caller displays a
   // debounced warning toast; this hook must never destroy user data.
-  if (disabledAgents.has('observer')) {
+  if (observerAgent === undefined) {
     const latestUserMessage = view.latestUser;
     if (latestUserMessage?.parts.some(isImagePart)) {
       log(
@@ -339,7 +339,7 @@ export function processImageAttachments(args: {
     const nudgeSections: string[] = [];
     if (readablePaths.length > 0) {
       nudgeSections.push(
-        `Image saved to:\n${readablePaths.map((p) => `- ${p}`).join('\n')}\nDelegate to @observer.`,
+        `Image saved to:\n${readablePaths.map((p) => `- ${p}`).join('\n')}\nDelegate to @${observerAgent}.`,
       );
     }
     if (oversizedPaths.size > 0) {

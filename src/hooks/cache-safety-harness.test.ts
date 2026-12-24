@@ -78,7 +78,7 @@ export function createPipeline(options: PipelineOptions = {}): Pipeline {
       messages: output.messages as MessageWithParts[],
       workDir: '/tmp/cache-safety-fixture',
       imageRouting: resolveImageRouting(undefined, true),
-      disabledAgents: new Set(),
+      observerAgent: 'observer',
       log: noopLog,
       view,
     });
