@@ -764,6 +764,52 @@ export const AcpAgentsConfigSchema = z.record(z.string(), AcpAgentConfigSchema);
 export type AcpAgentConfig = z.infer<typeof AcpAgentConfigSchema>;
 export type AcpAgentsConfig = z.infer<typeof AcpAgentsConfigSchema>;
 
+const ClaudeMemConfigSchema = z
+  .object({
+    enabled: z
+      .boolean()
+      .optional()
+      .describe(
+        'Enable optional Claude-Mem persistent memory MCP server and worker tool. Defaults to false (zero prompt/tool overhead when unset).',
+      ),
+    mcp: z
+      .union([z.boolean(), z.enum(['local', 'remote', 'off'])])
+      .optional()
+      .describe(
+        'Claude-Mem MCP transport when enabled: "local" (npx -y claude-mem@17.18.1 mcp, default), "remote" (https://cmem.ai/api/mcp), or false/"off" for HTTP worker tool only.',
+      ),
+    workerUrl: z
+      .string()
+      .url()
+      .optional()
+      .describe(
+        'Local Claude-Mem worker HTTP base URL (default: http://127.0.0.1:37777).',
+      ),
+    project: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Explicit Claude-Mem project namespace. Defaults to the workspace directory basename.',
+      ),
+    allowSave: z
+      .boolean()
+      .optional()
+      .describe(
+        'Allow explicit opt-in memory saves via POST /api/memory/save. Set false for strict read-only recall. Defaults to true when claudeMem is enabled.',
+      ),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(100)
+      .max(30_000)
+      .optional()
+      .describe('Timeout in milliseconds for local worker HTTP requests.'),
+  })
+  .strict();
+
+export type ClaudeMemConfig = z.infer<typeof ClaudeMemConfigSchema>;
+
 function rejectOrchestratorPromptOnOrchestrator(
   overrides: Record<string, z.infer<typeof AgentOverrideConfigSchema>>,
   ctx: z.RefinementCtx,
@@ -943,6 +989,15 @@ const RawPluginConfigSchema = z
       })
       .optional(),
     acpAgents: AcpAgentsConfigSchema.optional(),
+    claudeMem: z
+      .union([
+        z.boolean().transform((enabled) => ({ enabled })),
+        ClaudeMemConfigSchema,
+      ])
+      .optional()
+      .describe(
+        'Opt-in Claude-Mem persistent memory integration (false/omitted by default for zero token overhead). Pass true or an object to enable.',
+      ),
     // `marketplace: false` is the natural guess for the kill switch; read
     // it as `{ enabled: false }` instead of rejecting the whole file.
     marketplace: z

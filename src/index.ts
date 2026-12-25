@@ -66,6 +66,7 @@ import type { MarketplaceService } from './marketplace/service';
 import { missingMarketplaceDependencies } from './marketplace/skills';
 import { resolveDesiredMarketplacePackageIds } from './marketplace/status';
 import { createBuiltinMcps, getOverriddenBuiltinMcpKeys } from './mcp';
+import { createClaudeMemMcp } from './mcp/claude-mem';
 import type { createAcpRunTool } from './tools/acp-run';
 import type { createWebfetchTool } from './tools/smartfetch';
 import {
@@ -614,6 +615,16 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     agents = getAgentConfigsFromDefinitions(agentDefs);
 
     mcps = createBuiltinMcps();
+    const claudeMemConfig = runtime.claudeMem;
+    if (
+      claudeMemConfig?.enabled === true &&
+      claudeMemConfig.mcp !== false &&
+      claudeMemConfig.mcp !== 'off'
+    ) {
+      mcps.claude_mem = createClaudeMemMcp(
+        claudeMemConfig.mcp === 'remote' ? 'remote' : 'local',
+      );
+    }
     const acpAgentEntries = Object.keys(runtime.acpAgents ?? {});
     acpRunTools =
       acpAgentEntries.length > 0
@@ -623,6 +634,20 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
             ),
           }
         : {};
+    let claudeMemTools: Record<string, ToolDefinition> = {};
+    if (
+      claudeMemConfig?.enabled === true &&
+      !disabledToolNames.has('claude_mem')
+    ) {
+      const { createClaudeMemTool } = await import('./tools/claude-mem');
+      claudeMemTools = createClaudeMemTool({
+        directory: ctx.directory,
+        workerUrl: claudeMemConfig.workerUrl,
+        project: claudeMemConfig.project,
+        allowSave: claudeMemConfig.allowSave,
+        timeoutMs: claudeMemConfig.timeoutMs,
+      });
+    }
     if (runtime.featureGates.webfetch) {
       const { createWebfetchTool } = await import('./tools/smartfetch');
       webfetch = createWebfetchTool(ctx);
@@ -860,6 +885,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       ...nativeTaskTools,
       ...interviewTools,
       ...acpRunTools,
+      ...claudeMemTools,
       ...(webfetch ? { webfetch } : {}),
       ...astGrepTools,
     };
@@ -1097,6 +1123,16 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
         freshRuntime.captureHostConfig(latestHostSnapshot ?? {});
         if (runtimePreset) freshRuntime.setRuntimePreset(runtimePreset);
         const freshPluginMcps = createBuiltinMcps();
+        const freshClaudeMem = freshRuntime.claudeMem;
+        if (
+          freshClaudeMem?.enabled === true &&
+          freshClaudeMem.mcp !== false &&
+          freshClaudeMem.mcp !== 'off'
+        ) {
+          freshPluginMcps.claude_mem = createClaudeMemMcp(
+            freshClaudeMem.mcp === 'remote' ? 'remote' : 'local',
+          );
+        }
         try {
           const freshRegistry = buildResolvedAgentRegistry(freshRuntime, {
             hostSnapshot: latestHostSnapshot,

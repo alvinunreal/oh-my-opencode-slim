@@ -122,3 +122,20 @@ not migrated. Built-in servers still register; a denied server cannot be used.
 Marketplace packages keep their manifest MCP capability ceilings: a package
 still sees only the servers its manifest declares, and the native policy can
 narrow that set further.
+
+---
+
+## Opt-in Claude-Mem Persistent Memory
+
+Enable persistent cross-session memory via [Claude-Mem](https://github.com/thedotmack/claude-mem) without adding default token overhead:
+
+```jsonc
+{
+  "claudeMem": {
+    "enabled": true,
+    "mcp": "local" // "local" (npx -y claude-mem@17.18.1 mcp), "remote" (https://cmem.ai/api/mcp), or "off"
+  }
+}
+```
+
+When omitted or `false`, neither the `claude_mem` MCP server nor the `claude_mem` tool is registered. User-defined `mcp.claude_mem` entries in `opencode.json[c]` override the built-in entry.
