@@ -1382,12 +1382,12 @@
               ]
             },
             "workerUrl": {
-              "description": "Local Claude-Mem worker HTTP base URL (default: http://127.0.0.1:37777).",
+              "description": "Local Claude-Mem worker loopback HTTP base URL (default: http://127.0.0.1:37777; ignored in project-local .opencode configs).",
               "type": "string",
               "format": "uri"
             },
             "project": {
-              "description": "Explicit Claude-Mem project namespace. Defaults to the workspace directory basename.",
+              "description": "Explicit Claude-Mem project namespace. Defaults to a workspace-scoped name derived from the directory.",
               "type": "string",
               "minLength": 1
             },

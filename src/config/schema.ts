@@ -781,16 +781,42 @@ const ClaudeMemConfigSchema = z
     workerUrl: z
       .string()
       .url()
+      .refine(
+        (raw) => {
+          try {
+            const parsed = new URL(raw);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+              return false;
+            }
+            if (parsed.username || parsed.password) {
+              return false;
+            }
+            const host = parsed.hostname.toLowerCase();
+            return (
+              host === '127.0.0.1' ||
+              host === 'localhost' ||
+              host === '::1' ||
+              host === '[::1]'
+            );
+          } catch {
+            return false;
+          }
+        },
+        {
+          message:
+            'claudeMem.workerUrl must be a loopback http(s) URL (127.0.0.1, localhost, or ::1)',
+        },
+      )
       .optional()
       .describe(
-        'Local Claude-Mem worker HTTP base URL (default: http://127.0.0.1:37777).',
+        'Local Claude-Mem worker loopback HTTP base URL (default: http://127.0.0.1:37777; ignored in project-local .opencode configs).',
       ),
     project: z
       .string()
       .min(1)
       .optional()
       .describe(
-        'Explicit Claude-Mem project namespace. Defaults to the workspace directory basename.',
+        'Explicit Claude-Mem project namespace. Defaults to a workspace-scoped name derived from the directory.',
       ),
     allowSave: z
       .boolean()

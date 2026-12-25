@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { type ToolDefinition, tool } from '@opencode-ai/plugin';
 import { isRecord } from '../utils/guards';
@@ -6,26 +7,34 @@ const z = tool.schema;
 
 const DEFAULT_WORKER_URL = 'http://127.0.0.1:37777';
 const DEFAULT_TIMEOUT_MS = 3_000;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const USER_AGENT = 'claude-mem-oh-my-opencode-slim/0.1.0';
+const SEARCH_CATEGORIES = new Set([
+  'observations',
+  'sessions',
+  'prompts',
+  'all',
+]);
 
 const INNER_PRIVATE_TAG_RE =
-  /<private\b[^>]*>(?:(?!<private\b)[\s\S])*?<\/private>/gi;
-const UNCLOSED_PRIVATE_TAG_RE = /<private\b[^>]*>[\s\S]*$/i;
+  /<private(?:\s[^<>]*)?>(?:(?!<private\b)[\s\S])*?<\/private\s*>/gi;
+const UNCLOSED_PRIVATE_TAG_RE = /<private(?:\s[^<>]*)?>[\s\S]*$/i;
+const CLOSE_PRIVATE_TAG_RE = /<\/private\s*>/gi;
 
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [
     /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
     '[REDACTED PRIVATE KEY]',
   ],
-  [/\bbearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]'],
-  [/\bsk-[A-Za-z0-9\-_]{16,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]'],
+  [/(?<![A-Za-z0-9])sk-[A-Za-z0-9\-_]{16,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [
-    /\b(?:gh[pous]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    /(?<![A-Za-z0-9])(?:gh[pous]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9])/g,
     '[REDACTED]',
   ],
-  [/\bAIza[0-9A-Za-z\-_]{20,}\b/g, '[REDACTED]'],
-  [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]'],
-  [/\bxox[bpas]-[0-9A-Za-z-]{10,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])AIza[0-9A-Za-z\-_]{20,}(?![A-Za-z0-9])/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])xox[bpas]-[0-9A-Za-z-]{10,}(?![A-Za-z0-9])/g, '[REDACTED]'],
 ];
 
 export class ClaudeMemValidationError extends Error {
@@ -112,11 +121,18 @@ export interface ClaudeMemSaveResult {
 export function stripPrivateTags(value: string): string {
   let prev = value;
   while (true) {
-    const next = prev.replace(INNER_PRIVATE_TAG_RE, '');
-    if (next === prev) break;
+    let next = prev.replace(INNER_PRIVATE_TAG_RE, '');
+    if (next === prev) {
+      // Normalize stray closing tags inside the loop so reconstructed openers
+      // like `<pri</private>vate>secret</private>` are caught before EOF cleanup.
+      next = prev.replace(CLOSE_PRIVATE_TAG_RE, '');
+      if (next === prev) break;
+    }
     prev = next;
   }
-  return prev.replace(UNCLOSED_PRIVATE_TAG_RE, '');
+  return prev
+    .replace(UNCLOSED_PRIVATE_TAG_RE, '')
+    .replace(CLOSE_PRIVATE_TAG_RE, '');
 }
 
 /**
@@ -153,11 +169,12 @@ export function redactClaudeMemMetadata(value: unknown): unknown {
 
 /**
  * Extract unique positive integer observation IDs (`#123`) from semantic
- * index or timeline text output.
+ * index or timeline text output, ignoring `User Prompt #123` headings.
  */
 export function parseObservationIds(text: string): number[] {
   const seen = new Set<number>();
-  for (const match of text.matchAll(/#(\d+)\b/g)) {
+  const sanitized = text.replace(/\bUser Prompt\s+#\d+\b/gi, '');
+  for (const match of sanitized.matchAll(/#(\d+)\b/g)) {
     const id = Number.parseInt(match[1], 10);
     if (Number.isSafeInteger(id) && id > 0) {
       seen.add(id);
@@ -166,13 +183,47 @@ export function parseObservationIds(text: string): number[] {
   return [...seen];
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === '127.0.0.1' ||
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '[::1]'
+  );
+}
+
 function normalizeWorkerUrl(workerUrl?: string): string {
   const raw = (
     workerUrl ??
     process.env.CLAUDE_MEM_WORKER_URL ??
     DEFAULT_WORKER_URL
   ).trim();
-  return raw.replace(/\/+$/, '') || DEFAULT_WORKER_URL;
+  const candidate = raw.replace(/\/+$/, '') || DEFAULT_WORKER_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new ClaudeMemValidationError(
+      `Invalid Claude-Mem workerUrl: ${candidate}`,
+    );
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ClaudeMemValidationError(
+      'Claude-Mem workerUrl must use http or https',
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new ClaudeMemValidationError(
+      'Claude-Mem workerUrl must not contain embedded credentials',
+    );
+  }
+  if (!isLoopbackHostname(parsed.hostname)) {
+    throw new ClaudeMemValidationError(
+      `Claude-Mem workerUrl must target a loopback host (127.0.0.1, localhost, or ::1); got ${parsed.hostname}`,
+    );
+  }
+  return candidate;
 }
 
 function resolveProjectName(
@@ -189,15 +240,22 @@ function resolveProjectName(
     }
     return trimmed;
   }
-  const fallback =
-    defaultProject?.trim() ||
-    (directory ? path.basename(path.resolve(directory)) : '');
-  if (!fallback) {
-    throw new ClaudeMemValidationError(
-      'Claude-Mem project could not be resolved; pass a non-empty project name',
-    );
+  const configuredDefault = defaultProject?.trim();
+  if (configuredDefault) {
+    return configuredDefault;
   }
-  return fallback;
+  if (directory) {
+    const resolved = path.resolve(directory);
+    const base = path.basename(resolved) || 'workspace';
+    const digest = createHash('sha256')
+      .update(resolved)
+      .digest('hex')
+      .slice(0, 8);
+    return `${base}-${digest}`;
+  }
+  throw new ClaudeMemValidationError(
+    'Claude-Mem project could not be resolved; pass a non-empty project name',
+  );
 }
 
 function filterRecordsByProject(
@@ -259,9 +317,21 @@ async function requestWorkerJson(
     const response = await init.fetchImpl(url, {
       method: init.method,
       headers: buildWorkerHeaders(init.token, hasJsonBody),
+      redirect: 'manual',
       ...(hasJsonBody ? { body: JSON.stringify(init.body) } : {}),
       signal: AbortSignal.timeout(init.timeoutMs),
     });
+    if (
+      response.type === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      return {
+        ok: false,
+        offline: true,
+        status: response.status,
+        error: `Claude-Mem worker attempted redirect (HTTP ${response.status})`,
+      };
+    }
     if (!response.ok) {
       return {
         ok: false,
@@ -270,7 +340,27 @@ async function requestWorkerJson(
         error: `Claude-Mem worker returned HTTP ${response.status}`,
       };
     }
+    const contentLengthHeader = response.headers.get('content-length');
+    if (
+      contentLengthHeader !== null &&
+      Number(contentLengthHeader) > MAX_RESPONSE_BYTES
+    ) {
+      return {
+        ok: false,
+        offline: true,
+        status: response.status,
+        error: 'Claude-Mem worker response exceeded maximum size',
+      };
+    }
     const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) {
+      return {
+        ok: false,
+        offline: true,
+        status: response.status,
+        error: 'Claude-Mem worker response exceeded maximum size',
+      };
+    }
     if (!text.trim()) {
       return { ok: true, status: response.status, data: {} };
     }
@@ -297,9 +387,9 @@ export function createClaudeMemClient(options: ClaudeMemClientOptions = {}) {
 
   return {
     async health(): Promise<ClaudeMemHealthResult> {
+      // GET /api/health is exempt from local API tokens; omit auth headers.
       const res = await requestWorkerJson(baseUrl, '/api/health', {
         method: 'GET',
-        token: getToken(),
         timeoutMs,
         fetchImpl,
       });
@@ -311,6 +401,7 @@ export function createClaudeMemClient(options: ClaudeMemClientOptions = {}) {
       query: string;
       project?: string;
       type?: string;
+      obsType?: string;
       limit?: number;
       semantic?: boolean;
     }): Promise<ClaudeMemSearchResult> {
@@ -329,7 +420,19 @@ export function createClaudeMemClient(options: ClaudeMemClientOptions = {}) {
         limit: String(limit),
       });
       if (trimmedQuery) qs.set('query', trimmedQuery);
-      if (params.type?.trim()) qs.set('type', params.type.trim());
+      const trimmedType = params.type?.trim();
+      if (trimmedType) {
+        const lowerType = trimmedType.toLowerCase();
+        if (SEARCH_CATEGORIES.has(lowerType)) {
+          qs.set('type', lowerType);
+        } else {
+          qs.set('obs_type', trimmedType);
+        }
+      }
+      const trimmedObsType = params.obsType?.trim();
+      if (trimmedObsType) {
+        qs.set('obs_type', trimmedObsType);
+      }
 
       const res = await requestWorkerJson(
         baseUrl,
@@ -472,6 +575,16 @@ export function createClaudeMemClient(options: ClaudeMemClientOptions = {}) {
           : [];
       const first = isRecord(content[0]) ? content[0] : undefined;
       const text = typeof first?.text === 'string' ? first.text : '';
+      if (isRecord(res.data) && res.data.isError === true) {
+        return {
+          ok: false,
+          status: res.status,
+          project,
+          text,
+          ids: [],
+          error: text || 'Claude-Mem timeline returned an error',
+        };
+      }
       return {
         ok: true,
         status: res.status,
@@ -596,6 +709,21 @@ export function createClaudeMemClient(options: ClaudeMemClientOptions = {}) {
       if (!res.ok) {
         return { ...res, project };
       }
+      if (
+        isRecord(res.data) &&
+        (res.data.success === false || res.data.saved === false)
+      ) {
+        return {
+          ok: false,
+          status: res.status,
+          project,
+          data: res.data,
+          error:
+            typeof res.data.reason === 'string'
+              ? res.data.reason
+              : 'Claude-Mem worker refused save',
+        };
+      }
       return {
         ok: true,
         status: res.status,
@@ -624,7 +752,7 @@ export function createClaudeMemTool(
         .string()
         .optional()
         .describe(
-          'Project namespace (defaults to current workspace basename).',
+          'Project namespace (defaults to a hash-scoped name derived from the workspace directory).',
         ),
       query: z
         .string()
@@ -635,7 +763,15 @@ export function createClaudeMemTool(
       type: z
         .string()
         .optional()
-        .describe('Optional observation type filter for search.'),
+        .describe(
+          'Result category (observations, sessions, prompts, all) or observation type filter (e.g. bugfix, feature, decision).',
+        ),
+      obs_type: z
+        .string()
+        .optional()
+        .describe(
+          'Optional observation type filter for search (e.g. bugfix, feature, decision).',
+        ),
       limit: z
         .number()
         .int()
@@ -699,6 +835,7 @@ export function createClaudeMemTool(
             query: args.query ?? '',
             project: args.project,
             type: args.type,
+            obsType: args.obs_type,
             limit: args.limit,
             semantic: args.semantic,
           });

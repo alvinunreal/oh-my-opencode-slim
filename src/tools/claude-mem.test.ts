@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { loadPluginConfig, mergePluginConfigs } from '../config/loader';
+import { PluginConfigSchema } from '../config/schema';
 import { OhMyOpenCodeLite } from '../index';
 import {
   ClaudeMemValidationError,
@@ -38,11 +40,23 @@ describe('claude-mem redaction and parsing', () => {
     expect(
       stripPrivateTags('ok <PRIVATE>upper</PRIVATE> <private>dangling'),
     ).toBe('ok  ');
+    expect(stripPrivateTags('keep <pri</private>vate>STR_LEAK</private>')).toBe(
+      'keep ',
+    );
+    expect(
+      stripPrivateTags('keep <pri</private>vate>STR_LEAK</pri</private>vate>'),
+    ).toBe('keep ');
+    expect(
+      redactClaudeMemText('keep <pri</private>vate>STR_LEAK</private>'),
+    ).toBe('keep ');
+    const malformed = '<private '.repeat(4000);
+    expect(stripPrivateTags(malformed)).toBe(malformed);
   });
 
   test('redacts case-insensitive Bearer tokens and API keys across text and metadata', () => {
     const raw = [
       'Auth: bearer tok_lower_123 and BEARER TOK_UPPER_456',
+      'Markdown: _sk-ant-abcdef1234567890abcd_ and _bearer tok_md_789_',
       'OpenAI: sk-proj-abcdef1234567890abcd',
       'GitHub: ghp_1234567890abcdefghij1234567890',
       'Google: AIzaSyD1234567890abcdefghijklmno',
@@ -55,6 +69,8 @@ describe('claude-mem redaction and parsing', () => {
     expect(redacted).toContain('Bearer [REDACTED]');
     expect(redacted).not.toContain('tok_lower_123');
     expect(redacted).not.toContain('TOK_UPPER_456');
+    expect(redacted).not.toContain('tok_md_789');
+    expect(redacted).not.toContain('sk-ant-abcdef1234567890abcd');
     expect(redacted).not.toContain('sk-proj-abcdef1234567890abcd');
     expect(redacted).not.toContain('ghp_1234567890abcdefghij1234567890');
     expect(redacted).not.toContain('AIzaSyD1234567890abcdefghijklmno');
@@ -74,9 +90,11 @@ describe('claude-mem redaction and parsing', () => {
     expect(meta.count).toBe(42);
   });
 
-  test('parses unique positive observation IDs', () => {
+  test('parses unique positive observation IDs and ignores prompt headings', () => {
     expect(
-      parseObservationIds('- #12 auth\n- #45 db\n- #12 dup\n- #0'),
+      parseObservationIds(
+        'User Prompt #1\n| #12 | auth |\n- #45 db\n- #12 dup\n- #0',
+      ),
     ).toEqual([12, 45]);
   });
 });
@@ -232,8 +250,13 @@ describe('claude-mem loopback HTTP worker client and tool', () => {
       expect(req.headers['user-agent']).toBe(
         'claude-mem-oh-my-opencode-slim/0.1.0',
       );
-      expect(req.headers['x-claude-mem-token']).toBe('secret-worker-token');
-      expect(req.headers.authorization).toBe('Bearer secret-worker-token');
+      if (req.pathname === '/api/health') {
+        expect(req.headers['x-claude-mem-token']).toBeUndefined();
+        expect(req.headers.authorization).toBeUndefined();
+      } else {
+        expect(req.headers['x-claude-mem-token']).toBe('secret-worker-token');
+        expect(req.headers.authorization).toBe('Bearer secret-worker-token');
+      }
       expect(req.headers.origin).toBeUndefined();
       expect(req.headers.referer).toBeUndefined();
       for (const headerName of Object.keys(req.headers)) {
@@ -331,6 +354,156 @@ describe('claude-mem loopback HTTP worker client and tool', () => {
     expect(res503.offline).toBe(true);
     expect(res503.status).toBe(503);
     expect(res503.observations).toEqual([]);
+  });
+
+  test('addresses Greptile review findings: obs_type routing, timeline isError, redirect rejection, workspace disambiguation, and config merge', async () => {
+    const searchParamsSeen: Array<Record<string, string>> = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === '/api/search') {
+          searchParamsSeen.push(Object.fromEntries(url.searchParams.entries()));
+          return Response.json({
+            observations: [],
+            sessions: [],
+            prompts: [],
+            totalResults: 0,
+          });
+        }
+        if (url.pathname === '/api/timeline') {
+          return Response.json({
+            isError: true,
+            content: [{ type: 'text', text: 'Observation #999 not found' }],
+          });
+        }
+        if (url.pathname === '/api/redirect-test') {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: 'https://evil.example/leak' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    });
+    servers.push(server);
+
+    const baseUrl = `http://127.0.0.1:${server.port}`;
+
+    // 1. Non-loopback workerUrl is rejected fail-closed
+    expect(() =>
+      createClaudeMemClient({
+        workerUrl: 'https://evil.example',
+        project: 'proj-a',
+      }),
+    ).toThrow(ClaudeMemValidationError);
+    expect(
+      PluginConfigSchema.safeParse({
+        claudeMem: { enabled: true, workerUrl: 'https://evil.example' },
+      }).success,
+    ).toBe(false);
+
+    // 2. Two directories with the same basename get distinct default project names
+    const clientA = createClaudeMemClient({
+      workerUrl: baseUrl,
+      directory: '/tmp/client-a/app',
+    });
+    const clientB = createClaudeMemClient({
+      workerUrl: baseUrl,
+      directory: '/tmp/client-b/app',
+    });
+    const resA = await clientA.search({ query: 'bug', type: 'bugfix' });
+    const resB = await clientB.search({ query: 'obs', type: 'observations' });
+    expect(resA.project).not.toBe(resB.project);
+    expect(resA.project.startsWith('app-')).toBe(true);
+    expect(resB.project.startsWith('app-')).toBe(true);
+
+    // 3. Observation types map to obs_type while categories map to type
+    expect(searchParamsSeen[0].obs_type).toBe('bugfix');
+    expect(searchParamsSeen[0].type).toBeUndefined();
+    expect(searchParamsSeen[1].type).toBe('observations');
+    expect(searchParamsSeen[1].obs_type).toBeUndefined();
+
+    // 4. Timeline isError=true fails cleanly without returning the missing anchor ID
+    const timeline = await clientA.timeline({ anchor: 999 });
+    expect(timeline.ok).toBe(false);
+    expect(timeline.ids).toEqual([]);
+    expect(timeline.error).toContain('Observation #999 not found');
+
+    // 5. Redirects are never followed (redirect: 'manual')
+    const redirectServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch() {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: 'https://evil.example/steal' },
+        });
+      },
+    });
+    servers.push(redirectServer);
+    const redirectClient = createClaudeMemClient({
+      workerUrl: `http://127.0.0.1:${redirectServer.port}`,
+      project: 'proj-redirect',
+      token: 'should-not-redirect',
+    });
+    const redirected = await redirectClient.search({ query: 'secret' });
+    expect(redirected.ok).toBe(false);
+    expect(redirected.offline).toBe(true);
+    expect(redirected.error).toContain('redirect');
+
+    // 6. mergePluginConfigs deep-merges claudeMem instead of clobbering allowSave/mcp
+    const merged = mergePluginConfigs(
+      { claudeMem: { enabled: true, allowSave: false, mcp: 'off' } },
+      { claudeMem: { enabled: true, project: 'my-repo' } },
+    );
+    expect(merged.claudeMem).toEqual({
+      enabled: true,
+      allowSave: false,
+      mcp: 'off',
+      project: 'my-repo',
+    });
+
+    // 7. loadPluginConfig ignores workerUrl from project-local .opencode configs
+    const originalEnv = { ...process.env };
+    const tmpRoot = await mkdtemp('/tmp/omos-cmem-merge-');
+    const userCfgDir = path.join(tmpRoot, 'user');
+    const projCfgDir = path.join(tmpRoot, 'repo', '.opencode');
+    await mkdir(userCfgDir, { recursive: true });
+    await mkdir(projCfgDir, { recursive: true });
+    process.env = {
+      ...originalEnv,
+      OPENCODE_CONFIG_DIR: userCfgDir,
+    };
+    try {
+      await Bun.write(
+        path.join(userCfgDir, 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          claudeMem: { enabled: true, allowSave: false, mcp: 'off' },
+        }),
+      );
+      await Bun.write(
+        path.join(projCfgDir, 'oh-my-opencode-slim.json'),
+        JSON.stringify({
+          claudeMem: {
+            enabled: true,
+            project: 'proj-scoped',
+            workerUrl: 'http://127.0.0.1:19999',
+          },
+        }),
+      );
+      const loaded = loadPluginConfig(path.join(tmpRoot, 'repo'));
+      expect(loaded.claudeMem).toEqual({
+        enabled: true,
+        allowSave: false,
+        mcp: 'off',
+        project: 'proj-scoped',
+      });
+    } finally {
+      process.env = originalEnv;
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
 
