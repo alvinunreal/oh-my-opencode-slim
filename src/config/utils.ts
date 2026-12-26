@@ -1,3 +1,4 @@
+import { resolveEffectiveSkills } from '../cli/skills';
 import { AGENT_ALIASES, ALL_AGENT_NAMES } from './constants';
 import { mergeAgentOverrides } from './presets';
 import type { AgentOverrideConfig, PluginConfig } from './schema';
@@ -92,4 +93,107 @@ export function getCustomAgentNames(
 
     return !(ALL_AGENT_NAMES as readonly string[]).includes(name);
   });
+}
+
+const SKILL_DIRECTIVE_KEYS = [
+  'skills',
+  'skills_add',
+  'skills_remove',
+  'skills_include_local',
+] as const satisfies readonly (keyof AgentOverrideConfig)[];
+
+/**
+ * Preserve skill directives carried by a legacy alias when a merged config
+ * also contains the canonical agent key. Canonical values remain authoritative
+ * when both records explicitly provide the same field.
+ */
+function reconcileAliasSkillDirectives(
+  agents: Record<string, AgentOverrideConfig>,
+): Record<string, AgentOverrideConfig> {
+  let result = agents;
+
+  for (const [alias, canonical] of Object.entries(AGENT_ALIASES)) {
+    const aliasOverride = Object.hasOwn(agents, alias)
+      ? agents[alias]
+      : undefined;
+    const canonicalOverride = Object.hasOwn(result, canonical)
+      ? result[canonical]
+      : undefined;
+    if (!aliasOverride || !canonicalOverride) {
+      continue;
+    }
+
+    let mergedCanonical = canonicalOverride;
+    for (const key of SKILL_DIRECTIVE_KEYS) {
+      if (
+        mergedCanonical[key] === undefined &&
+        aliasOverride[key] !== undefined
+      ) {
+        if (mergedCanonical === canonicalOverride) {
+          mergedCanonical = { ...canonicalOverride };
+        }
+        Object.assign(mergedCanonical, { [key]: aliasOverride[key] });
+      }
+    }
+
+    if (mergedCanonical !== canonicalOverride) {
+      if (result === agents) {
+        result = { ...agents };
+      }
+      result[canonical] = mergedCanonical;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Fold per-agent skill directives (`skills_add` / `skills_remove` /
+ * `skills_include_local`) into the effective `skills` list so downstream
+ * consumers (agent factories, registry) only ever see a plain `skills` array.
+ */
+export function normalizeAgentSkillDirectives(
+  agents: Record<string, AgentOverrideConfig>,
+  localSkillNames: readonly string[] = [],
+  defaultSkills: Readonly<Record<string, readonly string[]>> = {},
+): Record<string, AgentOverrideConfig> {
+  const reconciled = reconcileAliasSkillDirectives(agents);
+  let changed = reconciled !== agents;
+  const result: Record<string, AgentOverrideConfig> = {};
+  for (const [name, override] of Object.entries(reconciled)) {
+    if (
+      override.skills_add === undefined &&
+      override.skills_remove === undefined &&
+      override.skills_include_local === undefined
+    ) {
+      result[name] = override;
+      continue;
+    }
+
+    changed = true;
+    const additions =
+      override.skills_include_local === true
+        ? [...(override.skills_add ?? []), ...localSkillNames]
+        : override.skills_add;
+    const effective = resolveEffectiveSkills(
+      name,
+      override.skills,
+      additions,
+      override.skills_remove,
+      Object.hasOwn(defaultSkills, name) ? defaultSkills[name] : undefined,
+    );
+    const {
+      skills: _skills,
+      skills_add: _skillsAdd,
+      skills_remove: _skillsRemove,
+      skills_include_local: _skillsIncludeLocal,
+      ...rest
+    } = override;
+    const entry: AgentOverrideConfig = { ...rest };
+    if (effective !== undefined) {
+      entry.skills = effective;
+    }
+    result[name] = entry;
+  }
+  return changed ? result : agents;
 }

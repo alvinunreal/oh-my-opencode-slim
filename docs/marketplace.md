@@ -150,21 +150,30 @@ Declare native permissions separately in `opencode.json[c]`:
 }
 ```
 
-Marketplace packages still see only Skill and MCP capabilities declared by their
-manifest; native permission rules can narrow the package ceiling but cannot
-expand it. If a global policy removes a manifest-required dependency from the
-native inventory, model requests to that package are rejected, including its
-display-name alias. After registry finalization, each request checks only its
-package's requirements; ordinary agents and other packages remain usable, so
-Marketplace management can repair the selection. The removed `skills`, `skills_add`, `skills_remove`,
-`skills_include_local` and `mcps` fields are dropped with warnings; use the
-native rules above.
+Marketplace packages default to the Skill and MCP capabilities declared by
+their manifest so an installed package cannot escalate itself. Native
+`opencode.json[c]` permission rules can narrow that ceiling but cannot expand
+it. To explicitly grant an installed Marketplace agent extra Skills or MCP
+servers from your own config, set `skills`, `skills_add`, `skills_remove`,
+`skills_include_local`, or `mcps` under that agent's `runtimeName` in
+`oh-my-opencode-slim.json[c]` (for example `"mcps": ["*", "!render"]`,
+`"skills": ["*"]`, `"skills_include_local": true`). `skills_add` and
+`skills_remove` fold onto the package manifest's `skills` list, wildcard MCP
+expansions fail closed on ambiguous namespaces, and native `opencode.json[c]`
+rules or global `skill.use` / `mcp.use` policies can still narrow or deny those
+owner grants. If a global policy removes a manifest-required dependency from
+the native inventory, model requests to that package are rejected, including
+its display-name alias. After registry finalization, each request checks only
+its package's requirements; ordinary agents and other packages remain usable,
+so Marketplace management can repair the selection.
 
-Local skill and MCP rules do **not** expand the marketplace package's
-core-tool permissions. Effective native rules can further restrict grants,
-and ambiguous MCP namespaces are rejected. Only Marketplace package child
-sessions keep manifest capability ceilings; ordinary agents use the native
-policy unchanged, with no child replay or session writes.
+Owner Skill and MCP grants do **not** expand the marketplace package's
+core-tool permissions (`tools` manifest) or `external_directory`. Effective
+native rules can further restrict grants, and explicitly named ambiguous MCP
+namespaces are rejected. Only Marketplace package child sessions keep manifest
+capability ceilings (incorporating any explicit owner Skill/MCP grants);
+ordinary agents use the native policy unchanged, with no child replay or
+session writes.
 
 For a package child, Slim stores the original native session rules in host
 metadata before applying the manifest ceiling. Switching back to an ordinary

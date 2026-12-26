@@ -5,7 +5,7 @@ import {
   type AgentOverrideConfig,
   loadAgentPrompt,
 } from '../config';
-import { DEFAULT_AGENT_MCPS } from '../config/agent-mcps';
+import { getAgentMcpList, parseList } from '../config/agent-mcps';
 import { matchesListFilter, splitListFilter } from '../config/list-filter';
 import { resolvePreset } from '../config/presets';
 import type { HostConfigSnapshot, RuntimeConfig } from '../config/runtime';
@@ -575,15 +575,15 @@ function mcpPermissionKey(mcpName: string): string {
   return `${mcpName.replace(/[^a-zA-Z0-9_-]/g, '_')}_*`;
 }
 
-/** Role MCP defaults as native permission namespace keys. */
-function roleMcpDefaults(
+/** Agent MCP defaults (configured `mcps` or role defaults) as native permission
+ * namespace keys. */
+function agentMcpDefaults(
   agentName: string,
   availableMcpNames: readonly string[],
+  runtime: RuntimeConfig,
+  runtimeAgentOverrides: Record<string, AgentOverrideConfig>,
 ): Record<string, 'allow' | 'deny'> {
-  const canonical = AGENT_ALIASES[agentName] ?? agentName;
-  const mcps = agentName.startsWith('councillor-')
-    ? DEFAULT_AGENT_MCPS.councillor
-    : (ownValue(DEFAULT_AGENT_MCPS, canonical) ?? []);
+  const mcps = getAgentMcpList(agentName, runtime, runtimeAgentOverrides);
   const filter = splitListFilter(mcps);
   return Object.fromEntries(
     availableMcpNames.map((name) => [
@@ -593,23 +593,26 @@ function roleMcpDefaults(
   );
 }
 
-/** Place role MCP defaults before authored permission entries, leaving any
- * authored namespace key at its own position. */
-function applyRoleMcpDefaults(
+/** Append missing agent MCP defaults after existing permission entries so
+ * read-only factories' opening `'*': 'deny'` does not swallow configured MCP
+ * allows, while preserving any explicitly authored `<mcp>_*` key. */
+function applyAgentMcpDefaults(
   permission: Record<string, unknown>,
   agentName: string,
   availableMcpNames: readonly string[],
+  runtime: RuntimeConfig,
+  runtimeAgentOverrides: Record<string, AgentOverrideConfig>,
 ): void {
-  const authoredKeys = new Set(Object.keys(permission));
-  const merged: Record<string, unknown> = {};
   for (const [key, effect] of Object.entries(
-    roleMcpDefaults(agentName, availableMcpNames),
+    agentMcpDefaults(
+      agentName,
+      availableMcpNames,
+      runtime,
+      runtimeAgentOverrides,
+    ),
   )) {
-    if (!authoredKeys.has(key)) merged[key] = effect;
+    if (!Object.hasOwn(permission, key)) permission[key] = effect;
   }
-  for (const [key, effect] of Object.entries(permission)) merged[key] = effect;
-  for (const key of Object.keys(permission)) delete permission[key];
-  Object.assign(permission, merged);
 }
 
 function effectiveScalars(config: Record<string, unknown>): {
@@ -1103,6 +1106,18 @@ export function buildResolvedAgentRegistry(
     }
   }
 
+  const marketplaceAgentOverrides =
+    marketplaceMetadata.size > 0
+      ? runtime.agents(
+          Object.fromEntries(
+            [...marketplaceMetadata.entries()].map(([runtimeName, meta]) => [
+              runtimeName,
+              meta.capabilities.skills,
+            ]),
+          ),
+        )
+      : runtimeAgentOverrides;
+
   for (const definition of definitions) {
     const name = definition.name;
     const finalEntry = ownValue(finalAgentConfig, name) as Record<
@@ -1113,7 +1128,13 @@ export function buildResolvedAgentRegistry(
     let permission = normalizePermission(finalEntry.permission);
     const sourcePermission = clone(permission);
     if (!packageMetadata) {
-      applyRoleMcpDefaults(permission, name, availableMcpNames);
+      applyAgentMcpDefaults(
+        permission,
+        name,
+        availableMcpNames,
+        runtime,
+        runtimeAgentOverrides,
+      );
     }
     // Finalized package capabilities (empty for non-marketplace agents); they
     // feed the marketplace metadata, the projected permission map, and the
@@ -1128,8 +1149,20 @@ export function buildResolvedAgentRegistry(
       packageTools = packageMetadata.capabilities.tools.filter(
         (tool) => requestedTools?.[tool] !== false,
       );
-      packageSkills = packageMetadata.capabilities.skills;
-      packageMcps = packageMetadata.capabilities.mcps;
+      const ownerOverride = ownValue(marketplaceAgentOverrides, name);
+      packageSkills =
+        ownerOverride?.skills ?? packageMetadata.capabilities.skills;
+      const requestedMcps =
+        ownerOverride?.mcps ?? packageMetadata.capabilities.mcps;
+      const requestedAllow = new Set(splitListFilter(requestedMcps).allow);
+      packageMcps = parseList(requestedMcps, selectableMcpNames).filter(
+        // A `*` expansion must not brick the registry over an MCP the user
+        // never named: drop wildcard-only picks with ambiguous namespaces
+        // (fail closed). Explicitly named ones still throw below.
+        (mcp) =>
+          requestedAllow.has(mcp) ||
+          ambiguousMcpNamespaces([mcp], selectableMcpSet).length === 0,
+      );
       const ambiguous = ambiguousMcpNamespaces(packageMcps, selectableMcpSet);
       if (ambiguous.length > 0) {
         throw new Error(
@@ -1251,10 +1284,12 @@ export function buildResolvedAgentRegistry(
         ? packageMetadata.capabilities.mcps
         : [];
       if (!packageMetadata) {
-        applyRoleMcpDefaults(
+        applyAgentMcpDefaults(
           visiblePermission,
           definition.name,
           availableMcpNames,
+          runtime,
+          runtimeAgentOverrides,
         );
       }
       if (packageMetadata) {
