@@ -3,6 +3,8 @@ import { isAbsolute } from 'node:path';
 const TRUTHY_ENV_VALUES = new Set(['1', 'true', 'yes', 'on']);
 
 export const PLUGIN_DISABLE_ENV = 'OH_MY_OPENCODE_SLIM_DISABLE';
+export const FILE_LOGGING_DISABLE_ENV =
+  'OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING';
 
 export function isTruthyEnvValue(value: string | undefined): boolean {
   return TRUTHY_ENV_VALUES.has(value?.trim().toLowerCase() ?? '');
@@ -12,6 +14,17 @@ export function isPluginDisabledByEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return isTruthyEnvValue(env[PLUGIN_DISABLE_ENV]);
+}
+
+/**
+ * Process-wide startup switch: every server location and TUI feature shares
+ * one file log sink, so this disables the independent Slim debug file for the
+ * whole process.
+ */
+export function isFileLoggingDisabledByEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return isTruthyEnvValue(env[FILE_LOGGING_DISABLE_ENV]);
 }
 
 /**

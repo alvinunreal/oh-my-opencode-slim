@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  FILE_LOGGING_DISABLE_ENV,
+  isFileLoggingDisabledByEnv,
   isPluginDisabledByEnv,
   isTruthyEnvValue,
   PLUGIN_DISABLE_ENV,
@@ -23,6 +25,24 @@ describe('isPluginDisabledByEnv', () => {
   test('reads OH_MY_OPENCODE_SLIM_DISABLE', () => {
     expect(isPluginDisabledByEnv({ [PLUGIN_DISABLE_ENV]: '1' })).toBe(true);
     expect(isPluginDisabledByEnv({ [PLUGIN_DISABLE_ENV]: '0' })).toBe(false);
+  });
+});
+
+describe('isFileLoggingDisabledByEnv', () => {
+  test('reads OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING', () => {
+    expect(FILE_LOGGING_DISABLE_ENV).toBe(
+      'OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING',
+    );
+    expect(
+      isFileLoggingDisabledByEnv({
+        OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING: 'yes',
+      }),
+    ).toBe(true);
+    expect(
+      isFileLoggingDisabledByEnv({
+        OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING: 'off',
+      }),
+    ).toBe(false);
   });
 });
 

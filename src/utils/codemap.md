@@ -35,8 +35,8 @@ Centralized utilities and shared abstractions used across the oh-my-opencode-sli
 
 ### Infrastructure & Security Utilities
 
-- **Logger** (`logger.ts`): Process-wide file logging (one pid-suffixed file per process) with 7-day retention, directory creation, and write queuing
-- **Environment** (`env.ts`): Environment variable parsing and plugin disable flag checking
+- **Logger** (`logger.ts`): Process-wide file logging (one pid-suffixed file per process) with 7-day retention, directory creation, write queuing, and a process-wide startup switch (`OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING`) that skips all file work; actionable failures use `reportFailure()` on direct stderr
+- **Environment** (`env.ts`): Environment variable parsing, plugin disable flag, and file-logging disable flag checking
 - **Global Store** (`global-store.ts`): Process-local lazy singleton on globalThis with Symbol.for keyed registry
 - **Event Directory Scope** (`event-directory-scope.ts`): Per-location event scope for multi-instance hosts — process-local live-directory registry plus a session→directory map, fail-open on unresolved events
 - **Internal Initiator** (`internal-initiator.ts`): Metadata markers for internal agent messages and compaction continuations
@@ -60,12 +60,23 @@ Centralized utilities and shared abstractions used across the oh-my-opencode-sli
 3. Host outcome and transcript attribution compose the current-round verdict; migrated v1 history uses classifyMigratedV1Round()
 
 ### Logging Flow
-1. The first plugin instance in a process calls initLogger() — the sink is
-   process-global, and re-initializing in the same log directory is a no-op
-2. Logs appended to ~/.local/share/opencode/log/oh-my-opencode-slim.<stamp>-<pid>.log
+1. `OH_MY_OPENCODE_SLIM_DISABLE_FILE_LOGGING` (`1`/`true`/`yes`/`on`) is a
+   process-wide startup switch. When disabled, initLogger() performs no
+   directory creation, file open, or retention scan, and log() returns before
+   timestamp, JSON, redaction, queue, or filesystem work.
+2. The first `initLogger()` reads the switch. Later instances, queued writes
+   and fallback paths use that choice until restart. Re-initializing an enabled
+   sink in the same directory reuses the file and runs retention.
+3. Logs append to ~/.local/share/opencode/log/oh-my-opencode-slim.<stamp>-<pid>.log
    (client processes use the `tui-` tag)
-3. Old logs (>7 days) cleaned up once per process initialization
-4. Write queuing prevents blocking; fallback to stderr on failure
+4. Retention removes logs and bg-task files older than 7 days; disabled
+   startup leaves them untouched.
+5. Write queuing prevents blocking; fallback to stderr on failure, but never
+   for debug entries when logging was disabled at first initialization.
+6. reportFailure() writes actionable failures (init fatal, health warning, and
+   critical v2 registration/lifecycle failures) directly to redacted stderr,
+   independent of the file sink.
+7. resetLogger() restores the uninitialized state for tests.
 
 ### Redaction Flow
 1. redactSecretsForLog() applies shape-based token masking to log entries
@@ -127,9 +138,9 @@ Session metadata, the opencode client accessor, and the type-only call-shape con
 | `child-transcript.ts` | Child session transcript evidence extraction; migrated v1 history classification and on-demand v2 binding of latest input and assistant text to the host idle (malformed entries fail closed) |
 | `jsdom.ts` | Lazy JSDOM loader for HTML extraction |
 | `redact.ts` | Shape-based secret redaction for logging |
-| `logger.ts` | Process-wide file logging (pid-suffixed) |
+| `logger.ts` | Process-wide file logging (pid-suffixed), env disable switch, and direct-stderr failure reporting |
 | `event-directory-scope.ts` | Per-location event scope for multi-instance hosts |
-| `env.ts` | Environment variable parsing and plugin disable checking |
+| `env.ts` | Environment variable parsing, plugin and file-logging disable checking |
 | `global-store.ts` | Process-local lazy singleton store on globalThis |
 | `internal-initiator.ts` | Internal agent message marker system |
 | `compat.ts` | Cross-platform spawn and Windows command resolution |

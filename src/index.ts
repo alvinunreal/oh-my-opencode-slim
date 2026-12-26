@@ -79,7 +79,7 @@ import {
 } from './utils/event-directory-scope';
 import { resolveEventSessionID } from './utils/event-session-id';
 import { isInternalInitiatorPart } from './utils/internal-initiator';
-import { initLogger, log } from './utils/logger';
+import { initLogger, log, reportFailure } from './utils/logger';
 import type {
   ChatModelAvailability,
   ModelImageCapabilityCache,
@@ -95,27 +95,6 @@ import {
 } from './v2/internal-admissions';
 import { fromNativeModel, toNativeModel } from './v2/model-selection';
 import type { SessionTeamBundle } from './v2/session-presets';
-
-/**
- * Best-effort log to opencode's app logger; logging errors are ignored.
- */
-async function appLog(
-  ctx: Parameters<Plugin>[0],
-  level: 'error' | 'warn' | 'info',
-  message: string,
-): Promise<void> {
-  try {
-    await ctx.client.app.log({
-      body: { service: 'oh-my-opencode-slim', level, message },
-    });
-  } catch {
-    // client.app.log may deadlock or be unavailable; stderr is the
-    // fallback
-    const prefix =
-      level === 'error' ? 'ERROR' : level === 'warn' ? 'WARN' : 'INFO';
-    console.error(`[oh-my-opencode-slim] ${prefix}: ${message}`);
-  }
-}
 
 // Debounce: only show the retained-inline image warning once per project
 // every 60 seconds.
@@ -877,9 +856,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     // Plugin init failed: log visibly before re-throwing so the user
     // sees something actionable instead of a silent "loaded but empty".
     log('[plugin] FATAL: init failed', String(err));
-    await appLog(
-      ctx,
-      'error',
+    reportFailure(
       `INIT FAILED: ${String(err)}. Report at github.com/alvinunreal/oh-my-opencode-slim/issues/310`,
     );
     throw err;
@@ -1303,7 +1280,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       '  github.com/alvinunreal/oh-my-opencode-slim/issues/310',
     ].join('\n');
     log(`[plugin] WARN: ${msg}`);
-    await appLog(ctx, 'warn', msg);
+    reportFailure(msg);
   } else {
     log('[plugin] health check passed', {
       agents: agentCount,
