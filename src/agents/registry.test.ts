@@ -3443,4 +3443,59 @@ describe('pass-local derived inputs', () => {
       ),
     ).toThrow(/ambiguous MCP namespaces/i);
   });
+
+  test('read-only agents (observer, council, councillors) allow configured MCPs past their wildcard deny', () => {
+    const runtime = runtimeFor({
+      disabled_agents: [],
+      council: CouncilConfigSchema.parse({
+        presets: { default: { alpha: { model: 'provider/seat-a' } } },
+      }),
+      agents: {
+        observer: { mcps: ['context7'] },
+        council: { mcps: ['gh_grep'] },
+        councillor: { mcps: ['context7'] },
+      },
+    });
+    const registry = build(runtime, {
+      mcp: {
+        context7: { enabled: true },
+        gh_grep: { enabled: true },
+        render: { enabled: true },
+      },
+    });
+
+    expect(registry.nativePolicies.observer.decide('context7_query', '*')).toBe(
+      'allow',
+    );
+    expect(registry.nativePolicies.observer.decide('render_deploy', '*')).toBe(
+      'deny',
+    );
+    expect(registry.nativePolicies.observer.decide('edit', 'README.md')).toBe(
+      'deny',
+    );
+    expect(registry.nativePolicies.observer.decide('shell', 'ls')).toBe('deny');
+
+    expect(registry.nativePolicies.council.decide('gh_grep_search', '*')).toBe(
+      'allow',
+    );
+    expect(registry.nativePolicies.council.decide('context7_query', '*')).toBe(
+      'deny',
+    );
+    expect(registry.nativePolicies.council.decide('edit', 'README.md')).toBe(
+      'deny',
+    );
+
+    expect(
+      registry.nativePolicies['councillor-alpha'].decide('context7_query', '*'),
+    ).toBe('allow');
+    expect(
+      registry.nativePolicies['councillor-alpha'].decide('render_deploy', '*'),
+    ).toBe('deny');
+    expect(
+      registry.nativePolicies['councillor-alpha'].decide('edit', 'README.md'),
+    ).toBe('deny');
+    expect(
+      registry.nativePolicies['councillor-alpha'].decide('shell', 'ls'),
+    ).toBe('deny');
+  });
 });

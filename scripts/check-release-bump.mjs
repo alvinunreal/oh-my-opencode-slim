@@ -1,8 +1,42 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const BREAKING_HEADER_RE = /^[a-zA-Z0-9_-]+(?:\([^)]+\))?!:/;
 const BREAKING_FOOTER_RE = /^BREAKING[ -]CHANGE:/m;
+const SEMVER_CORE_RE = /^v?(\d+)\.(\d+)\.(\d+)(-.+)?$/;
+
+/**
+ * Classify a semver transition from `previousVersion` to `nextVersion`.
+ * Returns `'patch'`, `'minor'`, `'major'`, or `'prerelease'`, or `null` when
+ * either string is unparseable or versions did not advance.
+ *
+ * @param {string} previousVersion
+ * @param {string} nextVersion
+ * @returns {'patch' | 'minor' | 'major' | 'prerelease' | null}
+ */
+export function detectBumpKind(previousVersion, nextVersion) {
+  const prev = SEMVER_CORE_RE.exec(previousVersion.trim());
+  const next = SEMVER_CORE_RE.exec(nextVersion.trim());
+  if (!prev || !next) return null;
+  if (next[4]) return 'prerelease';
+  const [prevMaj, prevMin, prevPat] = [
+    Number(prev[1]),
+    Number(prev[2]),
+    Number(prev[3]),
+  ];
+  const [nextMaj, nextMin, nextPat] = [
+    Number(next[1]),
+    Number(next[2]),
+    Number(next[3]),
+  ];
+  if (nextMaj > prevMaj) return 'major';
+  if (nextMaj === prevMaj && nextMin > prevMin) return 'minor';
+  if (nextMaj === prevMaj && nextMin === prevMin && nextPat > prevPat) {
+    return 'patch';
+  }
+  return null;
+}
 
 /**
  * Parse `git log --format=%H%x1f%s%x1f%b%x1e` output into commit objects.
@@ -117,17 +151,38 @@ function readCommitsSince(tag) {
   return parseGitLogRecords(raw);
 }
 
+function readPackageVersion() {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  return typeof pkg.version === 'string' ? pkg.version : '';
+}
+
 function main() {
   const bumpArg = process.argv.find((arg) => arg.startsWith('--bump='));
-  const bump = bumpArg ? bumpArg.slice('--bump='.length) : 'patch';
-  if (bump !== 'patch' && bump !== 'minor' && bump !== 'major') {
+  const rawBump = bumpArg ? bumpArg.slice('--bump='.length) : 'patch';
+  if (
+    rawBump !== 'auto' &&
+    rawBump !== 'patch' &&
+    rawBump !== 'minor' &&
+    rawBump !== 'major'
+  ) {
     console.error(
-      `Invalid --bump value "${bump}". Expected patch, minor, or major.`,
+      `Invalid --bump value "${rawBump}". Expected auto, patch, minor, or major.`,
     );
     process.exit(2);
   }
 
   const sinceTag = latestReleaseTag();
+  let bump = rawBump;
+  if (rawBump === 'auto') {
+    const detected = sinceTag
+      ? detectBumpKind(sinceTag, readPackageVersion())
+      : null;
+    if (detected === 'prerelease') {
+      return;
+    }
+    bump = detected ?? 'patch';
+  }
+
   const commits = readCommitsSince(sinceTag);
   const allowBreakingPatch = process.env.ALLOW_BREAKING_PATCH === '1';
   const result = checkReleaseBump({

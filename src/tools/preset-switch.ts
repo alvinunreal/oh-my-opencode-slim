@@ -16,6 +16,7 @@ import {
   removeTopLevelJsonProperty,
 } from '../config/json-file';
 import { parseJsonConfigText } from '../config/jsonc';
+import { repairLegacyExplorerMcps } from '../config/legacy-preset-defaults';
 import {
   findPluginConfigPaths,
   isProjectConfigDisabled,
@@ -628,12 +629,14 @@ function readUserPresets(directory: string): Record<string, PresetInput> {
   return config.presets as Record<string, PresetInput>;
 }
 
-/** Runtime reads drop retired keys without rewriting the editable file. */
+/** Runtime reads drop retired keys and repair legacy Explorer pairs without
+ * rewriting the editable file. */
 function readEffectiveUserPresets(
   directory: string,
 ): Record<string, PresetInput> {
   const presets = readUserPresets(directory);
   stripRemovedConfigKeys({ presets }, () => {});
+  repairLegacyExplorerMcps({ presets }, () => {});
   return presets;
 }
 

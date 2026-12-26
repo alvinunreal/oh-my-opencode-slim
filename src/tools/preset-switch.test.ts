@@ -297,7 +297,7 @@ test('effective preset reads preserve per-agent skill and mcp selectors without 
   const catalog = getAllConfiguredPresets(projectDir);
   const runtime = loadPluginConfig(projectDir, { silent: true });
   expect(resolvePreset('legacy', catalog).explorer).toEqual({
-    mcps: [],
+    mcps: ['context7', 'gh_grep'],
     skills: ['codemap'],
   });
   expect(resolvePreset('legacy', catalog).oracle).toEqual({
@@ -305,16 +305,14 @@ test('effective preset reads preserve per-agent skill and mcp selectors without 
     mcps: ['context7'],
   });
   expect(runtime.presets?.legacy?.explorer).toEqual({
-    mcps: [],
+    mcps: ['context7', 'gh_grep'],
     skills: ['codemap'],
   });
   expect(runtime.presets?.legacy?.oracle).toEqual({
     model: 'test/project',
     mcps: ['context7'],
   });
-  expect(getEditablePreset(projectDir, 'legacy').agents.explorer).toEqual({
-    mcps: [],
-  });
+  expect(getEditablePreset(projectDir, 'legacy').agents.explorer).toEqual({});
   expect(getEditablePreset(projectDir, 'legacy').agents.librarian).toEqual({
     mcps: ['context7', 'gh_grep'],
     skills: ['codemap'],
@@ -332,7 +330,7 @@ test('effective preset reads preserve per-agent skill and mcp selectors without 
     resolvePreset('legacy', getAllConfiguredPresets(projectDir)).explorer,
   ).toEqual({
     model: 'test/explorer',
-    mcps: [],
+    mcps: ['context7', 'gh_grep'],
     skills: ['codemap'],
   });
   expect(fs.readFileSync(userPath)).toEqual(originalBytes);

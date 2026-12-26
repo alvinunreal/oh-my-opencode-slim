@@ -141,6 +141,7 @@ bun run build
 bun run verify:companion-manifest
 bun run verify:companion-release
 bun run verify:release
+bun run verify:release-bump -- --bump=patch
 bun run verify:optional-loading
 V2_LIFECYCLE_HOST="$(command -v opencode)" bun run verify:host-smoke
 ```
@@ -157,13 +158,16 @@ intended files. Commit/push release preparation before versioning.
 ### 3. Bump the plugin
 
 ```bash
+bun run verify:release-bump -- --bump=patch
 npm version patch
 ```
 
-`preversion` verifies Companion first. The `version` hook force-regenerates and
-stages `src/generated/build-info.ts` **before** npm creates the version commit
-and annotated tag. It never amends a tagged commit. Ordinary builds leave the
-committed build stamp untouched.
+`preversion` verifies Companion first. The `version` hook runs
+`scripts/check-release-bump.mjs --bump=auto` (blocking patch bumps when breaking
+commits exist since the previous `v*` tag, even if you run `npm version patch`
+directly), then force-regenerates and stages `src/generated/build-info.ts`
+**before** npm creates the version commit and annotated tag. It never amends a
+tagged commit. Ordinary builds leave the committed build stamp untouched.
 
 If editing `package.json` manually, run `bun run gen:build-info` and include the
 generated stamp in the version commit. Do **not** subsequently run `npm version`

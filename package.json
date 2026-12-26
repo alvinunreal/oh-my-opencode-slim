@@ -107,7 +107,7 @@
     "dev": "bun run build && opencode",
     "preversion": "bun run verify:companion-manifest && bun run verify:companion-release",
     "prepublishOnly": "bun run build && bun run verify:companion-manifest && bun run verify:companion-release",
-    "version": "bun scripts/gen-build-info.ts --force && git add src/generated/build-info.ts",
+    "version": "node scripts/check-release-bump.mjs --bump=auto && bun scripts/gen-build-info.ts --force && git add src/generated/build-info.ts",
     "release:patch": "node scripts/check-release-bump.mjs --bump=patch && npm version patch && git push --follow-tags && npm publish",
     "release:minor": "node scripts/check-release-bump.mjs --bump=minor && npm version minor && git push --follow-tags && npm publish",
     "release:major": "node scripts/check-release-bump.mjs --bump=major && npm version major && git push --follow-tags && npm publish",

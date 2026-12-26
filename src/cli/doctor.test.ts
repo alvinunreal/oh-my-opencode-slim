@@ -890,6 +890,7 @@ describe('runDoctorCheck', () => {
     const warnings = projectCheck?.warnings?.join('\n');
     expect(warnings).toContain('disabled_skills');
     expect(warnings).toContain('disabled_mcps');
+    expect(warnings).toContain('presets.team-legacy.explorer.mcps');
     expect(warnings).not.toContain('presets.team-legacy.librarian.mcps');
     expect(warnings).not.toContain('agents.oracle.mcps');
     expect(warnings).not.toContain('agents.oracle.skills_add');
@@ -898,7 +899,7 @@ describe('runDoctorCheck', () => {
         mcps: ['context7', 'gh_grep'],
         skills: ['codemap'],
       },
-      explorer: { mcps: [] },
+      explorer: {},
     });
     expect(projectCheck?.config?.presets?.structured).toEqual({
       agents: {

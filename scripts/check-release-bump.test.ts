@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   checkReleaseBump,
+  detectBumpKind,
   findBreakingCommits,
   parseGitLogRecords,
 } from './check-release-bump.mjs';
@@ -102,5 +103,14 @@ describe('check-release-bump', () => {
     expect(result.ok).toBe(true);
     expect(result.warning).toContain('Breaking Changes');
     expect(result.warning).toContain('docs/installation.md#upgrading');
+  });
+
+  test('detectBumpKind classifies patch, minor, major, and prerelease transitions', () => {
+    expect(detectBumpKind('v3.0.10', '3.0.11')).toBe('patch');
+    expect(detectBumpKind('v3.0.10', '3.1.0')).toBe('minor');
+    expect(detectBumpKind('v3.0.10', '4.0.0')).toBe('major');
+    expect(detectBumpKind('v3.0.10', '4.0.0-beta.0')).toBe('prerelease');
+    expect(detectBumpKind('v3.0.10', '3.0.10')).toBeNull();
+    expect(detectBumpKind('not-a-tag', '3.0.11')).toBeNull();
   });
 });

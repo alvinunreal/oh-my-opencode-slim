@@ -593,8 +593,9 @@ function agentMcpDefaults(
   );
 }
 
-/** Place agent MCP defaults before authored permission entries, leaving any
- * authored namespace key at its own position. */
+/** Append missing agent MCP defaults after existing permission entries so
+ * read-only factories' opening `'*': 'deny'` does not swallow configured MCP
+ * allows, while preserving any explicitly authored `<mcp>_*` key. */
 function applyAgentMcpDefaults(
   permission: Record<string, unknown>,
   agentName: string,
@@ -602,8 +603,6 @@ function applyAgentMcpDefaults(
   runtime: RuntimeConfig,
   runtimeAgentOverrides: Record<string, AgentOverrideConfig>,
 ): void {
-  const authoredKeys = new Set(Object.keys(permission));
-  const merged: Record<string, unknown> = {};
   for (const [key, effect] of Object.entries(
     agentMcpDefaults(
       agentName,
@@ -612,11 +611,8 @@ function applyAgentMcpDefaults(
       runtimeAgentOverrides,
     ),
   )) {
-    if (!authoredKeys.has(key)) merged[key] = effect;
+    if (!Object.hasOwn(permission, key)) permission[key] = effect;
   }
-  for (const [key, effect] of Object.entries(permission)) merged[key] = effect;
-  for (const key of Object.keys(permission)) delete permission[key];
-  Object.assign(permission, merged);
 }
 
 function effectiveScalars(config: Record<string, unknown>): {

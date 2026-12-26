@@ -4118,4 +4118,28 @@ describe('per-agent skill/mcp selectors and retired global switches', () => {
     expect(runtime.agents().fixer?.skills).toEqual(['repo-check']);
     RuntimeConfig.reset(projectDir);
   });
+
+  test('repairs old generated librarian/explorer MCP pair without touching standalone explorer.mcps: [] (#1873)', () => {
+    const legacyPair = load({
+      preset: 'old-gen',
+      presets: {
+        'old-gen': {
+          librarian: { mcps: ['context7', 'gh_grep'] },
+          explorer: { mcps: [] },
+        },
+        explicit: {
+          explorer: { mcps: [] },
+        },
+      },
+    });
+    expect(legacyPair.config.presets?.['old-gen']?.explorer?.mcps).toEqual([
+      'context7',
+      'gh_grep',
+    ]);
+    expect(legacyPair.config.presets?.explicit?.explorer?.mcps).toEqual([]);
+    expect(legacyPair.warnings.map((w) => w.kind)).toEqual(['normalized']);
+    expect(legacyPair.warnings[0]?.message).toContain(
+      'presets.old-gen.explorer.mcps',
+    );
+  });
 });
