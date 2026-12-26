@@ -110,3 +110,32 @@ test.skipIf(process.platform !== 'win32')(
     }
   },
 );
+
+test.skipIf(process.platform !== 'win32')(
+  'finds a shim on PATH when `where` garbles its path',
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opencode-system-test-'));
+    try {
+      const bin = join(dir, '李 明');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'opencode.cmd'), '@echo opencode v2.6.0\r\n');
+      // The answer of the real one in code page 437 when Node starts it.
+      writeFileSync(
+        join(bin, 'where.cmd'),
+        `@echo ${dir}\\? ?\\opencode.cmd\r\n`,
+      );
+      const { SystemRoot } = process.env;
+      expect(
+        findOpenCode({
+          SystemRoot,
+          HOME: dir,
+          APPDATA: dir,
+          LOCALAPPDATA: dir,
+          PATH: `${bin};${SystemRoot}\\System32`,
+        }),
+      ).toEqual({ path: 'opencode', version: 'opencode v2.6.0' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

@@ -123,7 +123,10 @@ export function findOpenCode(
       ? { ...environment, PATHEXT: '.COM;.EXE;.BAT;.CMD' }
       : environment;
   const paths = [
-    resolvePathCommand('opencode', env) ?? 'opencode',
+    resolvePathCommand('opencode', env),
+    // `where` answers in the console's code page, so a path such as
+    // C:\Users\李 明\bin arrives garbled. cmd.exe still finds the bare name.
+    'opencode',
     ...getOpenCodePaths(environment),
   ];
   let unsupported: { path: string; version: string } | undefined;
