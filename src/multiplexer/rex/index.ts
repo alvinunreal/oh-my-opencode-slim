@@ -22,17 +22,15 @@ import type { Multiplexer, PaneResult, PaneSpawnOptions } from '../types';
 const REX_TIMEOUT = '5s';
 
 export interface RexContext {
-  session: string;
   block: string;
 }
 
-/** Rex auto-admission and spawn require both client-local anchor values. */
+/** Rex auto-admission requires the client-local block anchor. */
 export function resolveRexContext(
   env: Record<string, string | undefined>,
 ): RexContext | null {
-  const session = env.REX_SESSION?.trim();
   const block = env.REX_BLOCK?.trim();
-  return session && block ? { session, block } : null;
+  return block ? { block } : null;
 }
 
 interface SplitResult {
@@ -77,7 +75,7 @@ export class RexMultiplexer implements Multiplexer {
 
     const context = resolveRexContext(process.env);
     if (!context) {
-      log('[rex] spawnPane: REX_SESSION and REX_BLOCK are required');
+      log('[rex] spawnPane: REX_BLOCK is required');
       return { success: false, error: 'not_found' };
     }
 
@@ -101,35 +99,31 @@ export class RexMultiplexer implements Multiplexer {
       buildViewCommand(sessionId, serverUrl, directory, options),
     );
     const [direction, ratio] = splitLayout(this.layout, this.mainPaneSize);
+    const splitArgs = [
+      rex,
+      '--autostart=false',
+      '--timeout',
+      REX_TIMEOUT,
+      'split',
+      '--block',
+      context.block,
+      '--split',
+      direction,
+      '--ratio',
+      String(ratio),
+      '--cwd',
+      directory,
+      '--label',
+      description,
+      '--focus=false',
+      '--json',
+      '--shell=none',
+      '--',
+      ...buildShellLaunchArgs(command),
+    ];
     let dispatched = false;
     try {
-      const proc = crossSpawn(
-        [
-          rex,
-          '--autostart=false',
-          '--timeout',
-          REX_TIMEOUT,
-          'split',
-          '--session',
-          context.session,
-          '--block',
-          context.block,
-          '--split',
-          direction,
-          '--ratio',
-          String(ratio),
-          '--cwd',
-          directory,
-          '--label',
-          description,
-          '--focus=false',
-          '--json',
-          '--shell=none',
-          '--',
-          ...buildShellLaunchArgs(command),
-        ],
-        { stdout: 'pipe', stderr: 'ignore' },
-      );
+      const proc = crossSpawn(splitArgs, { stdout: 'pipe', stderr: 'ignore' });
       dispatched = true;
       const [exitCode, stdout] = await Promise.all([
         proc.exited,
@@ -151,7 +145,9 @@ export class RexMultiplexer implements Multiplexer {
         return { success: false, error: 'hard', creationUncertain: true };
       }
 
-      this.ownedBlocks.set(paneId, context.session);
+      // A full block ID names the session that holds it, so it stands in
+      // for the session in the close command.
+      this.ownedBlocks.set(paneId, context.block);
       log('[rex] spawnPane: SUCCESS', { paneId });
       return { success: true, paneId };
     } catch (error) {
