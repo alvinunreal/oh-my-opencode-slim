@@ -58,6 +58,41 @@ describe('smartfetch/network', () => {
     expect(afterWindow.decodedCharset).toBe('windows-1252');
   });
 
+  test('meta charset sniffing ignores mentions and commented-out declarations', () => {
+    // A description that merely mentions charset=, or a commented-out
+    // meta tag, is not a declaration; the real <meta charset> that
+    // follows must win instead of mojibake-ing the UTF-8 body.
+    for (const head of [
+      '<meta name="description" content="All about charset=windows-1252 encoding"><meta charset="utf-8">',
+      '<!-- <meta charset="windows-1252"> --><meta charset="utf-8">',
+    ]) {
+      const decoded = decodeBody(
+        new TextEncoder().encode(
+          `<html><head>${head}</head><body>café — naïve</body></html>`,
+        ),
+        undefined,
+        'text/html',
+      );
+      expect(decoded.decodedCharset).toBe('utf-8');
+      expect(decoded.decodeFallback).toBe(false);
+      expect(decoded.text).toContain('café — naïve');
+    }
+    // http-equiv declarations count in either attribute order.
+    const httpEquiv = decodeBody(
+      Uint8Array.from([
+        ...new TextEncoder().encode(
+          '<html><head><meta content="text/html; charset=windows-1252" http-equiv="Content-Type"></head><body>caf',
+        ),
+        0xe9,
+      ]),
+      undefined,
+      'text/html',
+    );
+    expect(httpEquiv.decodedCharset).toBe('windows-1252');
+    expect(httpEquiv.decodeFallback).toBe(false);
+    expect(httpEquiv.text).toEndWith('café');
+  });
+
   test('sniffs control bytes in the first 2 KiB and rejects NUL anywhere', () => {
     const text = new TextEncoder().encode('é'.repeat(100));
     expect(looksLikeTextBody(text)).toBe(true);
