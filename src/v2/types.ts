@@ -157,7 +157,7 @@ export interface V2SessionModelRequestEvent {
  * v2 `session.compaction` hook payload: the host's session
  * summarization request. Same request shape as the context event plus an
  * optional host-owned `result`. The bridge restores the stable phase
- * prefix on fresh summary requests. `system` is never rewritten
+ * prefix only for known text summaries. `system` is never rewritten
  * (open host bug: the compaction system prompt may be absent — adding
  * one would corrupt the request) and `result` is never set.
  */

@@ -865,6 +865,55 @@ const COMPACTION_STRIP_METADATA_KEYS: readonly string[] = [
   GOAL_POINTER_METADATA_KEY,
 ];
 
+async function modelSelection(
+  domain: V2Context['model'],
+  ref: V2SessionContextEvent['model'],
+) {
+  if (!domain?.list || !ref.providerID || !ref.id) return;
+  const catalog = await withTimeout(
+    domain.list(),
+    2_000,
+    'Model lookup timed out',
+  );
+  if (!isRecord(catalog) || !Array.isArray(catalog.data)) return;
+  const model = catalog.data.find(
+    (entry) =>
+      isRecord(entry) &&
+      entry.providerID === ref.providerID &&
+      entry.id === ref.id,
+  );
+  if (!isRecord(model)) return;
+  if (ref.variant === undefined || ref.variant === 'default') return { model };
+  const variant = Array.isArray(model.variants)
+    ? model.variants.find(
+        (entry: unknown) => isRecord(entry) && entry.id === ref.variant,
+      )
+    : undefined;
+  if (isRecord(variant)) return { model, variant };
+}
+
+// Both compaction paths run this hook before a result exists. Native
+// replacement can replay user text without its tags, so an unknown model
+// must stay strip-only. The catalog already includes provider defaults.
+async function usesTextSummary(
+  domain: V2Context['model'],
+  ref: V2SessionContextEvent['model'],
+): Promise<boolean> {
+  const selection = await modelSelection(domain, ref);
+  if (!selection) return false;
+  for (const settings of [
+    selection.variant?.settings,
+    selection.model.settings,
+  ]) {
+    if (settings === undefined) continue;
+    if (!isRecord(settings) || Array.isArray(settings)) return false;
+    const policy = settings.compaction;
+    if (policy !== undefined)
+      return isRecord(policy) && policy.type === 'summary';
+  }
+  return true; // OpenCode defaults to a text summary.
+}
+
 /**
  * Native `session.compaction` hook bridge.
  *
@@ -880,6 +929,7 @@ const COMPACTION_STRIP_METADATA_KEYS: readonly string[] = [
 export function createSessionCompactionBridge(
   metadataKeys: readonly string[] = COMPACTION_STRIP_METADATA_KEYS,
   restorePhase?: (event: V2SessionContextEvent) => Promise<void>,
+  modelDomain?: V2Context['model'],
 ): (event: V2SessionCompactionEvent) => Promise<void> {
   return async (event) => {
     try {
@@ -901,7 +951,12 @@ export function createSessionCompactionBridge(
         info.content = m.parts;
         return m.info;
       }) as V2SessionCompactionEvent['messages'];
-      if (restorePhase && event.agent && event.result === undefined) {
+      if (
+        restorePhase &&
+        event.agent &&
+        event.result === undefined &&
+        (await usesTextSummary(modelDomain, event.model))
+      ) {
         const request = { ...event, agent: event.agent };
         await restorePhase(request);
         event.messages = request.messages;
@@ -3048,29 +3103,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             return options;
           }
           try {
-            const catalog = ctx.model?.list
-              ? await withTimeout(
-                  ctx.model.list(),
-                  2_000,
-                  'Model variant lookup timed out',
-                )
-              : undefined;
-            const models =
-              isRecord(catalog) && Array.isArray(catalog.data)
-                ? catalog.data
-                : [];
-            const model = models.find(
-              (entry) =>
-                isRecord(entry) &&
-                entry.providerID === providerID &&
-                entry.id === id,
-            );
-            const selected =
-              isRecord(model) && Array.isArray(model.variants)
-                ? model.variants.find(
-                    (entry: unknown) => isRecord(entry) && entry.id === variant,
-                  )
-                : undefined;
+            const selected = (await modelSelection(ctx.model, modelRef))
+              ?.variant;
             if (isRecord(selected) && selected.settings === undefined) {
               return options;
             }
@@ -3237,7 +3271,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             : undefined;
           const reg = await ctx.session.hook(
             'compaction',
-            createSessionCompactionBridge(undefined, restorePhase),
+            createSessionCompactionBridge(undefined, restorePhase, ctx.model),
           );
           disposers.push(() => reg.dispose());
           log('[v2] compaction bridge registered (session.compaction)');
