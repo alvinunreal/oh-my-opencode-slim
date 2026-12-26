@@ -126,6 +126,7 @@ describe('createV2Setup generate hook shaping', () => {
     let generateCb: ShapeCb | undefined;
     const ctx = {
       app: { name: 'opencode', version: 'v2-generate-test' },
+      rpc: { register: async () => ({ dispose() {} }) },
       options: {},
       location: {
         directory: projectDir,

@@ -430,9 +430,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   };
   const batchEvent = <T>(operation: () => Promise<T>): Promise<T> =>
     sidebarState ? sidebarState.withTuiSnapshotBatch(operation) : operation();
-  // Mirror of the runtime fallback switches, hoisted out of the try so the
-  // returned hooks object can gate v2-only surfaces (retry registration).
-  let fallbackRetryHookEnabled = false;
 
   let chatHeadersHook: ReturnType<typeof createChatHeadersHook> | undefined;
   let foregroundFallback: ForegroundFallbackManager | undefined;
@@ -680,24 +677,11 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
 
     // Host retries switch models in place. Keep the retry hook registered
     // when the feature is off at startup so a session preset can enable it.
-    const fallbackUserEnabled =
-      runtime.fallback.enabled !== false &&
-      !runtime.disabledHooks.has('foreground-fallback');
-    const fallbackManagerNeeded = !runtime.disabledHooks.has(
-      'foreground-fallback',
-    );
-    fallbackRetryHookEnabled = fallbackManagerNeeded;
-    if (fallbackUserEnabled) {
-      log(
-        '[foreground-fallback] v2 replay fallback disabled (no atomic per-turn model switch); retry-hook steering active',
-      );
-    }
     // Startup generation: captured here and republished (contents swap) by
     // registry finalize and every successful profile refresh. The manager
     // aliases this record; see publishChainGeneration.
     foregroundFallbackChains = runtime.modelArrays;
-    if (fallbackManagerNeeded) {
-      // Load the manager only when the hook is available.
+    if (!runtime.disabledHooks.has('foreground-fallback')) {
       const fallbackModule = await import('./hooks/foreground-fallback');
       foregroundFallback = new fallbackModule.ForegroundFallbackManager({
         chains: foregroundFallbackChains,
@@ -719,7 +703,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
           }
         },
         retryDelayMs: runtime.fallback.retryDelayMs,
-        v2RetryEnabled: fallbackUserEnabled,
+        v2RetryEnabled: runtime.fallback.enabled !== false,
         reprobeAfterHours: runtime.fallback.reprobe?.afterHours,
       });
     }
@@ -1646,7 +1630,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       ? (team.inheritance[agentType] ?? team.inheritance[agentName])
       : runtime.agent(agentName)?.inheritModelFrom;
     const fallbackEnabled =
-      fallbackRetryHookEnabled &&
+      foregroundFallback &&
       (team?.fallbackEnabled ?? runtime.fallback.enabled) !== false;
     const chain = fallbackEnabled
       ? team
@@ -1665,9 +1649,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     const initial = inherited
       ? parentID && {
           id: parentID,
-          variant:
-            profile?.sidebarVariant ??
-            (parent?.variant === 'default' ? undefined : parent?.variant),
+          variant: profile?.sidebarVariant ?? parent?.variant,
         }
       : profile?.model && fromNativeModel(profile.model);
     const head =
@@ -1676,29 +1658,22 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
       chain?.find(({ id }) => parseModelReference(id));
     const abandoned = head && down?.has(toNativeModel(head)?.providerID ?? '');
     return (isAvailable?: ChatModelAvailability) => {
-      const available = (
-        entry: ModelChainEntry,
-        down?: ReadonlySet<string>,
-      ) => {
-        const ref = toNativeModel(entry);
-        return (
-          ref && !down?.has(ref.providerID) && (isAvailable?.(ref) ?? true)
-        );
+      const select = (entry: ModelChainEntry, down?: ReadonlySet<string>) => {
+        const variant = entry.variant === 'default' ? undefined : entry.variant;
+        const ref = toNativeModel({ id: entry.id, variant });
+        if (ref && !down?.has(ref.providerID) && (isAvailable?.(ref) ?? true))
+          return variant ? `${entry.id}#${variant}` : entry.id;
       };
-      let entry: ModelChainEntry | undefined;
-      if (initial && available(initial, inherited ? undefined : down)) {
-        entry = initial;
-      } else if (initial || abandoned) {
-        entry = chain?.find(
-          (candidate, index) =>
-            (inherited ||
-              !initial ||
-              index !== 0 ||
-              candidate.id !== initial.id) &&
-            available(candidate, down),
-        );
+      if (initial) {
+        const preferred = select(initial, inherited ? undefined : down);
+        if (preferred) return preferred;
+      } else if (!abandoned) return;
+      for (const [index, candidate] of chain?.entries() ?? []) {
+        if (!inherited && initial && index === 0 && candidate.id === initial.id)
+          continue;
+        const model = select(candidate, down);
+        if (model) return model;
       }
-      return entry?.variant ? `${entry.id}#${entry.variant}` : entry?.id;
     };
   };
 
@@ -1716,9 +1691,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     fallbackService: foregroundFallback,
     'v2.hasPromptTags': Boolean(phaseReminder || councilInject || deepworkGoal),
     'v2.hasCouncilInject': Boolean(councilInject),
-    'v2.session.retry': fallbackRetryHookEnabled
-      ? foregroundFallback?.handleV2Retry.bind(foregroundFallback)
-      : undefined,
     // Point the submit tool at the v2 interview bridge's service, which
     // captures the session transcript.
     'v2.setInterviewService': (
@@ -2204,7 +2176,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               };
               variant?: string;
               parts?: unknown[];
-              v2Admission?: true;
               /** OpenCode chat.message message identity when present. */
               messageID?: string;
             },
@@ -2252,23 +2223,6 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
               await foregroundFallback?.prepareV2InternalContinuation(
                 input.sessionID,
               );
-            } else {
-              const hasParts = inputParts.length > 0 || outputParts.length > 0;
-              if (!input.v2Admission) {
-                if (hasParts) foregroundFallback?.noteV2Prompt(input.sessionID);
-                // Context-only snapshots retain legacy cleanup without timed probes.
-                if (
-                  hasParts ||
-                  runtime.fallback.reprobe?.afterHours === undefined
-                ) {
-                  const model = input.model ?? output?.message?.model;
-                  foregroundFallback?.noteExternalTurn(
-                    input.sessionID,
-                    model ? `${model.providerID}/${model.modelID}` : undefined,
-                    input.variant ?? input.model?.variant ?? model?.variant,
-                  );
-                }
-              }
             }
 
             const rawAgent = input.agent ?? output?.message?.agent;

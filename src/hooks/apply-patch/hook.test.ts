@@ -359,6 +359,7 @@ garbage
       buildPluginInput({
         app: { name: 'opencode', version: '2.6.3' },
         location: { directory: root },
+        session: {},
         tool: {
           list: async () => {
             probes++;

@@ -301,10 +301,7 @@ describe('createV2Setup compaction hook', () => {
     await rm(fixtureRoot, { recursive: true, force: true });
   });
 
-  function makeCtx(options?: {
-    rejectCompaction?: boolean;
-    switchModel?: boolean;
-  }): {
+  function makeCtx(options?: { rejectCompaction?: boolean }): {
     ctx: V2Context;
     hooks: string[];
     rejected: string[];
@@ -317,6 +314,7 @@ describe('createV2Setup compaction hook', () => {
     let contextCb: CompactionCb | undefined;
     const ctx = {
       app: { name: 'opencode', version: 'v2-compaction-test' },
+      rpc: { register: async () => ({ dispose() {} }) },
       options: {},
       location: {
         directory: projectDir,
@@ -366,7 +364,7 @@ describe('createV2Setup compaction hook', () => {
           }
           return { dispose: () => {} };
         },
-        switchModel: options?.switchModel ? async () => {} : undefined,
+        switchModel: async () => {},
       },
       event: { subscribe: () => neverIterable() },
     } as unknown as V2Context;
@@ -379,26 +377,13 @@ describe('createV2Setup compaction hook', () => {
     };
   }
 
-  test.each([true, false])(
-    'registers the retry hook only with switchModel (%p)',
-    async (switchModel) => {
-      const { ctx, hooks } = makeCtx({ switchModel });
-      const cleanup = await createV2Setup()(ctx);
-      try {
-        expect(hooks.includes('retry')).toBe(switchModel);
-      } finally {
-        await cleanup();
-      }
-    },
-    20_000,
-  );
-
   test('registers the compaction hook; the registered callback keeps the board', async () => {
     const { ctx, hooks, getCompactionCb, getContextCb } = makeCtx();
     const cleanup = await createV2Setup()(ctx);
 
     try {
       expect(hooks).toContain('context');
+      expect(hooks).toContain('retry');
       expect(hooks).toContain('compaction');
       expect(getContextCb()).toBeFunction();
       const cb = getCompactionCb();

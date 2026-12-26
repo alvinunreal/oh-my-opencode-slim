@@ -160,9 +160,8 @@ export interface SessionPresetAdmissionIdentity {
  * `ensure` transaction (one `session.get` + one storage lookup). The
  * `record` object is the exact object `ensure` would return — the
  * internal cache map stays the single owner; there is no second cached
- * copy. `undefined` when the service is unavailable (reduced host without
- * storage/identity) or when the host reports the id as not found — the
- * advisory absence case. A continuation outside the expected parent also
+ * copy. `undefined` when the host reports the id as not found.
+ * A continuation outside the expected parent also
  * yields `undefined`; a historical unbound child yields
  * `{ record: undefined, identity }`.
  */
@@ -202,36 +201,18 @@ function freeze<T>(value: T): T {
  * native execution. Dispose drains writes before the next activation loads. */
 export function createSessionPresets(options: {
   storage: V2Context['storage'];
-  session: V2Context['session'];
+  session: Pick<V2Context['session'], 'get'>;
   directory: string;
   current: () => SessionTeamBundle;
   named: (name: string) => Promise<SessionTeamBundle>;
 }) {
   const cache = new Map<string, SessionPresetRecord | undefined>();
   const pending = new Map<string, Promise<unknown>>();
-  const available =
-    typeof options.storage?.get === 'function' &&
-    typeof options.storage?.set === 'function' &&
-    typeof options.storage?.remove === 'function' &&
-    typeof options.session?.get === 'function';
   let retired = false;
   const key = (id: string) => `session-preset/v1/${id}`;
   const check = (signal?: AbortSignal) => {
     if (retired) throw new Error('Session preset generation retired');
     signal?.throwIfAborted();
-  };
-  const requireAvailable = () => {
-    check();
-    if (!available)
-      throw new Error(
-        'Session presets unavailable: host storage or identity API missing',
-      );
-  };
-  const storage = () => {
-    requireAvailable();
-    const backend = options.storage;
-    if (!backend) throw new Error('Session presets require ctx.storage');
-    return backend;
   };
   async function serial<T>(id: string, action: () => Promise<T>): Promise<T> {
     check();
@@ -254,7 +235,7 @@ export function createSessionPresets(options: {
   ): Promise<SessionPresetRecord | undefined> {
     check(signal);
     try {
-      const pending = storage().get(key(id));
+      const pending = options.storage.get(key(id));
       const value = await (signal ? untilAborted(pending, signal) : pending);
       check(signal);
       if (value === undefined) {
@@ -284,7 +265,7 @@ export function createSessionPresets(options: {
     );
     check(signal);
     try {
-      await storage().set(key(id), record);
+      await options.storage.set(key(id), record);
     } catch (error) {
       // A backend may report an uncertain commit. Never retain a stale
       // last-good cache entry instead of consulting KV on the next attempt.
@@ -297,18 +278,10 @@ export function createSessionPresets(options: {
     check(signal);
     return record;
   }
-  /** Host identity read for one session id, unwrapping the `{data}` envelope.
-   * The cast mirrors the previous inline read: a missing envelope still
-   * yields a falsy value at runtime, caught by the `!info` guard below. */
   async function readSession(id: string) {
-    const session = options.session;
-    if (!session || typeof session.get !== 'function') {
-      throw new Error('Session preset identity unavailable');
-    }
-    const response = await session.get({ sessionID: id });
+    const info = await options.session.get({ sessionID: id });
     check();
-    const value = response as Record<string, unknown>;
-    return (value?.data ?? value) as Record<string, unknown>;
+    return info as Record<string, unknown>;
   }
   /** Best-effort parent identity read for the session_move fallback:
    * any failure proves nothing, so it reports absence and the caller
@@ -338,9 +311,7 @@ export function createSessionPresets(options: {
   }
   async function identity(id: string, classifyLocationMismatch = false) {
     check();
-    if (!id || typeof options.session?.get !== 'function') {
-      throw new Error('Session preset identity unavailable');
-    }
+    if (!id) throw new Error('Session preset identity unavailable');
     const info = await readSession(id);
     const directory = sessionDirectory(info, id);
     if (inPluginDirectory(directory)) return info;
@@ -440,13 +411,7 @@ export function createSessionPresets(options: {
     signal?: AbortSignal,
     explicitModel?: boolean,
   ) {
-    check(signal);
-    if (!available) return undefined;
-    return serial(id, async () => {
-      const info = await absentWhenUnknown(id);
-      if (!info) return undefined;
-      return ensureTransaction(id, signal, explicitModel, info);
-    });
+    return (await ensureAdmission(id, signal, explicitModel))?.record;
   }
   async function ensureAdmission(
     id: string,
@@ -455,7 +420,6 @@ export function createSessionPresets(options: {
     expected?: string | { parentID: string; agent?: string },
   ): Promise<SessionPresetAdmission | undefined> {
     check(signal);
-    if (!available) return undefined;
     return serial(id, async () => {
       const info = await absentWhenUnknown(id);
       if (!info) return undefined;
@@ -504,7 +468,7 @@ export function createSessionPresets(options: {
       selection?: 'explicit' | 'default';
     },
   ) {
-    requireAvailable();
+    check(signal);
     return serial(id, async () => {
       const info = await identity(id);
       if (info.parentID !== parentID)
@@ -579,7 +543,6 @@ export function createSessionPresets(options: {
       : {}),
   });
   return {
-    available,
     ensure,
     ensureAdmission,
     bindChild,
@@ -588,7 +551,7 @@ export function createSessionPresets(options: {
       adopted: SessionPresetRecord,
       signal?: AbortSignal,
     ) {
-      requireAvailable();
+      check(signal);
       return serial(id, async () => {
         const info = await identity(id);
         const existing = await read(id);
@@ -683,7 +646,6 @@ export function createSessionPresets(options: {
       });
     },
     async readState(id: string) {
-      requireAvailable();
       return serial(id, async () => {
         const info = await identity(id, true);
         const record = await read(id);
@@ -697,7 +659,7 @@ export function createSessionPresets(options: {
       });
     },
     async apply(id: string, name: string, signal?: AbortSignal) {
-      requireAvailable();
+      check(signal);
       return serial(id, async () => {
         const info = await identity(id);
         const previous = await read(id);
@@ -734,12 +696,9 @@ export function createSessionPresets(options: {
       });
     },
     async remove(id: string) {
-      check();
-      if (!available) return;
       await serial(id, async () => {
-        check();
         cache.delete(id);
-        await storage().remove(key(id));
+        await options.storage.remove(key(id));
       });
     },
     async dispose() {

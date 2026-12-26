@@ -170,6 +170,11 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
 
   const ctx = {
     app: { name: 'opencode', version: 'v2-hot-refresh-test' },
+    rpc: { register: async () => reg() },
+    storage: {
+      get: async () => undefined,
+      remove: async () => {},
+    },
     options: {},
     location: {
       directory: env.projectDir,
@@ -226,6 +231,7 @@ async function bootHarness(deferAgentTransform = false): Promise<Harness> {
       // a parentID + plugin agent; root/foreign sessions are recognizable.
       get: async ({ sessionID }: { sessionID: string }) => ({
         id: sessionID,
+        location: { directory: env.projectDir },
         ...(sessionID.startsWith('root') ? {} : { parentID: 'parent-1' }),
         agent: sessionID.startsWith('foreign') ? 'build' : 'explorer',
         ...(sessionID === 'per-call-child' && {
@@ -307,20 +313,18 @@ function createChildEvent(sessionID: string): Record<string, unknown> {
   };
 }
 
-/** Push probe children until one captures a seeded profile. */
+/** The prompt hook captures a child before its first request. */
 async function captureFirstChild(
   harness: Harness,
-  idPrefix: string,
+  id: string,
 ): Promise<string> {
-  for (let index = 0; index < 60; index += 1) {
-    const id = `${idPrefix}-${index}`;
-    harness.pushEvent(createChildEvent(id));
-    await wait(15);
-    if (harness.switchCalls.some((call) => call.sessionID === id)) {
-      return id;
-    }
-  }
-  throw new Error('no child captured a profile');
+  await harness.invokePrompt({
+    sessionID: id,
+    messageID: `msg_${id}`,
+    prompt: { text: 'capture child profile' },
+  });
+  expect(harness.switchCalls.some((call) => call.sessionID === id)).toBe(true);
+  return id;
 }
 
 describe('v2 session-frozen hot refresh', () => {

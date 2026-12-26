@@ -5,7 +5,7 @@ import {
   createSessionProfileBridge,
   reconcileRuntimeProfileOptionKeys,
   resolveV2EventPayload,
-  type SessionProfileBridgeOptions,
+  type V2AgentRuntimeProfiles,
 } from './runtime-profiles';
 import {
   createSessionPresets,
@@ -27,13 +27,10 @@ const PROFILES = {
 };
 
 interface BridgeOptions {
-  withSwitchModel?: boolean;
   switchModel?: (input: unknown) => Promise<unknown>;
-  get?: (input: unknown) => Promise<unknown>;
   knownAgent?: (sessionID: string) => string | undefined;
   /** Current profile table (mutable for freshness tests). */
-  profiles?: () => typeof PROFILES;
-  profilesForSession?: SessionProfileBridgeOptions['profilesForSession'];
+  profiles?: () => V2AgentRuntimeProfiles;
   registeredProfiles?: typeof PROFILES;
   /** Defaults to the fixture plugin agents. */
   pluginAgents?: string[];
@@ -48,52 +45,32 @@ interface BridgeOptions {
 
 function makeBridge(options?: BridgeOptions) {
   const switchCalls: Array<unknown> = [];
-  const getCalls: Array<unknown> = [];
-  const session: Record<string, unknown> = {};
-  if (options?.get) {
-    session.get = async (input: unknown) => {
-      getCalls.push(input);
-      return options.get?.(input);
-    };
-  }
-  if (options?.withSwitchModel !== false) {
-    session.switchModel = async (input: unknown) => {
-      switchCalls.push(input);
-      if (options?.switchModel) return options.switchModel(input);
-      return {};
-    };
-  }
+  const profiles = options?.profiles ?? (() => PROFILES);
   const bridge = createSessionProfileBridge({
-    profiles: options?.profiles ?? (() => PROFILES),
-    ...(options?.profilesForSession
-      ? { profilesForSession: options.profilesForSession }
-      : {}),
+    ...options,
+    profiles,
     registeredProfiles: options?.registeredProfiles,
     pluginAgents: new Set(options?.pluginAgents ?? ['explorer', 'oracle']),
-    session: session as never,
-    ...(options?.knownAgent ? { knownAgent: options.knownAgent } : {}),
-    ...(options?.switchTimeoutMs
-      ? { switchTimeoutMs: options.switchTimeoutMs }
-      : {}),
-    ...(options?.onSessionCaptured
-      ? { onSessionCaptured: options.onSessionCaptured }
-      : {}),
-    ...(options?.onSessionCaptureFailed
-      ? { onSessionCaptureFailed: options.onSessionCaptureFailed }
-      : {}),
-    ...(options?.isModelAvailable
-      ? { isModelAvailable: options.isModelAvailable }
-      : {}),
-    log: () => {},
+    session: {
+      async switchModel(input) {
+        switchCalls.push(input);
+        await options?.switchModel?.(input);
+      },
+    },
   });
-  return { bridge, switchCalls, getCalls };
+  const admit = (
+    id: string,
+    model?: ModelRef,
+    agent = 'explorer',
+    bound = profiles(),
+  ) =>
+    bridge.ensureSessionProfile(
+      id,
+      { agent, parentID: 'p', model },
+      { profiles: bound },
+    );
+  return { bridge, switchCalls, admit };
 }
-
-/** A `session.created` event for a plugin child. */
-const created = (sessionID: string, agent = 'explorer', parentID = 'p') => ({
-  type: 'session.created',
-  data: { sessionID, parentID, agent },
-});
 
 /** The switch the fixture profile issues for a `gpt-5-mini` child. */
 const GPT5_SWITCH = {
@@ -444,44 +421,6 @@ describe('durable session team presets', () => {
     );
     expect(presets.peek('new-child')).toBeUndefined();
     await presets.dispose();
-    // Reduced hosts keep legacy prompts/delegation without pretending that
-    // session-only RPC or managed child persistence is available. Missing
-    // storage must not force an identity probe, nor vice versa.
-    for (const capability of [
-      {
-        storage: undefined,
-        session: {
-          get: async () => {
-            throw new Error('unexpected identity probe');
-          },
-        },
-      },
-      { storage: f.storage, session: {} },
-    ]) {
-      const reduced = createSessionPresets({
-        ...capability,
-        session: capability.session as never,
-        directory: '/project',
-        current: () => {
-          throw new Error('unexpected managed snapshot');
-        },
-        named: async () => f.bundle('A'),
-      });
-      expect(reduced.available).toBe(false);
-      expect(await reduced.ensure('legacy-root')).toBeUndefined();
-      await expect(reduced.readState('legacy-root')).rejects.toThrow(
-        'unavailable',
-      );
-      await expect(reduced.apply('legacy-root', 'A')).rejects.toThrow(
-        'unavailable',
-      );
-      await expect(
-        reduced.bindChild('legacy-child', 'legacy-root', f.bundle('A')),
-      ).rejects.toThrow('unavailable');
-      await reduced.remove('legacy-root');
-      await reduced.dispose();
-      expect(() => reduced.checkActive()).toThrow('retired');
-    }
   });
 
   test('native execute is called once; persist → original progress → prompt; resume preserves its own bundle and explicit selection', async () => {
@@ -558,8 +497,6 @@ describe('durable session team presets', () => {
     const switches: unknown[] = [];
     const bridge = createSessionProfileBridge({
       profiles: () => f.bundle('B').profiles,
-      profilesForSession: async (id) =>
-        (await presets.ensure(id)).bundle.profiles,
       preserveSessionModel: (id) => presets.peek(id)?.preserveModel === true,
       pluginAgents: new Set(['explorer']),
       registeredProfiles: f.bundle('B').profiles,
@@ -569,11 +506,15 @@ describe('durable session team presets', () => {
         },
       } as never,
     });
-    await bridge.ensureSessionProfile('child', {
-      parentID: 'root',
-      agent: 'explorer',
-      model: f.bundle('B').profiles.explorer.model,
-    });
+    await bridge.ensureSessionProfile(
+      'child',
+      {
+        parentID: 'root',
+        agent: 'explorer',
+        model: f.bundle('B').profiles.explorer.model,
+      },
+      { profiles: child.bundle.profiles },
+    );
     expect(switches).toEqual([]);
     expect(bridge.profileForSession('child')?.temperature).toBe(0.1);
     // Explicit cross-provider launches and cross-provider fallback requests
@@ -738,9 +679,9 @@ describe('durable session team presets', () => {
 
 describe('createSessionProfileBridge', () => {
   test('captures a newly seen plugin child and switches its model', async () => {
-    const { bridge, switchCalls } = makeBridge();
+    const { bridge, switchCalls, admit } = makeBridge();
 
-    await bridge.observeEvent(created('child-1', 'explorer', 'parent'));
+    await admit('child-1');
 
     expect(switchCalls).toEqual([GPT5_SWITCH]);
     expect(bridge.profileForSession('child-1')?.model).toEqual({
@@ -754,7 +695,7 @@ describe('createSessionProfileBridge', () => {
     const switchEntered = Promise.withResolvers<void>();
     let switchDone = false;
     const captured: string[] = [];
-    const { bridge, switchCalls } = makeBridge({
+    const { admit, switchCalls } = makeBridge({
       onSessionCaptured: (sessionID) => captured.push(sessionID),
       switchModel: async () => {
         switchEntered.resolve();
@@ -764,7 +705,7 @@ describe('createSessionProfileBridge', () => {
       },
     });
 
-    const pending = bridge.observeEvent(created('child-1', 'explorer', 'p'));
+    const pending = admit('child-1');
     // The switch has started; the capture callback must already have
     // fired. Pinning happens at capture time, before the awaited switch,
     // so a refresh completing mid-switch cannot pair the old profile with
@@ -782,7 +723,7 @@ describe('createSessionProfileBridge', () => {
   test('releases the pin when the model switch fails (retry-race guard)', async () => {
     const captured: string[] = [];
     const failed: string[] = [];
-    const { bridge } = makeBridge({
+    const { admit } = makeBridge({
       onSessionCaptured: (sessionID) => captured.push(sessionID),
       onSessionCaptureFailed: (sessionID) => failed.push(sessionID),
       switchModel: async () => {
@@ -790,50 +731,21 @@ describe('createSessionProfileBridge', () => {
       },
     });
 
-    // Fail-closed: the rejection still aborts the admission (the awaited
-    // prompt path propagates; only the event pump swallows).
-    await expect(
-      bridge.ensureSessionProfile('child-1', {
-        parentID: 'p',
-        agent: 'explorer',
-      }),
-    ).rejects.toThrow('switch failed');
+    await expect(admit('child-1')).rejects.toThrow('switch failed');
     // The capture-time pin fired, then its release: the retry pins the
     // generation current at that retry instead of keeping this pin.
     expect(captured).toEqual(['child-1']);
     expect(failed).toEqual(['child-1']);
   });
 
-  test('accepts the flat early-registration shape', async () => {
-    const { bridge, switchCalls } = makeBridge();
-
-    await bridge.observeEvent({
-      type: 'session.created',
-      id: 'child-flat',
-      parentID: 'parent',
-      agent: 'explorer',
-    });
-
-    expect(switchCalls).toHaveLength(1);
-    expect(bridge.profileForSession('child-flat')).toBeDefined();
-  });
-
-  test('never touches root, foreign-agent, or non-created events', async () => {
-    const { bridge, switchCalls } = makeBridge();
-
-    await bridge.observeEvent({
-      type: 'session.created',
-      data: { sessionID: 'root', agent: 'explorer' },
-    });
-    await bridge.observeEvent({
-      type: 'session.created',
-      data: { sessionID: 'foreign', parentID: 'parent', agent: 'custom' },
-    });
-    await bridge.observeEvent({
-      type: 'message.updated',
-      data: { sessionID: 'x', parentID: 'parent', agent: 'explorer' },
-    });
-    await bridge.observeEvent({});
+  test('never touches root or foreign-agent admissions', async () => {
+    const { bridge, switchCalls, admit } = makeBridge();
+    await bridge.ensureSessionProfile(
+      'root',
+      { agent: 'explorer' },
+      { profiles: PROFILES },
+    );
+    await admit('foreign', undefined, 'custom');
 
     expect(switchCalls).toHaveLength(0);
     expect(bridge.size()).toBe(0);
@@ -847,22 +759,13 @@ describe('createSessionProfileBridge', () => {
       variant: { ...PROFILES.explorer.model, variant: 'max' },
       default: { ...PROFILES.explorer.model, variant: 'default' },
     };
-    const { bridge, switchCalls } = makeBridge({
+    const { bridge, switchCalls, admit } = makeBridge({
       profiles: () => profiles,
       registeredProfiles: PROFILES,
-      get: async (input) => ({
-        parentID: 'parent',
-        agent: 'explorer',
-        model: models[(input as { sessionID: string }).sessionID],
-      }),
     });
-    const event = created('event');
-    await bridge.observeEvent({
-      ...event,
-      data: { ...event.data, model: models.event },
-    });
-    await bridge.ensureSessionProfile('get');
-    await bridge.ensureSessionProfile('variant');
+    await admit('event', models.event);
+    await admit('get', models.get);
+    await admit('variant', models.variant);
     expect(switchCalls).toEqual([]);
     expect(bridge.profileForSession('get')).toBe(PROFILES.explorer);
 
@@ -874,8 +777,8 @@ describe('createSessionProfileBridge', () => {
         sidebarModel: 'anthropic/claude-sonnet-4-5',
       },
     };
-    await bridge.observeEvent(event);
-    await bridge.ensureSessionProfile('default');
+    await admit('event');
+    await admit('default', models.default);
     expect(switchCalls).toEqual([
       { sessionID: 'default', model: profiles.explorer.model },
     ]);
@@ -884,14 +787,14 @@ describe('createSessionProfileBridge', () => {
   });
 
   test('captures without a model and leaves a failed switch uncaptured', async () => {
-    const { bridge } = makeBridge({
+    const { bridge, admit } = makeBridge({
       switchModel: async () => {
         throw new Error('host refused');
       },
     });
 
-    await bridge.observeEvent(created('c1', 'oracle'));
-    await bridge.observeEvent(created('c2'));
+    await admit('c1', undefined, 'oracle');
+    await expect(admit('c2')).rejects.toThrow('host refused');
 
     expect(bridge.profileForSession('c1')?.model).toBeUndefined();
     expect(bridge.profileForSession('c2')).toBeUndefined();
@@ -900,22 +803,14 @@ describe('createSessionProfileBridge', () => {
 
   test('keeps an explicit model when a model-less startup profile is refreshed', async () => {
     const model = { providerID: 'other', id: 'fallback', variant: 'max' };
-    const { bridge, switchCalls } = makeBridge({
+    const { bridge, switchCalls, admit } = makeBridge({
       registeredProfiles: PROFILES,
       profiles: () => ({ ...PROFILES, oracle: PROFILES.explorer }),
-      get: async (input) => ({
-        parentID: 'p',
-        agent: 'oracle',
-        model:
-          (input as { sessionID: string }).sessionID === 'default'
-            ? undefined
-            : model,
-      }),
     });
-    await bridge.ensureSessionProfile('child');
+    await admit('child', model, 'oracle');
     expect(switchCalls).toEqual([]);
     expect(bridge.profileForSession('child')).toBe(PROFILES.explorer);
-    await bridge.ensureSessionProfile('default');
+    await admit('default', undefined, 'oracle');
     expect(switchCalls).toEqual([
       { sessionID: 'default', model: PROFILES.explorer.model },
     ]);
@@ -923,16 +818,11 @@ describe('createSessionProfileBridge', () => {
 
   test('switches a stale retired model to the current profile (#1689)', async () => {
     const retired = { providerID: 'cline-oauth', id: 'muse', variant: 'xhigh' };
-    const { bridge, switchCalls } = makeBridge({
+    const { switchCalls, admit } = makeBridge({
       registeredProfiles: PROFILES,
-      get: async () => ({
-        parentID: 'p',
-        agent: 'explorer',
-        model: retired,
-      }),
       isModelAvailable: (ref) => ref.id !== 'muse',
     });
-    await bridge.ensureSessionProfile('child');
+    await admit('child', retired);
     // The retired pin is gone from the catalog: it must not be replayed —
     // the child is refreshed onto the current explorer model.
     expect(switchCalls).toEqual([
@@ -942,65 +832,44 @@ describe('createSessionProfileBridge', () => {
 
   test('keeps a valid per-call model that still resolves in the catalog (#1689)', async () => {
     const override = { providerID: 'openai', id: 'per-call', variant: 'low' };
-    const { bridge, switchCalls } = makeBridge({
+    const { bridge, switchCalls, admit } = makeBridge({
       registeredProfiles: PROFILES,
-      get: async () => ({
-        parentID: 'p',
-        agent: 'explorer',
-        model: override,
-      }),
       isModelAvailable: () => true,
     });
-    await bridge.ensureSessionProfile('child');
+    await admit('child', override);
     expect(switchCalls).toEqual([]);
     expect(bridge.profileForSession('child')).toBe(PROFILES.explorer);
   });
 
   test('keeps a differing model when catalog availability is unknown (#1689)', async () => {
     const unknown = { providerID: 'other', id: 'maybe' };
-    const { bridge, switchCalls } = makeBridge({
+    const { switchCalls, admit } = makeBridge({
       registeredProfiles: PROFILES,
-      get: async () => ({
-        parentID: 'p',
-        agent: 'explorer',
-        model: unknown,
-      }),
       isModelAvailable: () => undefined,
     });
-    await bridge.ensureSessionProfile('child');
+    await admit('child', unknown);
     expect(switchCalls).toEqual([]);
   });
 
   test('keeps the child model when the catalog lookup fails (#1689)', async () => {
     const override = { providerID: 'openai', id: 'per-call' };
-    const { bridge, switchCalls } = makeBridge({
+    const { switchCalls, admit } = makeBridge({
       registeredProfiles: PROFILES,
-      get: async () => ({
-        parentID: 'p',
-        agent: 'explorer',
-        model: override,
-      }),
       isModelAvailable: () => Promise.reject(new Error('registry down')),
     });
-    await bridge.ensureSessionProfile('child');
+    await admit('child', override);
     expect(switchCalls).toEqual([]);
   });
 
   test('refreshes a retired pin onto the current model when the saved team names it too (#1689)', async () => {
     const retired = { providerID: 'cline-oauth', id: 'muse', variant: 'xhigh' };
-    const { bridge, switchCalls } = makeBridge({
+    const { switchCalls, admit } = makeBridge({
       registeredProfiles: PROFILES,
-      get: async () => ({
-        parentID: 'p',
-        agent: 'explorer',
-        model: retired,
-      }),
-      profilesForSession: async () => ({
-        explorer: { ...PROFILES.explorer, model: retired },
-      }),
       isModelAvailable: (ref) => ref.id !== 'muse',
     });
-    await bridge.ensureSessionProfile('child');
+    await admit('child', retired, 'explorer', {
+      explorer: { ...PROFILES.explorer, model: retired },
+    });
     // The frozen team names the same retired model as the pin; the switch
     // must land on the current profile model, not the retired one.
     expect(switchCalls).toEqual([
@@ -1016,17 +885,11 @@ describe('createSessionProfileBridge', () => {
       temperature: 0.9,
       providerOptions: { retiredOnly: true },
     };
-    const { bridge, switchCalls } = makeBridge({
+    const { bridge, switchCalls, admit } = makeBridge({
       registeredProfiles: PROFILES,
-      get: async () => ({
-        parentID: 'p',
-        agent: 'explorer',
-        model: retired,
-      }),
-      profilesForSession: async () => ({ explorer: frozen }),
       isModelAvailable: (ref) => ref.id !== 'muse',
     });
-    await bridge.ensureSessionProfile('child');
+    await admit('child', retired, 'explorer', { explorer: frozen });
     expect(switchCalls).toEqual([
       { sessionID: 'child', model: PROFILES.explorer.model },
     ]);
@@ -1035,86 +898,38 @@ describe('createSessionProfileBridge', () => {
     expect(bridge.profileForSession('child')).toBe(PROFILES.explorer);
   });
 
-  test('leaves a modeled child uncaptured without session.switchModel', async () => {
-    const { bridge } = makeBridge({ withSwitchModel: false });
-
-    await bridge.observeEvent(created('c1'));
-
-    expect(bridge.profileForSession('c1')).toBeUndefined();
-  });
-
   test('drops captured state on session.deleted', async () => {
-    const { bridge, getCalls, switchCalls } = makeBridge();
-    await bridge.observeEvent(created('c1'));
+    const { bridge, admit, switchCalls } = makeBridge();
+    await admit('c1');
     expect(bridge.size()).toBe(1);
 
-    await bridge.observeEvent({
-      type: 'session.deleted',
-      data: { sessionID: 'c1' },
-    });
+    bridge.remove('c1');
 
     expect(bridge.size()).toBe(0);
     expect(bridge.profileForSession('c1')).toBeUndefined();
 
-    // A prompt racing after deletion must not perform a potentially hanging
-    // identity lookup. A fresh creation event proves id reuse and re-arms it.
-    await bridge.ensureSessionProfile('c1');
-    expect(getCalls).toHaveLength(0);
+    // A late admission cannot switch a deleted session.
+    await admit('c1');
     expect(switchCalls).toHaveLength(1);
-    await bridge.observeEvent(created('c1'));
-    expect(switchCalls).toHaveLength(2);
   });
 
   test('bounded capture map evicts oldest entries', async () => {
-    const { bridge } = makeBridge();
+    const { bridge, admit } = makeBridge();
     for (let index = 0; index < 1100; index += 1) {
-      await bridge.observeEvent(created(`child-${index}`, 'oracle'));
+      await admit(`child-${index}`, undefined, 'oracle');
     }
     expect(bridge.size()).toBeLessThanOrEqual(1024);
     expect(bridge.profileForSession('child-0')).toBeUndefined();
   });
 
-  test('ensureSessionProfile resolves identity through session.get and awaits the switch', async () => {
-    const { bridge, switchCalls, getCalls } = makeBridge({
-      get: async () => ({
-        id: 'child-1',
-        parentID: 'parent',
-        agent: 'explorer',
-      }),
-    });
-
-    await bridge.ensureSessionProfile('child-1');
-
-    expect(getCalls).toEqual([{ sessionID: 'child-1' }]);
-    expect(switchCalls).toEqual([GPT5_SWITCH]);
-    expect(bridge.profileForSession('child-1')?.temperature).toBe(0.3);
-  });
-
-  test('ensureSessionProfile accepts a data-wrapped session.get response', async () => {
-    const { bridge, switchCalls } = makeBridge({
-      get: async () => ({
-        data: {
-          id: 'child-1',
-          parentID: 'parent',
-          agent: 'explorer',
-        },
-      }),
-    });
-
-    await bridge.ensureSessionProfile('child-1');
-
-    expect(switchCalls).toEqual([GPT5_SWITCH]);
-  });
-
   test('ensureSessionProfile is idempotent and a later refresh never alters a captured profile', async () => {
     let profiles = PROFILES;
-    const { bridge, switchCalls } = makeBridge({
+    const { bridge, switchCalls, admit } = makeBridge({
       profiles: () => profiles,
-      get: async () => ({ id: 'c1', parentID: 'p', agent: 'explorer' }),
     });
 
-    await bridge.ensureSessionProfile('c1');
-    await bridge.ensureSessionProfile('c1');
+    await admit('c1');
+    await admit('c1');
     expect(switchCalls).toHaveLength(1);
 
     // A config refresh replaces the table; the captured profile is frozen.
@@ -1125,123 +940,90 @@ describe('createSessionProfileBridge', () => {
         sidebarModel: 'anthropic/claude-sonnet-4-5',
       },
     };
-    await bridge.ensureSessionProfile('c1');
+    await admit('c1');
 
     expect(switchCalls).toHaveLength(1);
     expect(bridge.profileForSession('c1')?.model?.id).toBe('gpt-5-mini');
     expect(bridge.profileForSession('c1')?.temperature).toBe(0.3);
   });
 
-  test('ensureSessionProfile latches roots and foreign agents without switching', async () => {
-    const { bridge, switchCalls, getCalls } = makeBridge({
-      get: async (input) => {
-        const sessionID = (input as { sessionID: string }).sessionID;
-        return sessionID.startsWith('root')
-          ? { id: sessionID, agent: 'explorer' }
-          : { id: sessionID, parentID: 'p', agent: 'build' };
-      },
-    });
-
-    await bridge.ensureSessionProfile('root-1');
-    await bridge.ensureSessionProfile('foreign-1');
-    // Latched: a second prompt for the same sessions never re-queries.
-    await bridge.ensureSessionProfile('root-1');
-    await bridge.ensureSessionProfile('foreign-1');
-
-    expect(getCalls).toHaveLength(2);
-    expect(switchCalls).toHaveLength(0);
-    expect(bridge.size()).toBe(0);
-  });
-
   test('ensureSessionProfile falls back to the prompt bridge agent when session.get lacks it', async () => {
     const { bridge, switchCalls } = makeBridge({
-      get: async () => ({ id: 'c1', parentID: 'p' }),
       knownAgent: () => 'explorer',
     });
 
-    await bridge.ensureSessionProfile('c1');
+    await bridge.ensureSessionProfile(
+      'c1',
+      { parentID: 'p' },
+      { profiles: PROFILES },
+    );
 
     expect(switchCalls).toHaveLength(1);
     expect(bridge.profileForSession('c1')?.model?.id).toBe('gpt-5-mini');
   });
 
-  test('ensureSessionProfile leaves unknown identity untouched until the event path supplies it', async () => {
-    const { bridge, switchCalls } = makeBridge();
+  test('leaves an unknown child untouched until an admission identifies it', async () => {
+    const { bridge, switchCalls, admit } = makeBridge();
 
-    await bridge.ensureSessionProfile('c1');
+    await bridge.ensureSessionProfile(
+      'c1',
+      { parentID: 'p' },
+      { profiles: PROFILES },
+    );
     expect(switchCalls).toHaveLength(0);
     expect(bridge.profileForSession('c1')).toBeUndefined();
 
-    await bridge.observeEvent(created('c1'));
+    await admit('c1');
     expect(switchCalls).toHaveLength(1);
 
-    // The delayed event capture is a no-op for later prompt-path calls.
-    await bridge.ensureSessionProfile('c1');
+    await admit('c1');
     expect(switchCalls).toHaveLength(1);
   });
 
   test('ensureSessionProfile captures null for a plugin-managed agent absent from the profile table', async () => {
-    const { bridge, switchCalls, getCalls } = makeBridge({
+    const { bridge, switchCalls, admit } = makeBridge({
       pluginAgents: ['explorer', 'oracle', 'marketplace-agent'],
-      get: async () => ({
-        id: 'mkt-1',
-        parentID: 'p',
-        agent: 'marketplace-agent',
-      }),
     });
 
     // Must resolve (admission proceeds); the host-registered model is kept.
-    await bridge.ensureSessionProfile('mkt-1');
+    await admit('mkt-1', undefined, 'marketplace-agent');
 
     expect(switchCalls).toHaveLength(0);
     expect(bridge.profileForSession('mkt-1')).toBeUndefined();
     expect(bridge.size()).toBe(1);
 
     // Frozen: a second prompt never re-queries or switches.
-    await bridge.ensureSessionProfile('mkt-1');
-    expect(getCalls).toHaveLength(1);
+    await admit('mkt-1', undefined, 'marketplace-agent');
     expect(switchCalls).toHaveLength(0);
   });
 
   test('ensureSessionProfile rejects the admission when switchModel hangs past the bound', async () => {
     const hangingSwitch = () => new Promise(() => undefined);
-    const identity = { id: 'c1', parentID: 'p', agent: 'explorer' };
-    const { bridge } = makeBridge({
-      get: async () => identity,
-      switchModel: hangingSwitch,
-    });
-    const { bridge: bounded } = makeBridge({
-      get: async () => identity,
+    const { bridge, admit } = makeBridge({
       switchModel: hangingSwitch,
       switchTimeoutMs: 20,
     });
 
-    await expect(bounded.ensureSessionProfile('c1')).rejects.toThrow(
+    await expect(admit('c1')).rejects.toThrow(
       'session profile model switch timed out',
     );
     // Fail-closed: nothing is captured, so a retry re-awaits the switch.
-    expect(bounded.profileForSession('c1')).toBeUndefined();
     expect(bridge.profileForSession('c1')).toBeUndefined();
   });
 
   test('ensureSessionProfile awaits switchModel without racing a timeout', async () => {
-    let finishSwitch: (() => void) | undefined;
-    const { bridge } = makeBridge({
-      get: async () => ({ id: 'c1', parentID: 'p', agent: 'explorer' }),
-      switchModel: () =>
-        new Promise<void>((resolve) => {
-          finishSwitch = resolve;
-        }),
+    const ack = Promise.withResolvers<void>();
+    const { bridge, admit } = makeBridge({
+      switchModel: () => ack.promise,
     });
     let finished = false;
-    const capture = bridge.ensureSessionProfile('c1').then(() => {
+    const capture = admit('c1').then(() => {
       finished = true;
     });
 
-    await Bun.sleep(10);
     expect(finished).toBe(false);
     expect(bridge.profileForSession('c1')).toBeUndefined();
-    finishSwitch?.();
+    ack.resolve();
     await capture;
     expect(finished).toBe(true);
     expect(bridge.profileForSession('c1')?.model?.id).toBe('gpt-5-mini');
@@ -1344,81 +1126,6 @@ describe('applyRuntimeProfileOptions', () => {
 });
 
 describe('ensureSessionProfile admission capture (identity + bound profiles)', () => {
-  test('uses the authoritative identity and capture: no host read, no profilesForSession', async () => {
-    const forSessionCalls: Array<string> = [];
-    const { bridge, getCalls, switchCalls } = makeBridge({
-      profilesForSession: (sessionID) => {
-        forSessionCalls.push(sessionID);
-        return Promise.resolve(PROFILES);
-      },
-    });
-    await bridge.ensureSessionProfile(
-      'child-1',
-      {
-        parentID: 'p',
-        agent: 'explorer',
-        authoritative: true,
-      },
-      { profiles: PROFILES },
-    );
-    // One switched model from the captured table; the host identity
-    // lookup and profilesForSession re-ensure never ran.
-    expect(getCalls).toHaveLength(0);
-    expect(forSessionCalls).toHaveLength(0);
-    expect(switchCalls).toEqual([GPT5_SWITCH]);
-  });
-
-  test('supplying the capture alone does not bind the identity source', async () => {
-    // Capture without an authoritative identity keeps the historic
-    // request-path behavior: identity resolved via session.get.
-    const { bridge, getCalls, switchCalls } = makeBridge({
-      get: async () => ({ id: 'child-1', parentID: 'p', agent: 'explorer' }),
-    });
-    await bridge.ensureSessionProfile('child-1', undefined, {
-      profiles: PROFILES,
-    });
-    expect(getCalls).toEqual([{ sessionID: 'child-1' }]);
-    expect(switchCalls).toEqual([GPT5_SWITCH]);
-  });
-
-  test('authoritative identity without parentID is a proven root — host not re-read', async () => {
-    const { bridge, getCalls, switchCalls } = makeBridge({
-      knownAgent: () => 'orchestrator',
-    });
-    await bridge.ensureSessionProfile(
-      'root-1',
-      {
-        parentID: undefined,
-        agent: 'orchestrator',
-        authoritative: true,
-      },
-      { profiles: PROFILES },
-    );
-    expect(getCalls).toHaveLength(0);
-    expect(switchCalls).toHaveLength(0);
-    // Root latched: the next admission is O(1) without a host read.
-    await bridge.ensureSessionProfile(
-      'root-1',
-      {
-        parentID: undefined,
-        agent: 'orchestrator',
-        authoritative: true,
-      },
-      { profiles: PROFILES },
-    );
-    expect(getCalls).toHaveLength(0);
-  });
-
-  test('event hints keep the enriching host re-read (no authoritative flag)', async () => {
-    const { bridge, getCalls } = makeBridge({
-      get: async () => ({ id: 'child-1', parentID: 'p', agent: 'explorer' }),
-      profilesForSession: () => Promise.resolve(PROFILES),
-    });
-    await bridge.ensureSessionProfile('child-1', { parentID: 'p' });
-    // agent was missing → host read filled it (unchanged historic path).
-    expect(getCalls).toEqual([{ sessionID: 'child-1' }]);
-  });
-
   test('model switch is fully awaited with the same fences', async () => {
     const captured: Array<string> = [];
     const failed: Array<string> = [];
@@ -1435,7 +1142,6 @@ describe('ensureSessionProfile admission capture (identity + bound profiles)', (
         {
           parentID: 'p',
           agent: 'explorer',
-          authoritative: true,
         },
         { profiles: PROFILES },
       ),
@@ -1459,7 +1165,6 @@ describe('ensureSessionProfile admission capture (identity + bound profiles)', (
         parentID: 'p',
         agent: 'explorer',
         model: { providerID: 'openai', id: 'other', variant: 'x' },
-        authoritative: true,
       },
       { profiles: PROFILES },
     );

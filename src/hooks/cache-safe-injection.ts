@@ -122,6 +122,16 @@ export function appendTrailingVolatileMessage(
   });
 }
 
+/** Native retries use a request-local user message, never a transcript edit. */
+export function appendRetryContinuation(
+  messages: { role: string; content: Record<string, unknown>[] }[],
+): void {
+  messages.push({
+    role: 'user',
+    content: [{ type: 'text', text: 'CONTINUE' }],
+  });
+}
+
 /**
  * True when the message consists solely of parts tagged with the metadata
  * key — i.e. it is a plugin-owned volatile trailing message. Used by the
