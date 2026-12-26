@@ -15,6 +15,15 @@
   </p>
 
   <p>
+    <a href="https://trustopensourcealternative.com/tool/oh-my-opencode-slim">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://trustopensourcealternative.com/badge/oh-my-opencode-slim-inline-dark.svg">
+        <img src="https://trustopensourcealternative.com/badge/oh-my-opencode-slim-inline.svg" alt="oh-my-opencode-slim - Trust Verified 5/6 True FOSS MIT" width="253" height="30">
+      </picture>
+    </a>
+  </p>
+
+  <p>
     <b>English</b> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja-JP.md">日本語</a> | <a href="README.ko-KR.md">한국어</a> | <a href="README.fa-IR.md">فارسی</a> | <a href="README.ar-EG.md">العربية</a> | <a href="README.tr-TR.md">Türkçe</a>
   </p>
 
