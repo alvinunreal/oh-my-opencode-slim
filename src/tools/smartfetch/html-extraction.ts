@@ -214,6 +214,24 @@ export async function extractFromHtml(
     }
   }
 
+  // Readability absolutizes link/image URLs against the document base;
+  // the fallback must do the same or its markdown carries relative and
+  // protocol-relative targets no follow-up fetch can use. The href/src
+  // IDL attributes already resolve against finalUrl and any <base>.
+  // Fragment-only anchors stay as-is: cleanFetchedMarkdown recognizes
+  // heading permalinks by their (#...) form. Only the fallback DOM is
+  // mutated; the returned raw html stays byte-identical.
+  for (const anchor of fallbackDocument.querySelectorAll('a[href]')) {
+    const href = anchor.getAttribute('href')?.trim();
+    if (href && !href.startsWith('#')) {
+      anchor.setAttribute('href', (anchor as HTMLAnchorElement).href);
+    }
+  }
+  for (const image of fallbackDocument.querySelectorAll('img[src]')) {
+    if (image.getAttribute('src')?.trim()) {
+      image.setAttribute('src', (image as HTMLImageElement).src);
+    }
+  }
   const bodyHtml = fallbackDocument.body?.innerHTML || html;
   const bodyText = extractStructuredText(fallbackDocument.body);
   const markdown = trimBlankRuns(turndown.turndown(bodyHtml));

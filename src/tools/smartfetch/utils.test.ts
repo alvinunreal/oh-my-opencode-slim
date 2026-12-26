@@ -82,6 +82,36 @@ describe('smartfetch/utils', () => {
     expect(cleaned).toContain('````\nUse:\n```js\nx\n```\n````');
   });
 
+  test('resolves relative links and images in fallback markdown', async () => {
+    const html =
+      '<html><head><base href="https://cdn.example.org/root/"></head><body>' +
+      '<h2 id="install">Install <a href="#install">¶</a></h2>' +
+      '<p>See <a href="../api/ref.html">API reference</a>, ' +
+      '<a href="//example.net/x">mirror</a> and ' +
+      '<a href="mailto:docs@example.com">mail</a>.</p>' +
+      '<p><img src="img/diagram.png" alt="diagram"> inline</p>' +
+      '</body></html>';
+    const result = await extractFromHtml(
+      html,
+      'https://example.com/docs/guide/page.html',
+      false,
+    );
+
+    expect(result.markdown).toContain(
+      '[API reference](https://cdn.example.org/api/ref.html)',
+    );
+    expect(result.markdown).toContain('[mirror](https://example.net/x)');
+    expect(result.markdown).toContain('[mail](mailto:docs@example.com)');
+    expect(result.markdown).toContain(
+      '![diagram](https://cdn.example.org/root/img/diagram.png)',
+    );
+    // Same-page anchors stay fragment-only so heading-permalink cleanup
+    // in cleanFetchedMarkdown still recognizes them.
+    expect(result.markdown).toContain('[¶](#install)');
+    // The raw HTML surface is untouched.
+    expect(result.html).toBe(html);
+  });
+
   test('cleanFetchedMarkdown leaves heading-like lines inside a long fence alone', () => {
     const input = "````\n```\n# 'Quoted'\n```\n````\n# 'Outside'";
     expect(cleanFetchedMarkdown(input)).toBe(
