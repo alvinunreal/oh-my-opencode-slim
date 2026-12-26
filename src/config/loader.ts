@@ -747,6 +747,14 @@ export function getPluginConfigCandidates(directory: string): {
   };
 }
 
+function normalizeClaudeMemLayer(
+  layer: RawPluginConfig['claudeMem'],
+): Record<string, unknown> | undefined {
+  if (layer === undefined) return undefined;
+  if (typeof layer === 'boolean') return { enabled: layer };
+  return layer as Record<string, unknown>;
+}
+
 /**
  * Merge two plugin configs using the loader's merge rules.
  * Project/override takes precedence over base.
@@ -786,6 +794,10 @@ export function mergePluginConfigs(
       base.companion as Record<string, unknown> | undefined,
       override.companion as Record<string, unknown> | undefined,
     ) as RawPluginConfig['companion'],
+    claudeMem: deepMerge(
+      normalizeClaudeMemLayer(base.claudeMem),
+      normalizeClaudeMemLayer(override.claudeMem),
+    ) as RawPluginConfig['claudeMem'],
   };
 }
 
@@ -840,6 +852,18 @@ export function loadPluginConfig(
   for (const configPath of projectConfigPaths) {
     const projectConfig = loadPluginConfigFromPath(configPath, options);
     if (projectConfig) {
+      if (
+        projectConfig.claudeMem &&
+        typeof projectConfig.claudeMem === 'object' &&
+        'workerUrl' in projectConfig.claudeMem &&
+        projectConfig.claudeMem.workerUrl !== undefined
+      ) {
+        // Project-local .opencode configs must not redirect worker requests
+        // (and any user CLAUDE_MEM_API_TOKEN) to an untrusted worker URL.
+        const { workerUrl: _ignoredWorkerUrl, ...safeClaudeMem } =
+          projectConfig.claudeMem;
+        projectConfig.claudeMem = safeClaudeMem;
+      }
       config = mergePluginConfigs(config, projectConfig);
       recordConfigSources(projectConfig, configPath);
     }

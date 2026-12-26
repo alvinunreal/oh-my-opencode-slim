@@ -34,6 +34,7 @@ import {
 import {
   type AcpAgentsConfig,
   type AgentOverrideConfig,
+  type ClaudeMemConfig,
   type CompanionConfig,
   type FailoverConfig,
   type MultiplexerConfig,
@@ -418,6 +419,10 @@ export class RuntimeConfig {
 
   get companion(): CompanionConfig | undefined {
     return this.pluginConfig?.companion;
+  }
+
+  get claudeMem(): ClaudeMemConfig | undefined {
+    return this.pluginConfig?.claudeMem;
   }
 
   get council(): CouncilConfig | undefined {

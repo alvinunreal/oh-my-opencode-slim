@@ -1352,6 +1352,60 @@
         "additionalProperties": false
       }
     },
+    "claudeMem": {
+      "description": "Opt-in Claude-Mem persistent memory integration (false/omitted by default for zero token overhead). Pass true or an object to enable.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Enable optional Claude-Mem persistent memory MCP server and worker tool. Defaults to false (zero prompt/tool overhead when unset).",
+              "type": "boolean"
+            },
+            "mcp": {
+              "description": "Claude-Mem MCP transport when enabled: \"local\" (npx -y claude-mem@17.18.1 mcp, default), \"remote\" (https://cmem.ai/api/mcp), or false/\"off\" for HTTP worker tool only.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "remote",
+                    "off"
+                  ]
+                }
+              ]
+            },
+            "workerUrl": {
+              "description": "Local Claude-Mem worker loopback HTTP base URL (default: http://127.0.0.1:37777; ignored in project-local .opencode configs).",
+              "type": "string",
+              "format": "uri"
+            },
+            "project": {
+              "description": "Explicit Claude-Mem project namespace. Defaults to a workspace-scoped name derived from the directory.",
+              "type": "string",
+              "minLength": 1
+            },
+            "allowSave": {
+              "description": "Allow explicit opt-in memory saves via POST /api/memory/save. Set false for strict read-only recall. Defaults to true when claudeMem is enabled.",
+              "type": "boolean"
+            },
+            "timeoutMs": {
+              "description": "Timeout in milliseconds for local worker HTTP requests.",
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 30000
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "marketplace": {
       "anyOf": [
         {

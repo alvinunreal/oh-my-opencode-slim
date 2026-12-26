@@ -7,7 +7,7 @@ export type RemoteMcpConfig = {
   oauth?: false;
 };
 
-type LocalMcpConfig = {
+export type LocalMcpConfig = {
   type: 'local';
   command: string[];
   environment?: Record<string, string>;
