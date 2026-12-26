@@ -1193,29 +1193,45 @@ describe('retired config keys', () => {
     ).toBe(false);
   });
 
-  it('rejects the removed per-agent skill and mcps selector fields', () => {
-    const fields: Array<[string, unknown]> = [
+  it('accepts per-agent skill and mcps selectors while still rejecting permission', () => {
+    const allowedFields: Array<[string, unknown]> = [
       ['skills', ['codemap']],
       ['skills_add', ['simplify']],
       ['skills_remove', ['codemap']],
       ['skills_include_local', true],
-      ['mcps', ['context7']],
-      ['permission', { edit: 'deny' }],
+      ['mcps', ['*', '!render']],
     ];
-    for (const [field, value] of fields) {
+    for (const [field, value] of allowedFields) {
       expect(
         PluginConfigSchema.safeParse({
           agents: { oracle: { model: 'x/y', [field]: value } },
         }).success,
-      ).toBe(false);
+      ).toBe(true);
       expect(
         PluginConfigSchema.safeParse({
           presets: {
             mine: { agents: { oracle: { model: 'x/y', [field]: value } } },
           },
         }).success,
-      ).toBe(false);
+      ).toBe(true);
     }
+
+    expect(
+      PluginConfigSchema.safeParse({
+        agents: { oracle: { model: 'x/y', permission: { edit: 'deny' } } },
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginConfigSchema.safeParse({
+        presets: {
+          mine: {
+            agents: {
+              oracle: { model: 'x/y', permission: { edit: 'deny' } },
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
   });
 
   it('accepts custom agents named skills or mcps', () => {

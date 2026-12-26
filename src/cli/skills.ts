@@ -1,4 +1,8 @@
 import { AGENT_ALIASES } from '../config/constants';
+import {
+  normalizeListFilterEntries,
+  splitListFilter,
+} from '../config/list-filter';
 import { CUSTOM_SKILLS } from './custom-skills-registry';
 
 /**
@@ -21,32 +25,109 @@ function getDefaultGrantedSkillNames(agentName: string): string[] {
   return names;
 }
 
-/** Default Skill permissions for an OMOS role or a package capability list. */
+/**
+ * Default or configured Skill permissions for an OMOS agent or Marketplace
+ * package capability list. Exclusions (`!name`, `!*`) always win regardless of
+ * list order.
+ */
 export function getSkillPermissionsForAgent(
   agentName: string,
   skills?: readonly string[],
 ): Record<string, 'allow' | 'ask' | 'deny'> {
+  if (skills !== undefined) {
+    const { allow, deny } = splitListFilter(skills);
+    const wildcardDenied = deny.includes('*');
+    const permissions: Record<string, 'allow' | 'ask' | 'deny'> = {
+      '*': !wildcardDenied && allow.includes('*') ? 'allow' : 'deny',
+    };
+    if (!wildcardDenied) {
+      for (const name of allow) {
+        if (name !== '*') permissions[name] = 'allow';
+      }
+    }
+    for (const name of deny) {
+      permissions[name] = 'deny';
+    }
+    return permissions;
+  }
+
   const permissions: Record<string, 'allow' | 'ask' | 'deny'> = {
-    '*':
-      skills === undefined
-        ? agentName === 'orchestrator'
-          ? 'allow'
-          : 'deny'
-        : skills.includes('*')
-          ? 'allow'
-          : 'deny',
+    '*': agentName === 'orchestrator' ? 'allow' : 'deny',
   };
-  const names = skills ?? getDefaultGrantedSkillNames(agentName);
-  if (!names.includes('!*')) {
-    for (const name of names) {
-      if (name !== '*' && !name.startsWith('!')) permissions[name] = 'allow';
-    }
+  for (const name of getDefaultGrantedSkillNames(agentName)) {
+    permissions[name] = 'allow';
   }
-  for (const name of names) {
-    if (name.startsWith('!') && name.length > 1) {
-      permissions[name.slice(1)] = 'deny';
-    }
-  }
-  if (names.includes('!*')) permissions['*'] = 'deny';
   return permissions;
+}
+
+/**
+ * Fold per-agent skill directives into an effective skills list.
+ *
+ * 1. Without a base `skills` list the working base is `defaultSkills` (for
+ *    example a Marketplace manifest's `skills`) or the agent's built-in role
+ *    defaults (orchestrator defaults to `['*']`), so `skills_add` alone keeps
+ *    defaults and appends, and `skills_remove` alone prunes from them.
+ * 2. Explicit token removals apply to the working base first so
+ *    `skills_remove: ['!name']` lifts an inherited exclusion before additions.
+ * 3. Remaining `'!name'` exclusions and plain removals suppress additions of
+ *    the same name (removal wins over addition).
+ * 4. If the result contains `'*'`, a plain-name removal becomes an explicit
+ *    `'!name'` exclusion so the wildcard does not re-grant it.
+ *
+ * Returns `undefined` when nothing is configured to resolve so the agent keeps
+ * its default skill behavior.
+ */
+export function resolveEffectiveSkills(
+  agentName: string,
+  base: readonly string[] | undefined,
+  add: readonly string[] | undefined,
+  remove: readonly string[] | undefined,
+  defaultSkills?: readonly string[],
+): string[] | undefined {
+  const addList = Array.isArray(add) ? normalizeListFilterEntries(add) : [];
+  const removeList = Array.isArray(remove)
+    ? normalizeListFilterEntries(remove)
+    : [];
+  if (base === undefined && addList.length === 0 && removeList.length === 0) {
+    return undefined;
+  }
+
+  const workingBase =
+    base ??
+    defaultSkills ??
+    (agentName === 'orchestrator'
+      ? ['*']
+      : getDefaultGrantedSkillNames(agentName));
+
+  const removeSet = new Set(removeList);
+  const baseAfterRemoval = normalizeListFilterEntries(workingBase).filter(
+    (token) => !removeSet.has(token),
+  );
+
+  const excluded = new Set(
+    baseAfterRemoval
+      .filter((token) => token.startsWith('!'))
+      .map((token) => token.slice(1)),
+  );
+
+  const list = [
+    ...new Set([
+      ...baseAfterRemoval,
+      ...addList.filter((name) => !excluded.has(name) && !removeSet.has(name)),
+    ]),
+  ];
+
+  if (list.includes('*')) {
+    for (const name of new Set(removeList)) {
+      if (name.startsWith('!')) {
+        continue;
+      }
+      const exclusion = `!${name}`;
+      if (!list.includes(exclusion)) {
+        list.push(exclusion);
+      }
+    }
+  }
+
+  return list;
 }

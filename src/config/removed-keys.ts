@@ -49,21 +49,6 @@ const REMOVED_CONFIG_KEYS = [
   'fallback.retry_on_empty',
   'disabled_skills',
   'disabled_mcps',
-  'agents.*.skills',
-  'agents.*.skills_add',
-  'agents.*.skills_remove',
-  'agents.*.skills_include_local',
-  'agents.*.mcps',
-  'presets.*.*.skills',
-  'presets.*.*.skills_add',
-  'presets.*.*.skills_remove',
-  'presets.*.*.skills_include_local',
-  'presets.*.*.mcps',
-  'presets.*.agents.*.skills',
-  'presets.*.agents.*.skills_add',
-  'presets.*.agents.*.skills_remove',
-  'presets.*.agents.*.skills_include_local',
-  'presets.*.agents.*.mcps',
   'fallback.runtimeOverride',
   'multiplexer.zellij_pane_mode',
   'webfetch',
@@ -79,36 +64,6 @@ const REMOVED_CONFIG_KEY_MESSAGES: Readonly<Record<string, string>> = {
     'Config key "disabled_skills" was removed. Use an OpenCode skill.use policy in opencode.json[c] to deny Skill IDs globally.',
   disabled_mcps:
     'Config key "disabled_mcps" was removed. Use an OpenCode mcp.use policy in opencode.json[c] to deny MCP server names globally.',
-  'agents.*.skills':
-    'Per-agent skills arrays were removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'agents.*.skills_add':
-    'Per-agent skills_add was removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'agents.*.skills_remove':
-    'Per-agent skills_remove was removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'agents.*.skills_include_local':
-    'Per-agent skills_include_local was removed. OpenCode discovers project Skills; grant them with agents.<id>.permissions rules using action "skill".',
-  'agents.*.mcps':
-    'Per-agent mcps arrays were removed. Use OpenCode agents.<id>.permissions rules matching <server>_* in opencode.json[c].',
-  'presets.*.*.skills':
-    'Per-agent skills arrays were removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'presets.*.*.skills_add':
-    'Per-agent skills_add was removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'presets.*.*.skills_remove':
-    'Per-agent skills_remove was removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'presets.*.*.skills_include_local':
-    'Per-agent skills_include_local was removed. OpenCode discovers project Skills; grant them with agents.<id>.permissions rules using action "skill".',
-  'presets.*.*.mcps':
-    'Per-agent mcps arrays were removed. Use OpenCode agents.<id>.permissions rules matching <server>_* in opencode.json[c].',
-  'presets.*.agents.*.skills':
-    'Per-agent skills arrays were removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'presets.*.agents.*.skills_add':
-    'Per-agent skills_add was removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'presets.*.agents.*.skills_remove':
-    'Per-agent skills_remove was removed. Use OpenCode agents.<id>.permissions rules with action "skill" in opencode.json[c].',
-  'presets.*.agents.*.skills_include_local':
-    'Per-agent skills_include_local was removed. OpenCode discovers project Skills; grant them with agents.<id>.permissions rules using action "skill".',
-  'presets.*.agents.*.mcps':
-    'Per-agent mcps arrays were removed. Use OpenCode agents.<id>.permissions rules matching <server>_* in opencode.json[c].',
   ...Object.fromEntries(
     REMOVED_MANAGED_KEYS.map((path) => [
       path,
@@ -141,14 +96,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const REMOVED_AGENT_FIELDS = new Set([
-  'skills',
-  'skills_add',
-  'skills_remove',
-  'skills_include_local',
-  'mcps',
-  'primary',
-]);
+const REMOVED_AGENT_FIELDS = new Set(['primary']);
 
 function withoutRemovedAgentFields(
   value: Record<string, unknown>,

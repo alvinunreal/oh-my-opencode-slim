@@ -24,12 +24,7 @@ mock.module('../../utils/compat', () => ({
   crossSpawn: crossSpawnMock,
 }));
 
-const ENV_KEYS = [
-  'REX_SESSION',
-  'REX_BLOCK',
-  'SHELL',
-  'OPENCODE_SERVER_PASSWORD',
-] as const;
+const ENV_KEYS = ['REX_BLOCK', 'SHELL', 'OPENCODE_SERVER_PASSWORD'] as const;
 
 let importCounter = 0;
 let splitNumber = 1;
@@ -112,7 +107,6 @@ describe('RexMultiplexer', () => {
       originals.set(key, process.env[key]);
       delete process.env[key];
     }
-    process.env.REX_SESSION = ' session:one ';
     process.env.REX_BLOCK = ' block:parent ';
     process.env.SHELL = '/bin/zsh';
     Object.defineProperty(process, 'platform', { value: 'darwin' });
@@ -139,7 +133,7 @@ describe('RexMultiplexer', () => {
     ]);
   });
 
-  test('requires both trimmed session and block for detection and spawn', async () => {
+  test('requires a trimmed block for detection and spawn', async () => {
     const { RexMultiplexer } = await importFreshRex();
     const rex = new RexMultiplexer();
     expect(rex.isInsideSession()).toBe(true);
@@ -157,14 +151,26 @@ describe('RexMultiplexer', () => {
       await rex.spawnPane('child', 'label', 'http://server', '/repo'),
     ).toEqual({ success: false, error: 'not_found' });
     expect(crossSpawnMock.mock.calls).toHaveLength(0);
+  });
 
-    process.env.REX_BLOCK = 'block:parent';
-    process.env.REX_SESSION = '   ';
-    expect(rex.isInsideSession()).toBe(false);
-    expect(
-      await rex.spawnPane('child', 'label', 'http://server', '/repo'),
-    ).toEqual({ success: false, error: 'not_found' });
-    expect(crossSpawnMock.mock.calls).toHaveLength(0);
+  test('resolves admission from REX_BLOCK alone and omits --session', async () => {
+    const { RexMultiplexer } = await importFreshRex();
+    const rex = new RexMultiplexer();
+    expect(rex.isInsideSession()).toBe(true);
+    const result = await rex.spawnPane(
+      'child',
+      'label',
+      'http://server',
+      '/repo',
+    );
+
+    expect(result).toEqual({ success: true, paneId: 'block:child-1' });
+    const split = splits()[0] as string[];
+    expect(split).not.toContain('--session');
+    expect(flagValue(split, '--block')).toBe('block:parent');
+    expect(await rex.closePane('block:child-1')).toBe(true);
+    // A full block ID names the session that holds it.
+    expect(closes()[0]?.slice(-2)).toEqual(['block:parent', 'block:child-1']);
   });
 
   test('splits the explicit block without focus and launches the shared viewer', async () => {
@@ -187,12 +193,7 @@ describe('RexMultiplexer', () => {
       '--timeout',
       '5s',
     ]);
-    expect(split.slice(4, 8)).toEqual([
-      'split',
-      '--session',
-      'session:one',
-      '--block',
-    ]);
+    expect(split.slice(4, 6)).toEqual(['split', '--block']);
     expect(flagValue(split, '--block')).toBe('block:parent');
     expect(flagValue(split, '--split')).toBe('right');
     expect(flagValue(split, '--ratio')).toBe('40');
@@ -235,7 +236,7 @@ describe('RexMultiplexer', () => {
     }
   });
 
-  test('resolves the current Rex session and block for each spawn', async () => {
+  test('resolves the current block for each spawn', async () => {
     const { RexMultiplexer } = await importFreshRex();
     const rex = new RexMultiplexer();
     const first = await rex.spawnPane(
@@ -244,7 +245,6 @@ describe('RexMultiplexer', () => {
       'http://server',
       '/repo',
     );
-    process.env.REX_SESSION = 'session:two';
     process.env.REX_BLOCK = 'block:two';
     const second = await rex.spawnPane(
       'child-2',
@@ -255,16 +255,12 @@ describe('RexMultiplexer', () => {
 
     expect(first).toEqual({ success: true, paneId: 'block:child-1' });
     expect(second).toEqual({ success: true, paneId: 'block:child-2' });
-    expect(splits().map((command) => flagValue(command, '--session'))).toEqual([
-      'session:one',
-      'session:two',
-    ]);
     expect(splits().map((command) => flagValue(command, '--block'))).toEqual([
       'block:parent',
       'block:two',
     ]);
     expect(await rex.closePane('block:child-2')).toBe(true);
-    expect(closes()[0]?.slice(-2)).toEqual(['session:two', 'block:child-2']);
+    expect(closes()[0]?.slice(-2)).toEqual(['block:two', 'block:child-2']);
   });
 
   test('accepts versioned anchor field and filters the original block ID', async () => {
@@ -481,7 +477,7 @@ describe('RexMultiplexer', () => {
     expect(crossSpawnMock.mock.calls).toHaveLength(0);
   });
 
-  test('close uses the spawn session even after the client environment changes', async () => {
+  test('close uses the spawn block even after the client environment changes', async () => {
     const { RexMultiplexer } = await importFreshRex();
     const rex = new RexMultiplexer();
     const result = await rex.spawnPane(
@@ -490,7 +486,7 @@ describe('RexMultiplexer', () => {
       'http://server',
       '/repo',
     );
-    process.env.REX_SESSION = 'session:later';
+    process.env.REX_BLOCK = 'block:later';
 
     expect(await rex.closePane(result.paneId as string)).toBe(true);
     expect(closes()[0]).toEqual([
@@ -501,7 +497,7 @@ describe('RexMultiplexer', () => {
       'block',
       'close',
       '--session',
-      'session:one',
+      'block:parent',
       'block:child-1',
     ]);
   });

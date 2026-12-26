@@ -174,6 +174,24 @@ export function describeOverride(override: AgentOverrideConfig): string {
   if (override.options && Object.keys(override.options).length > 0) {
     bits.push('options');
   }
+  if (Array.isArray(override.skills) && override.skills.length > 0) {
+    bits.push(`skills=${override.skills.length}`);
+  }
+  if (Array.isArray(override.skills_add) && override.skills_add.length > 0) {
+    bits.push(`skills_add=${override.skills_add.length}`);
+  }
+  if (
+    Array.isArray(override.skills_remove) &&
+    override.skills_remove.length > 0
+  ) {
+    bits.push(`skills_remove=${override.skills_remove.length}`);
+  }
+  if (typeof override.skills_include_local === 'boolean') {
+    bits.push(`local_skills=${override.skills_include_local}`);
+  }
+  if (Array.isArray(override.mcps) && override.mcps.length > 0) {
+    bits.push(`mcps=${override.mcps.length}`);
+  }
   if (typeof override.prompt === 'string') {
     bits.push('prompt');
   }

@@ -10,7 +10,6 @@ This is the exact configuration the author runs day-to-day.
 {
   "$schema": "https://unpkg.com/oh-my-opencode-slim@latest/oh-my-opencode-slim.schema.json",
   "preset": "openai",
-  "showStartupToast": false,
   "companion": {
     "enabled": true,
     "position": "bottom-left",

@@ -244,6 +244,7 @@ function createModel() {
   const requests: Array<{ plan?: string; index?: number; body: ModelRequest }> =
     [];
   const failures: string[] = [];
+  let refusalRequests = 0;
   let sequence = 0;
   function plan(role: 'parent' | 'child', actions: Action[]) {
     const id = `${role === 'parent' ? 'P' : 'C'}${++sequence}`;
@@ -275,16 +276,23 @@ function createModel() {
         transcript.includes('REFUSAL_CHILD_PROMPT')
       ) {
         requests.push({ body });
+        if (++refusalRequests === 2)
+          return Response.json(
+            {
+              error: {
+                code: 'content_filter',
+                message: 'Request was filtered',
+              },
+            },
+            { status: 400 },
+          );
         return response({ text: '', finish: 'content_filter' }, 'refusal');
       }
       if (
         body.model === 'backup' &&
         transcript.includes('REFUSAL_CHILD_PROMPT')
       ) {
-        // Second model in the chain also refuses: each new refusal must be
-        // allowed to advance rather than escape to the parent. In 2.5.0 a
-        // content-filter retry re-sends the original request; identify this
-        // fixture by its original prompt rather than a continuation reminder.
+        // Once the continuation budget is gone the full chain still applies.
         requests.push({ body });
         return response({ text: '', finish: 'content_filter' }, 'refusal');
       }
@@ -496,7 +504,11 @@ function refusalConfig() {
   const presets = config.presets as Record<string, RecordValue>;
   const local = presets['local-lifecycle'] as RecordValue;
   local.explorer = {
-    model: ['capture/child', 'capture/backup', 'capture/backup2'],
+    model: [
+      { id: 'capture/child', variant: 'continuation' },
+      'capture/backup',
+      'capture/backup2',
+    ],
   };
   config.fallback = { enabled: true };
   config.disabled_hooks = (config.disabled_hooks as string[]).filter(
@@ -537,6 +549,13 @@ function hostConfig(installed: string, model: Model) {
               name: id,
               limit: { context: 200_000, output: 4_000 },
               capabilities: { tools: true },
+              ...(id === 'child'
+                ? {
+                    variants: [
+                      { id: 'continuation', settings: { temperature: 0.37 } },
+                    ],
+                  }
+                : {}),
             },
           ]),
         ),
@@ -3282,13 +3301,15 @@ async function refusalFallback(
     const parent = await host.create('refusal chain');
     await checkCase(
       results,
-      'native: two consecutive refusals continue once and the host delivers the result once',
+      'native: explicit child gets two same-selection continuations before the full fallback chain',
       async () => {
         const requestOffset = model.requests.length;
         // Hold the parent inside its second model call so every child period
         // and every parent admission stays observable without a step boundary.
         const marker = model.plan('parent', [
-          subagent('REFUSAL_CHILD_PROMPT'),
+          subagent('REFUSAL_CHILD_PROMPT', {
+            model: 'capture/child#continuation',
+          }),
           { text: 'REFUSAL_PARENT_HELD', hold: 'refusal:parent' },
         ]);
         await host.prompt(parent.id, marker);
@@ -3296,9 +3317,6 @@ async function refusalFallback(
         const childID = await host.child(parent.id);
         await host.contains(childID, 'CHILD_FALLBACK_DONE');
         await host.idle(childID);
-        // Each refusal continued exactly once: one request per chain model.
-        // A 2.5.0 content-filter retry re-sends the original request instead
-        // of a synthetic continuation, so model identity carries the chain.
         const chain = model.requests
           .slice(requestOffset)
           .filter(
@@ -3308,30 +3326,60 @@ async function refusalFallback(
                 'REFUSAL_CHILD_PROMPT',
               ),
           );
-        for (const id of ['child', 'backup', 'backup2'])
-          assert.equal(
-            chain.filter((request) => request.body.model === id).length,
-            1,
-            `${id} was not continued exactly once`,
-          );
-        // Zero-output retries in 2.5.0 retain the assistant and publish a
-        // retry event, not a failed step. Count the native refusal evidence
-        // in either form; duplicate events still fail the exact-count check.
-        const refusals = host.events.filter((event) => {
-          const props = object(event.data);
-          return (
-            props.sessionID === childID &&
-            ((event.type === 'session.step.failed' &&
-              props.finish === 'content-filter') ||
-              (event.type === 'session.retry.scheduled' &&
-                object(props.error).type === 'provider.content-filter'))
-          );
-        });
-        assert.equal(
-          refusals.length,
-          2,
-          'Expected exactly two consecutive content-filter refusals',
+        assert.deepEqual(
+          chain.map(({ body }) => body.model),
+          ['child', 'child', 'child', 'backup', 'backup2'],
         );
+        const [initial, ...continued] = chain
+          .slice(0, 3)
+          .map(({ body }) => body);
+        for (const request of continued) {
+          assert.equal(request.temperature, 0.37);
+          assert.deepEqual(request.tools, initial.tools);
+          assert.deepEqual(request.messages.slice(0, -1), initial.messages);
+          assert.deepEqual(request.messages.at(-1), {
+            role: 'user',
+            content: 'CONTINUE',
+          });
+        }
+        const childEvents = host.events.filter(
+          (event) => object(event.data).sessionID === childID,
+        );
+        const refusals = (type: string) =>
+          childEvents.filter(
+            (event) =>
+              event.type === type &&
+              object(object(event.data).error).type ===
+                'provider.content-filter',
+          );
+        const scheduled = refusals('session.retry.scheduled');
+        const failedSteps = refusals('session.step.failed');
+        assert.equal(
+          scheduled.length,
+          4,
+          'Expected one scheduled retry per rejection',
+        );
+        assert(
+          failedSteps.every((event) =>
+            scheduled.some(
+              (retry) =>
+                object(retry.data).assistantMessageID ===
+                object(event.data).assistantMessageID,
+            ),
+          ),
+          'A failed step without a scheduled retry must not count as a native retry',
+        );
+        const childSelections = childEvents
+          .filter(({ type }) => type === 'session.step.started')
+          .map(({ data }) => object(object(data).model))
+          .filter(({ id }) => id === 'child');
+        assert(childSelections.length >= 3);
+        for (const selection of childSelections)
+          assert.deepEqual(selection, {
+            providerID: 'capture',
+            id: 'child',
+            variant: 'continuation',
+          });
         // The host owns the completion notice: exactly one parent admission
         // carries the finished text and it carries host subagent metadata.
         await poll('host refusal completion admission', async () =>
@@ -3386,11 +3434,31 @@ async function refusalFallback(
         assert.equal(visible[0].metadata?.source, 'subagent');
         assert.equal(visible[0].metadata?.childID, childID);
         assert.equal(host.children(parent.id).length, 1);
+        await host.stop();
+        await host.start();
+        assert.equal(
+          (await host.request<Session>(`/api/session/${childID}`)).id,
+          childID,
+        );
+        const [stored] = host.rows(
+          'select value from kv where key = ?',
+          `${PLUGIN_KV_NAMESPACE}content-filter-continue/v1/${childID}`,
+        );
+        assert(stored, 'Continuation budget was not durable');
+        assert.equal(
+          object(
+            typeof stored.value === 'string'
+              ? JSON.parse(stored.value)
+              : stored.value,
+          ).used,
+          2,
+        );
         return {
           parentID: parent.id,
           childID,
-          refusals: 2,
-          continuations: ['backup', 'backup2'],
+          scheduled: scheduled.length,
+          failedSteps: failedSteps.length,
+          chain: chain.map(({ body }) => body.model),
           hostAdmissions: 1,
         };
       },
@@ -3785,7 +3853,7 @@ async function main() {
       'Omitted background, explicit same-ID follow-ups, and direct child prompts are exercised in every requested mode; the host always returns a running background child.',
       'Direct-prompt later-period coverage holds the parent model call and asserts no host Job outbox row exists while the direct prompt runs, then checks the host subagent metadata on the single completion admission.',
       'Progress report real-host coverage proves idle-parent wake and reports held during the parent final step; interrupted and form-waiting parents are not exercised on a real host.',
-      'Refusal fallback coverage uses native mode with a three-model chain: exactly two consecutive content-filter refusals are asserted from native step-failure/retry events, each chain model is called once, and the single completion admission must carry host subagent metadata rather than a Slim duplicate.',
+      'An explicit native child gets two same-selection content-filter continuations before reaching both backup models. The host delivers its result once.',
       `The harness asserts OpenCode ${HOST_VERSION} exactly; point V2_LIFECYCLE_HOST at a ${HOST_VERSION} binary.`,
       'Terminal-but-not-yet-admitted crash and admitted-but-unconsumed restart windows need a deterministic host-side fault seam. No host DB mutations or plugin recovery are used to fabricate those states.',
       ...(options.restart === 'none' || !options.modes.includes('native')

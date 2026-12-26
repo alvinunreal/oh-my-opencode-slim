@@ -243,6 +243,7 @@ function makeSetupCtx(projectDir: string): V2Context {
   };
   return {
     app: { name: 'opencode', version: 'v2-gen-reset-test' },
+    rpc: { register: async () => ({ dispose() {} }) },
     options: {},
     location: {
       directory: projectDir,

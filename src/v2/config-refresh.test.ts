@@ -6,6 +6,7 @@ import type { Hooks } from '@opencode-ai/plugin';
 import * as agentFactory from '../agents';
 import * as councillorFactory from '../agents/councillor';
 import * as orchestratorFactory from '../agents/orchestrator';
+import type { ForegroundFallbackService } from '../hooks/foreground-fallback';
 import { OhMyOpenCodeLite } from '../index';
 import { MarketplaceStore } from '../marketplace/store';
 import { readTuiSnapshot } from '../tui-state';
@@ -614,7 +615,7 @@ describe('v2 profile refresh hook', () => {
 // v2 chain refresh (#1527): profiles and fallback chains share one generation
 // ---------------------------------------------------------------------------
 
-type HooksWithV2 = Record<string, unknown>;
+type HooksWithV2 = { fallbackService?: ForegroundFallbackService };
 
 /** Drive one v2 retry-steering descent and return the switched-to model. */
 const retryOnce = async (
@@ -625,17 +626,7 @@ const retryOnce = async (
 ): Promise<string | undefined> => {
   const [providerID, id] = from.split('/');
   let target: string | undefined;
-  await (
-    hooks as {
-      'v2.session.retry'?: (
-        event: unknown,
-        switchModel: (
-          sessionID: string,
-          model: { providerID: string; id: string },
-        ) => Promise<unknown>,
-      ) => Promise<void>;
-    }
-  )['v2.session.retry']?.(
+  await hooks.fallbackService?.handleV2Retry(
     {
       sessionID,
       agent,

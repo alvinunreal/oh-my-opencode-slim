@@ -29,8 +29,8 @@ multiplexer-specific command translation.
     and closes owned children with `hc kill` or finished records with `hc rm`;
     legacy Herdr uses `pane split`, `pane rename`, `pane run` and requires
     `HERDR_PANE_ID`
-  - `RexMultiplexer`: `rex split` scoped by both `REX_SESSION` and
-    `REX_BLOCK`, no focus change requested, native cwd and label; every child
+  - `RexMultiplexer`: `rex split` scoped by `REX_BLOCK`, no focus change
+    requested, native cwd and label; every child
     splits the parent, no agent-area/equalization/sweep. See [map](rex/codemap.md).
   - `KittyMultiplexer`: `kitten @` CLI, parent-window anchoring from
     `KITTY_WINDOW_ID`, `--next-to=id:<parent>` (one-time unsupported-option
@@ -224,8 +224,8 @@ has no cwd flag (the split inherits the anchor's working directory).
 
 - **Auto / admission order**: cmux-tui (`CMUX_TUI_SOCKET` or legacy
   `CMUX_MUX_SOCKET`) → tmux (`TMUX_PANE`) → Zellij (`ZELLIJ_PANE_ID`) → Herdr
-  Desktop (`HC_TERMINAL_ID`) or legacy Herdr (`HERDR_PANE_ID`) → Rex (both trimmed
-  `REX_SESSION` and `REX_BLOCK`) → kitty (`KITTY_WINDOW_ID`) → WezTerm (`WEZTERM_PANE`,
+  Desktop (`HC_TERMINAL_ID`) or legacy Herdr (`HERDR_PANE_ID`) → Rex (a trimmed
+  `REX_BLOCK`) → kitty (`KITTY_WINDOW_ID`) → WezTerm (`WEZTERM_PANE`,
   so tmux/Zellij nested inside WezTerm win) → Orca (`ORCA_TERMINAL_HANDLE`,
   last).
 - **Explicit adapter**: only enabled when it matches the detected adapter;

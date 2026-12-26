@@ -15,6 +15,15 @@
   </p>
 
   <p>
+    <a href="https://trustopensourcealternative.com/tool/oh-my-opencode-slim">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://trustopensourcealternative.com/badge/oh-my-opencode-slim-inline-dark.svg">
+        <img src="https://trustopensourcealternative.com/badge/oh-my-opencode-slim-inline.svg" alt="oh-my-opencode-slim - Trust Verified 5/6 True FOSS MIT" width="253" height="30">
+      </picture>
+    </a>
+  </p>
+
+  <p>
     <b>English</b> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja-JP.md">日本語</a> | <a href="README.ko-KR.md">한국어</a> | <a href="README.fa-IR.md">فارسی</a> | <a href="README.ar-EG.md">العربية</a> | <a href="README.tr-TR.md">Türkçe</a>
   </p>
 
@@ -727,10 +736,12 @@ bundled version.
 | <img src="img/skills/oh-my-opencode-slim.webp" width="120" alt="oh-my-opencode-slim artifact"><br>[`oh-my-opencode-slim`](src/skills/oh-my-opencode-slim/SKILL.md) | Configures and safely improves the plugin setup itself | `orchestrator` | ask to tune your setup |
 
 Skill assignments are permission grants — an agent can only activate skills it
-has been given. Role defaults supply each agent's grants; adjust them per agent
-with native `agents.<id>.permissions` rules in `opencode.json[c]` (`skill`
-actions), and deny a Skill globally with a `skill.use` policy there. Prefer
-per-agent restrictions: a global `*` allow can override role denies.
+has been given. Configure them per agent in `oh-my-opencode-slim.json[c]` with
+`skills`, `skills_add`, `skills_remove`, and `skills_include_local` (or with
+native `agents.<id>.permissions` `skill` rules in `opencode.json[c]`), and deny
+a Skill globally with an OpenCode `skill.use` policy. Native rules run after
+Slim registration defaults, so prefer per-agent restrictions when you also set a
+global `*` allow.
 
 See **[Skills](docs/skills.md)** for full documentation, or browse the
 illustrated overview at
@@ -807,7 +818,7 @@ Use this section as a map: start with installation, then jump to features, confi
 | **[Maintainer Guide](docs/maintainers.md)** | Issue triage rules, label meanings, support routing, and repo maintenance workflow |
 | **[Developer Evals](docs/evals.md)** | Source-checkout routing/reliability harness, offline scoring, and advisory model judging |
 | **[Skills](docs/skills.md)** | Bundled skills such as `simplify`, `codemap`, `clonedeps`, `deepwork`, `verification-planning`, `step-back`, `deanchor`, `ai-estimates`, `reflect`, `worktrees`, and `oh-my-opencode-slim` |
-| **[MCPs](docs/mcps.md)** | `context7`, `gh_grep`, and how to control MCP access with native permissions and policies |
+| **[MCPs](docs/mcps.md)** | `context7`, `gh_grep`, and how to control MCP access with per-agent `mcps` selectors, native permissions, and policies |
 | **[Tools](docs/tools.md)** | What Slim adds: background task control, `ast_grep` search, and the enhanced `webfetch` |
 
 ---
@@ -819,7 +830,7 @@ Use this section as a map: start with installation, then jump to features, confi
   <p><sub>Every merged contribution leaves a mark on the realm.</sub></p>
 
   <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
-[![All Contributors](https://img.shields.io/badge/all_contributors-166-orange.svg?style=flat-square)](#contributors-)
+[![All Contributors](https://img.shields.io/badge/all_contributors-167-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 </div>
 
@@ -1051,6 +1062,7 @@ Use this section as a map: start with installation, then jump to features, confi
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/tannn86"><img src="https://avatars.githubusercontent.com/u/164230068?v=4?s=100" width="100px;" alt="Nguyen Ngoc Tan"/><br /><sub><b>Nguyen Ngoc Tan</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=tannn86" title="Code">💻</a></td>
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/tumbledseea"><img src="https://avatars.githubusercontent.com/u/121598879?v=4?s=100" width="100px;" alt="Zhang Jing Bin"/><br /><sub><b>Zhang Jing Bin</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=tumbledseea" title="Code">💻</a></td>
       <td align="center" valign="top" width="16.66%"><a href="https://github.com/alper-dev"><img src="https://avatars.githubusercontent.com/u/137002618?v=4?s=100" width="100px;" alt="Alper"/><br /><sub><b>Alper</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=alper-dev" title="Code">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/fuchami"><img src="https://avatars.githubusercontent.com/u/27998202?v=4?s=100" width="100px;" alt="fuchami"/><br /><sub><b>fuchami</b></sub></a><br /><a href="https://github.com/alvinunreal/oh-my-opencode-slim/commits?author=fuchami" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

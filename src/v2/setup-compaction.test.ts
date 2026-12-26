@@ -22,7 +22,9 @@ import { createTaggedSyntheticPart } from '../hooks/cache-safe-injection';
 import { GOAL_POINTER_METADATA_KEY } from '../hooks/deepwork-goal';
 import { PHASE_REMINDER_METADATA_KEY } from '../hooks/phase-reminder';
 import { BACKGROUND_JOB_BOARD_METADATA_KEY } from '../hooks/volatile-message';
+import { INTERNAL_INITIATOR_METADATA_KEY } from '../utils/internal-initiator';
 import { flushLoggerForTesting } from '../utils/logger';
+import { CONTINUE_WAKE } from './internal-admissions';
 import { createSessionCompactionBridge, createV2Setup } from './setup';
 import type { V2Context, V2SessionCompactionEvent } from './types';
 
@@ -301,10 +303,7 @@ describe('createV2Setup compaction hook', () => {
     await rm(fixtureRoot, { recursive: true, force: true });
   });
 
-  function makeCtx(options?: {
-    rejectCompaction?: boolean;
-    switchModel?: boolean;
-  }): {
+  function makeCtx(options?: { rejectCompaction?: boolean }): {
     ctx: V2Context;
     hooks: string[];
     rejected: string[];
@@ -317,6 +316,7 @@ describe('createV2Setup compaction hook', () => {
     let contextCb: CompactionCb | undefined;
     const ctx = {
       app: { name: 'opencode', version: 'v2-compaction-test' },
+      rpc: { register: async () => ({ dispose() {} }) },
       options: {},
       model: {
         list: async () => ({
@@ -370,6 +370,10 @@ describe('createV2Setup compaction hook', () => {
         list: async () => [],
       },
       session: {
+        get: async ({ sessionID }: { sessionID: string }) => ({
+          id: sessionID,
+        }),
+        context: async () => [],
         hook: async (name: string, cb: (event: never) => Promise<void>) => {
           if (options?.rejectCompaction && name === 'compaction') {
             rejected.push(name);
@@ -384,7 +388,7 @@ describe('createV2Setup compaction hook', () => {
           }
           return { dispose: () => {} };
         },
-        switchModel: options?.switchModel ? async () => {} : undefined,
+        switchModel: async () => {},
       },
       event: { subscribe: () => neverIterable() },
     } as unknown as V2Context;
@@ -396,20 +400,6 @@ describe('createV2Setup compaction hook', () => {
       getContextCb: () => contextCb,
     };
   }
-
-  test.each([true, false])(
-    'registers the retry hook only with switchModel (%p)',
-    async (switchModel) => {
-      const { ctx, hooks } = makeCtx({ switchModel });
-      const cleanup = await createV2Setup()(ctx);
-      try {
-        expect(hooks.includes('retry')).toBe(switchModel);
-      } finally {
-        await cleanup();
-      }
-    },
-    20_000,
-  );
 
   test('the first summary reuses the primary phase prefix after an agent switch', async () => {
     const { ctx, getContextCb, getCompactionCb } = makeCtx();
@@ -453,12 +443,12 @@ describe('createV2Setup compaction hook', () => {
     }
   });
 
-  async function disablePhaseReminder() {
+  async function disableHooks(...hooks: string[]) {
     await Bun.write(
       path.join(configDir, 'oh-my-opencode-slim.json'),
       JSON.stringify({
         companion: { enabled: false },
-        disabled_hooks: ['phase-reminder'],
+        disabled_hooks: hooks,
       }),
     );
   }
@@ -494,7 +484,7 @@ describe('createV2Setup compaction hook', () => {
       await cleanup();
     }
 
-    await disablePhaseReminder();
+    await disableHooks('phase-reminder');
     const disabled = makeCtx();
     const dispose = await createV2Setup()(disabled.ctx);
     try {
@@ -549,7 +539,7 @@ describe('createV2Setup compaction hook', () => {
   });
 
   test('a disabled phase reminder stays off for orchestrator summaries', async () => {
-    await disablePhaseReminder();
+    await disableHooks('phase-reminder');
     const { ctx, getCompactionCb } = makeCtx();
     const cleanup = await createV2Setup()(ctx);
     try {
@@ -557,10 +547,35 @@ describe('createV2Setup compaction hook', () => {
         [{ role: 'user', content: [{ type: 'text', text: 'first' }] }],
         { agent: 'orchestrator' },
       );
-      await getCompactionCb()?.(event);
+      const compact = getCompactionCb();
+      if (!compact) throw new Error('missing compaction hook');
+      await compact(event);
       expect(event.messages[0].content).toEqual([
         { type: 'text', text: 'first' },
       ]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('fallback strips empty continuation wakes with all prompt tags off', async () => {
+    await disableHooks('phase-reminder', 'council-inject', 'deepwork-goal');
+    const { ctx, getCompactionCb } = makeCtx();
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const compact = getCompactionCb();
+      if (!compact) throw new Error('missing compaction hook');
+      const event = makeCompactionEvent([], { agent: 'orchestrator' });
+      event.messages.push({
+        role: 'user',
+        metadata: {
+          [INTERNAL_INITIATOR_METADATA_KEY]: true,
+          [CONTINUE_WAKE]: 'step-1',
+        },
+        content: [{ type: 'text', text: '' }],
+      });
+      await compact(event);
+      expect(event.messages).toEqual([]);
     } finally {
       await cleanup();
     }
@@ -572,6 +587,7 @@ describe('createV2Setup compaction hook', () => {
 
     try {
       expect(hooks).toContain('context');
+      expect(hooks).toContain('retry');
       expect(hooks).toContain('compaction');
       expect(getContextCb()).toBeFunction();
       const cb = getCompactionCb();

@@ -8,6 +8,7 @@ import {
   validateExplicitHostConfig,
 } from './feature-gates';
 import { parseJsonConfigText } from './jsonc';
+import { repairLegacyExplorerMcps } from './legacy-preset-defaults';
 import { getConfigSearchDirs } from './paths';
 import type { ResolvedPresetMap } from './presets';
 import {
@@ -492,6 +493,12 @@ export function loadRawPluginConfigFromPath(
     // every other user setting). Reported per key, not migrated.
     stripRemovedConfigKeys(rawConfig, (message) =>
       emitWarning('removed-key', message),
+    );
+
+    // Old generated preset pairs lose their retained librarian MCP list to the
+    // stale empty explorer override; strip only that exact raw-layer shape.
+    repairLegacyExplorerMcps(rawConfig, (message) =>
+      emitWarning('normalized', message),
     );
 
     // Same for enum members removed from disabled_* arrays: strip them

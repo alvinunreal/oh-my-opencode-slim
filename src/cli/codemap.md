@@ -105,11 +105,11 @@ the plugin itself (#1582); the installer no longer writes config entries.
 ### Skill Permissions Flow (skills.ts)
 
 ```
-1. Resolve bundled default grants per role (getDefaultGrantedSkillNames)
+1. Fold per-agent skill directives (`skills`, `skills_add`, `skills_remove`, `skills_include_local`) over role or Marketplace manifest defaults (resolveEffectiveSkills)
 2. Build native `skill` rules from an `allow`/`deny` wildcard plus named grants
-   (getSkillPermissionsForAgent); an explicit capability list replaces defaults
-3. Native `agents.<id>.permissions` rules and OpenCode `skill.use` policies are the
-   user controls; removed `skills*`/`disabled_skills` selectors are not read
+   (getSkillPermissionsForAgent); exclusions win regardless of order
+3. Native `agents.<id>.permissions` rules and OpenCode `skill.use` policies run
+   after registration; removed global `disabled_skills` is not read
 ```
 
 ## Integration
@@ -137,8 +137,8 @@ the plugin itself (#1582); the installer no longer writes config entries.
 
 - **Orchestrator agent**: Granted all skills by default
 - **Other agents**: Restricted permissions, explicit allow rules from custom skills registry
-- **External skills**: Not granted to specialists by default; open them per agent with native `agents.<id>.permissions` `skill` rules (deny globally with an OpenCode `skill.use` policy)
-- **MCP access**: Role defaults from `DEFAULT_AGENT_MCPS` become `<mcp>_*` permission actions; override per agent with native `agents.<id>.permissions` rules, or deny globally with an `mcp.use` policy. Removed `mcps`/`disabled_mcps`/`disabled_skills` selectors are not read.
+- **External skills**: Not granted to specialists by default; grant them per agent with `skills*` in Slim or native `agents.<id>.permissions` `skill` rules (deny globally with an OpenCode `skill.use` policy)
+- **MCP access**: Per-agent `mcps` overrides or role defaults from `DEFAULT_AGENT_MCPS` become `<mcp>_*` permission actions at registration; override per agent with native `agents.<id>.permissions` rules, or deny globally with an `mcp.use` policy. Removed global `disabled_mcps`/`disabled_skills` switches are not read.
 
 ### Configuration Files
 
