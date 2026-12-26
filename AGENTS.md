@@ -87,20 +87,28 @@ bun test -t "test-name-pattern"
 ```
 oh-my-opencode-slim/
 ├── src/
-│   ├── agents/       # Agent factories (orchestrator, explorer, oracle, etc.)
-│   ├── cli/          # CLI entry point
-│   ├── config/       # Constants, schemas, MCP defaults
-│   ├── hooks/        # OpenCode lifecycle hooks
-│   ├── mcp/          # MCP server definitions
-│   ├── multiplexer/  # Tmux/Zellij pane integration for child sessions
-│   ├── skills/       # Skill definitions (included in package publish)
-│   ├── tools/        # Tool definitions (webfetch, AST-grep, etc.)
-│   └── utils/        # Shared utilities (session, task, logger, env, etc.)
-├── dist/             # Built JavaScript and declarations
-├── docs/             # User-facing documentation
-├── biome.json        # Biome configuration
-├── tsconfig.json     # TypeScript configuration
-└── package.json      # Project manifest and scripts
+│   ├── agents/                # Agent factories (orchestrator, explorer, oracle, etc.)
+│   ├── cli/                   # CLI entry point and install commands
+│   ├── companion/             # Companion state, installer and release integration
+│   ├── config/                # Constants, schemas, MCP defaults
+│   ├── evals/                 # Routing and reliability eval suites
+│   ├── generated/             # Generated build metadata
+│   ├── hooks/                 # OpenCode lifecycle hooks
+│   ├── interview/             # Interview spec workflow and dashboard
+│   ├── marketplace/           # Marketplace catalog, activation and capabilities
+│   ├── marketplace-contract/  # Shared marketplace contract schemas and helpers
+│   ├── mcp/                   # MCP server definitions
+│   ├── multiplexer/           # Tmux/Zellij pane integration for child sessions
+│   ├── scripts/               # Build-info generator tests
+│   ├── skills/                # Skill definitions (included in package publish)
+│   ├── tools/                 # Tool definitions (webfetch, AST-grep, etc.)
+│   ├── utils/                 # Shared utilities (session, task, logger, env, etc.)
+│   └── v2/                    # OpenCode v2 adapter, entry points and host contracts
+├── dist/                      # Built JavaScript and declarations
+├── docs/                      # User-facing documentation
+├── biome.json                 # Biome configuration
+├── tsconfig.json              # TypeScript configuration
+└── package.json               # Project manifest and scripts
 ```
 
 ## Key Dependencies
@@ -218,9 +226,11 @@ same second); TUI client processes use the `tui-` prefix.
 ## Cloned Dependency Source
 
 Read-only dependency source repositories are available under
-`.slim/clonedeps/repos/` for inspection. Do not edit these clones.
+`.slim/clonedeps/repos/` for inspection; `.slim/clonedeps.json` records their
+remote, ref and package paths. Do not edit these clones.
 
 - `.slim/clonedeps/repos/opencode/` - `https://github.com/anomalyco/opencode.git` at `v2.3.0@a6b15d33daf6ab7d35569f6d711fdb630b9f04e7` (release tag; active development branch is `dev`); inspect `packages/core` and `packages/server` for the v2 TypeScript runtime (split from the former `packages/opencode`), `packages/plugin` for the v2 plugin/hook API, `packages/sdk` (embedded host) and `packages/client` (HTTP client) for v2 SDK internals, and `packages/core/src/tool/plugin/subagent.ts` for background subagent support.
+- `.slim/clonedeps/repos/anomalyco__opencode-v1.18.13/` - `https://github.com/anomalyco/opencode.git` at `v1.18.13@a105350812f05f914c768e468559dbd6bd508d8e`; inspect `packages/plugin` for the v1 plugin/hook API and `packages/sdk/js` for the v1 SDK types and client.
 - `.slim/clonedeps/repos/modelcontextprotocol__typescript-sdk/` - `https://github.com/modelcontextprotocol/typescript-sdk.git` at `1.30.0@2d889f2b329e46680ec9bdd565de4616c497825a`; inspect it for MCP protocol and server integration internals.
 - `.slim/clonedeps/repos/agentclientprotocol__agent-client-protocol/` - `https://github.com/agentclientprotocol/agent-client-protocol.git` at `main@541daf8fa488c6b93aad4a874ac050b3daf9b282`; inspect it for ACP protocol specification and schema details.
 

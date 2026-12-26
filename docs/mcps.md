@@ -6,18 +6,19 @@ Built-in Model Context Protocol (MCP) servers ship with oh-my-opencode-slim and 
 
 ## Built-in websearch (recommended)
 
-The plugin no longer ships a websearch MCP. OpenCode has a built-in `websearch` tool that replaces it, so you do not need an API key or an extra MCP server.
+The plugin no longer ships a websearch MCP. OpenCode has a built-in `websearch` tool that replaces it, so you do not need an extra MCP server.
 
-Enable the built-in tool by setting these environment variables in your shell profile or launch command:
+OpenCode searches with one of its built-in providers: Exa, Firecrawl, Parallel, Tavily or TinyFish. Connect a provider from the TUI with `/connect`, or set its API key environment variable before starting OpenCode (for example `TAVILY_API_KEY`). To skip the provider selection prompt, set the provider in `opencode.json[c]`:
 
-```sh
-env OPENCODE_ENABLE_EXA=true OPENCODE_ENABLE_PARALLEL=true opencode
+```jsonc
+{
+  "websearch": {
+    "provider": "tavily",
+  },
+}
 ```
 
-The oh-my-opencode-slim installer sets `OPENCODE_ENABLE_EXA=1` when you accept
-the environment setup. Parallel search remains opt-in.
-
-The built-in tool is Exa-backed (optionally Parallel), needs no API key, and is only available when using the `opencode` provider OR when those flags are set. Control access per agent with a native `websearch` rule in `agents.<id>.permissions`, for example `{ "action": "websearch", "resource": "*", "effect": "allow" }` (all tools are allowed by default).
+Use `"random"` to pick an available provider automatically, or set `"websearch": false` to remove the tool. Control access per agent with a native `websearch` rule in `agents.<id>.permissions`, for example `{ "action": "websearch", "resource": "*", "effect": "allow" }` (all tools are allowed by default).
 
 ---
 
