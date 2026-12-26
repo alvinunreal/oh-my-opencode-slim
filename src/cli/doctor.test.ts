@@ -849,7 +849,7 @@ describe('runDoctorCheck', () => {
     expect(result.configs[1].path).toContain('.jsonc');
   });
 
-  test('stale skill and mcps selector fields are dropped with warnings and no file write', () => {
+  test('per-agent skill and mcps selector fields pass while retired global switches warn with no file write', () => {
     const projectDir = path.join(tempDir, 'project');
     const configDir = path.join(projectDir, '.opencode');
     fs.mkdirSync(configDir, { recursive: true });
@@ -858,6 +858,8 @@ describe('runDoctorCheck', () => {
       configPath,
       JSON.stringify({
         preset: 'team-legacy',
+        disabled_skills: ['reflect'],
+        disabled_mcps: ['context7'],
         presets: {
           'team-legacy': {
             librarian: {
@@ -886,16 +888,17 @@ describe('runDoctorCheck', () => {
     expect(projectCheck?.ok).toBe(true);
     expect(projectCheck?.error).toBeUndefined();
     const warnings = projectCheck?.warnings?.join('\n');
-    expect(warnings).toContain('presets.team-legacy.librarian.mcps');
-    expect(warnings).toContain('presets.team-legacy.librarian.skills');
-    expect(warnings).toContain('presets.team-legacy.explorer.mcps');
-    expect(warnings).toContain('agents.oracle.mcps');
-    expect(warnings).toContain('agents.oracle.skills_add');
-    expect(warnings).not.toContain('presets.structured.agents.skills');
-    expect(warnings).not.toContain('presets.structured.agents.mcps');
+    expect(warnings).toContain('disabled_skills');
+    expect(warnings).toContain('disabled_mcps');
+    expect(warnings).not.toContain('presets.team-legacy.librarian.mcps');
+    expect(warnings).not.toContain('agents.oracle.mcps');
+    expect(warnings).not.toContain('agents.oracle.skills_add');
     expect(projectCheck?.config?.presets?.['team-legacy']).toEqual({
-      librarian: {},
-      explorer: {},
+      librarian: {
+        mcps: ['context7', 'gh_grep'],
+        skills: ['codemap'],
+      },
+      explorer: { mcps: [] },
     });
     expect(projectCheck?.config?.presets?.structured).toEqual({
       agents: {
@@ -903,7 +906,10 @@ describe('runDoctorCheck', () => {
         mcps: { model: 'test/mcps-agent' },
       },
     });
-    expect(projectCheck?.config?.agents?.oracle).toEqual({});
+    expect(projectCheck?.config?.agents?.oracle).toEqual({
+      mcps: ['context7'],
+      skills_add: ['simplify'],
+    });
     expect(fs.readFileSync(configPath)).toEqual(originalBytes);
   });
 });

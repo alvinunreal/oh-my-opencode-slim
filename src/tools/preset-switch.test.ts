@@ -258,7 +258,7 @@ test('preset lookup uses runtime model inheritance rules across all layers', () 
   expect(presets.fromUser).toEqual(runtimePresets?.fromUser);
 });
 
-test('effective preset reads drop stale selector fields without rewriting the file', () => {
+test('effective preset reads preserve per-agent skill and mcp selectors without rewriting the file', () => {
   const projectDir = path.join(tempDir, 'project');
   const userPath = path.join(
     tempDir,
@@ -296,18 +296,32 @@ test('effective preset reads drop stale selector fields without rewriting the fi
 
   const catalog = getAllConfiguredPresets(projectDir);
   const runtime = loadPluginConfig(projectDir, { silent: true });
-  expect(resolvePreset('legacy', catalog).explorer).toEqual({});
+  expect(resolvePreset('legacy', catalog).explorer).toEqual({
+    mcps: [],
+    skills: ['codemap'],
+  });
   expect(resolvePreset('legacy', catalog).oracle).toEqual({
     model: 'test/project',
+    mcps: ['context7'],
   });
-  expect(runtime.presets?.legacy?.explorer).toEqual({});
+  expect(runtime.presets?.legacy?.explorer).toEqual({
+    mcps: [],
+    skills: ['codemap'],
+  });
   expect(runtime.presets?.legacy?.oracle).toEqual({
     model: 'test/project',
+    mcps: ['context7'],
   });
-  expect(getEditablePreset(projectDir, 'legacy').agents.explorer).toEqual({});
+  expect(getEditablePreset(projectDir, 'legacy').agents.explorer).toEqual({
+    mcps: [],
+  });
+  expect(getEditablePreset(projectDir, 'legacy').agents.librarian).toEqual({
+    mcps: ['context7', 'gh_grep'],
+    skills: ['codemap'],
+  });
   expect(fs.readFileSync(userPath)).toEqual(originalBytes);
 
-  // A closer project layer still merges over the sanitized user layer.
+  // A closer project layer still merges over the user layer.
   fs.writeFileSync(
     projectPath,
     JSON.stringify({
@@ -318,6 +332,8 @@ test('effective preset reads drop stale selector fields without rewriting the fi
     resolvePreset('legacy', getAllConfiguredPresets(projectDir)).explorer,
   ).toEqual({
     model: 'test/explorer',
+    mcps: [],
+    skills: ['codemap'],
   });
   expect(fs.readFileSync(userPath)).toEqual(originalBytes);
 });

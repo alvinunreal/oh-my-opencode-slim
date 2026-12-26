@@ -55,33 +55,54 @@ workflow instructions have one source: the corresponding
 
 ## Skills Assignment
 
-OpenCode decides which skills each agent may activate. Skill registration owns
-the ID, and native `agents.<id>.permissions` rules decide whether an agent uses
-it. Put ordered rules in `opencode.json[c]`; the last matching rule wins:
+You can assign Skills per agent in two complementary ways:
 
-```jsonc
-{
-  "agents": {
-    "oracle": {
-      "permissions": [
-        { "action": "skill", "resource": "*", "effect": "deny" },
-        { "action": "skill", "resource": "simplify", "effect": "allow" }
-      ]
-    }
-  }
-}
-```
+1. **In `oh-my-opencode-slim.json[c]` (registration defaults and presets):**
+   Use `skills`, `skills_add`, `skills_remove`, and `skills_include_local` on
+   any agent under root `agents` or a preset. Slim compiles these into the
+   agent's initial native `skill` permission map at registration using the
+   shared `"*"` / `"!name"` / `"!*"` syntax (exclusions win regardless of
+   order):
 
-Slim registers each agent with the role default Skill grants above, so an agent
-receives the skills its role expects without configuration. Native per-agent
-rules narrow or open those grants; a global `*` allow can override a role deny,
-so prefer per-agent restrictions. Ordinary child sessions inherit the native
-rules; Slim does not replay or write session permissions.
+   ```jsonc
+   {
+     "agents": {
+       "oracle": { "skills_add": ["my-review-skill"] },
+       "fixer": { "skills": [], "skills_include_local": true }
+     }
+   }
+   ```
 
-The removed per-agent `skills`, `skills_add`, `skills_remove` and
-`skills_include_local` fields are ignored with a warning and are not migrated:
-use native rules (or a global `skill.use` policy) instead.
-`OPENCODE_DISABLE_PROJECT_CONFIG` still prevents project skill discovery.
+   `skills_include_local: true` adds valid project-local skills discovered under
+   `.opencode/skills` and `.agents/skills` in the current and ancestor project
+   directories (honoring `OPENCODE_DISABLE_PROJECT_CONFIG`).
+
+2. **In `opencode.json[c]` (authoritative native rules):**
+   OpenCode evaluates native global rules and `agents.<id>.permissions` after
+   Slim's registration defaults; the last matching rule wins:
+
+   ```jsonc
+   {
+     "agents": {
+       "oracle": {
+         "permissions": [
+           { "action": "skill", "resource": "*", "effect": "deny" },
+           { "action": "skill", "resource": "simplify", "effect": "allow" }
+         ]
+       }
+     }
+   }
+   ```
+
+Slim registers each agent with the role default Skill grants above (or your
+configured `skills*` selectors). Because native rules run after Slim
+registration, a native global `*` allow can widen past a Slim `!name`
+exclusion; prefer native per-agent restrictions when you also set a global `*`
+allow. Ordinary child sessions inherit the native rules; Slim does not replay
+or write session permissions. For Marketplace agents, explicit owner `skills*`
+entries opt in to granting extra Skills beyond the manifest default; see
+[Marketplace customization](marketplace.md#customize-an-installed-agent) and
+[ADR-006](adr/006-per-agent-skill-and-mcp-selectors.md).
 
 ## codemap
 

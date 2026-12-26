@@ -123,7 +123,11 @@ state protocol/asset set changes.
 
 For host/configuration compatibility changes, link the
 [upgrade checklist](installation.md#upgrading) in the release notes and state
-the host minimum and keys users must remove.
+the host minimum and keys users must remove. `bun run release:patch` runs
+`scripts/check-release-bump.mjs --bump=patch` and refuses to tag when
+Conventional Commit breaking markers (`!:` or `BREAKING CHANGE:`) appear since
+the previous `v*` tag; use `release:minor` or `release:major` (and include a
+`Breaking Changes` section in the GitHub release notes).
 
 ### 2. Verify before tagging or publishing
 

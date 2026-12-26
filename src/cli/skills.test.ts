@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { getSkillPermissionsForAgent } from './skills';
+import { getSkillPermissionsForAgent, resolveEffectiveSkills } from './skills';
 
 describe('skills permissions', () => {
   it('should allow all skills for orchestrator by default', () => {
@@ -56,5 +56,48 @@ describe('skills permissions', () => {
     expect(
       getSkillPermissionsForAgent('__marketplace__', ['!*', 'simplify']),
     ).toEqual({ '*': 'deny' });
+    expect(
+      getSkillPermissionsForAgent('__marketplace__', [' !simplify ', ' * ']),
+    ).toEqual({ '*': 'allow', simplify: 'deny' });
+  });
+});
+
+describe('resolveEffectiveSkills', () => {
+  it('returns undefined when no skill directives are configured', () => {
+    expect(
+      resolveEffectiveSkills('oracle', undefined, undefined, undefined),
+    ).toBeUndefined();
+  });
+
+  it('adds and removes relative to defaults and custom manifest bases', () => {
+    expect(
+      resolveEffectiveSkills('oracle', undefined, ['extra'], undefined),
+    ).toEqual(['simplify', 'extra']);
+    expect(
+      resolveEffectiveSkills('oracle', undefined, undefined, ['simplify']),
+    ).toEqual([]);
+    expect(
+      resolveEffectiveSkills('arbiter', undefined, ['local-check'], undefined, [
+        'review',
+      ]),
+    ).toEqual(['review', 'local-check']);
+  });
+
+  it('turns plain removals on wildcard lists into explicit exclusions and lets removals lift !exclusions', () => {
+    expect(
+      resolveEffectiveSkills('orchestrator', ['*'], undefined, ['deepwork']),
+    ).toEqual(['*', '!deepwork']);
+    expect(
+      resolveEffectiveSkills(
+        'orchestrator',
+        ['*', '!deepwork'],
+        ['deepwork'],
+        ['!deepwork'],
+      ),
+    ).toEqual(['*', 'deepwork']);
+    // Removal wins over addition when both name the same skill
+    expect(resolveEffectiveSkills('fixer', [], ['a', 'b'], ['b'])).toEqual([
+      'a',
+    ]);
   });
 });

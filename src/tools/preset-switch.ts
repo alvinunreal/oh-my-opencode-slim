@@ -104,6 +104,11 @@ export interface AgentUpdate {
   temperature?: number;
   variant?: string;
   options?: Record<string, unknown>;
+  skills?: string[];
+  skills_add?: string[];
+  skills_remove?: string[];
+  skills_include_local?: boolean;
+  mcps?: string[];
   prompt?: string;
   orchestratorPrompt?: string;
   displayName?: string;
@@ -412,6 +417,29 @@ function mapOverrideToAgentConfig(override: AgentOverrideConfig): AgentUpdate {
     agentConfig.options = override.options;
   }
 
+  if (Array.isArray(override.skills) && override.skills.length > 0) {
+    agentConfig.skills = override.skills;
+  }
+
+  if (Array.isArray(override.skills_add) && override.skills_add.length > 0) {
+    agentConfig.skills_add = override.skills_add;
+  }
+
+  if (
+    Array.isArray(override.skills_remove) &&
+    override.skills_remove.length > 0
+  ) {
+    agentConfig.skills_remove = override.skills_remove;
+  }
+
+  if (typeof override.skills_include_local === 'boolean') {
+    agentConfig.skills_include_local = override.skills_include_local;
+  }
+
+  if (Array.isArray(override.mcps) && override.mcps.length > 0) {
+    agentConfig.mcps = override.mcps;
+  }
+
   if (typeof override.prompt === 'string') {
     agentConfig.prompt = override.prompt;
   }
@@ -447,6 +475,21 @@ export function buildPresetSummary(
     if (cfg.variant) parts.push(`variant: ${cfg.variant}`);
     if (cfg.temperature !== undefined) parts.push(`temp: ${cfg.temperature}`);
     if (cfg.options) parts.push('options: yes');
+    if (cfg.skills && cfg.skills.length > 0) {
+      parts.push(`skills: ${cfg.skills.join(',')}`);
+    }
+    if (cfg.skills_add && cfg.skills_add.length > 0) {
+      parts.push(`skills_add: ${cfg.skills_add.join(',')}`);
+    }
+    if (cfg.skills_remove && cfg.skills_remove.length > 0) {
+      parts.push(`skills_remove: ${cfg.skills_remove.join(',')}`);
+    }
+    if (cfg.skills_include_local !== undefined) {
+      parts.push(`skills_include_local: ${cfg.skills_include_local}`);
+    }
+    if (cfg.mcps && cfg.mcps.length > 0) {
+      parts.push(`mcps: ${cfg.mcps.join(',')}`);
+    }
     if (cfg.prompt) parts.push('prompt: yes');
     if (cfg.orchestratorPrompt) parts.push('orchestratorPrompt: yes');
     if (cfg.displayName) parts.push(`displayName: ${cfg.displayName}`);

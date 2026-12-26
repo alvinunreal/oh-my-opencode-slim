@@ -1,0 +1,154 @@
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+
+const BREAKING_HEADER_RE = /^[a-zA-Z0-9_-]+(?:\([^)]+\))?!:/;
+const BREAKING_FOOTER_RE = /^BREAKING[ -]CHANGE:/m;
+
+/**
+ * Parse `git log --format=%H%x1f%s%x1f%b%x1e` output into commit objects.
+ *
+ * @param {string} raw
+ * @returns {Array<{ hash: string; subject: string; body: string }>}
+ */
+export function parseGitLogRecords(raw) {
+  return raw
+    .split('\x1e')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const [hash = '', subject = '', body = ''] = entry.split('\x1f');
+      return {
+        hash: hash.trim(),
+        subject: subject.trim(),
+        body: body.trim(),
+      };
+    })
+    .filter((commit) => commit.hash.length > 0);
+}
+
+/**
+ * Return commits carrying Conventional Commit breaking markers (`!:` or a
+ * `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer).
+ *
+ * @param {Array<{ hash: string; subject: string; body: string }>} commits
+ */
+export function findBreakingCommits(commits) {
+  return commits.filter(
+    (commit) =>
+      BREAKING_HEADER_RE.test(commit.subject) ||
+      BREAKING_FOOTER_RE.test(commit.body),
+  );
+}
+
+/**
+ * Validate whether the chosen semver bump is safe for the commits since the
+ * previous release tag.
+ *
+ * @param {{
+ *   bump: 'patch' | 'minor' | 'major';
+ *   commits: Array<{ hash: string; subject: string; body: string }>;
+ *   sinceTag?: string | null;
+ *   allowBreakingPatch?: boolean;
+ * }} input
+ */
+export function checkReleaseBump({
+  bump,
+  commits,
+  sinceTag = null,
+  allowBreakingPatch = false,
+}) {
+  const breakingCommits = findBreakingCommits(commits);
+  if (breakingCommits.length === 0) {
+    return { ok: true, breakingCommits: [], warning: null, error: null };
+  }
+
+  const list = breakingCommits
+    .map((commit) => `  - ${commit.hash.slice(0, 8)} ${commit.subject}`)
+    .join('\n');
+  const rangeLabel = sinceTag ? `since ${sinceTag}` : 'in this release';
+  const notesReminder =
+    'Include a "Breaking Changes" section linking to docs/installation.md#upgrading in the GitHub release notes.';
+
+  if (bump === 'patch' && !allowBreakingPatch) {
+    return {
+      ok: false,
+      breakingCommits,
+      warning: null,
+      error: [
+        `Refusing patch release: found ${breakingCommits.length} breaking commit(s) ${rangeLabel}:`,
+        list,
+        'Use `bun run release:minor` or `bun run release:major` (or set ALLOW_BREAKING_PATCH=1 only if intentional).',
+        notesReminder,
+      ].join('\n'),
+    };
+  }
+
+  return {
+    ok: true,
+    breakingCommits,
+    error: null,
+    warning: [
+      `Breaking commit(s) detected ${rangeLabel}:`,
+      list,
+      notesReminder,
+    ].join('\n'),
+  };
+}
+
+function latestReleaseTag() {
+  try {
+    return execFileSync(
+      'git',
+      ['describe', '--tags', '--abbrev=0', '--match', 'v*'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim();
+  } catch {
+    return null;
+  }
+}
+
+function readCommitsSince(tag) {
+  const range = tag ? `${tag}..HEAD` : 'HEAD';
+  const raw = execFileSync(
+    'git',
+    ['log', range, '--format=%H%x1f%s%x1f%b%x1e'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  return parseGitLogRecords(raw);
+}
+
+function main() {
+  const bumpArg = process.argv.find((arg) => arg.startsWith('--bump='));
+  const bump = bumpArg ? bumpArg.slice('--bump='.length) : 'patch';
+  if (bump !== 'patch' && bump !== 'minor' && bump !== 'major') {
+    console.error(
+      `Invalid --bump value "${bump}". Expected patch, minor, or major.`,
+    );
+    process.exit(2);
+  }
+
+  const sinceTag = latestReleaseTag();
+  const commits = readCommitsSince(sinceTag);
+  const allowBreakingPatch = process.env.ALLOW_BREAKING_PATCH === '1';
+  const result = checkReleaseBump({
+    bump,
+    commits,
+    sinceTag,
+    allowBreakingPatch,
+  });
+
+  if (!result.ok) {
+    console.error(result.error);
+    process.exit(1);
+  }
+  if (result.warning) {
+    console.warn(result.warning);
+  }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main();
+}

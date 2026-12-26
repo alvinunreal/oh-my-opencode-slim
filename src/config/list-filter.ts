@@ -1,8 +1,8 @@
 /**
  * The shared `"*"` / `"!name"` list syntax: an entry without a leading `!`
  * allows, `!name` denies, `"*"` covers every available name, and `"!*"` denies
- * everything. Internal role MCP defaults and the multiplexer pane filter speak
- * it; user Skill/MCP access uses native permission rules.
+ * everything. Shared by per-agent `mcps` / `skills` selectors, internal role
+ * MCP defaults, `autoinvoke_skills`, and the multiplexer pane filter.
  */
 
 export interface ListFilter {
@@ -12,7 +12,7 @@ export interface ListFilter {
 
 // Normalize before composing lists so removals and exclusions compare the
 // same tokens that the final permission check will see.
-function normalizeListFilterEntries(items: readonly string[]): string[] {
+export function normalizeListFilterEntries(items: readonly string[]): string[] {
   const entries: string[] = [];
   for (const item of items) {
     const entry = item.trim();

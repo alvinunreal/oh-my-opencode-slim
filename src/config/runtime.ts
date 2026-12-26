@@ -31,6 +31,7 @@ import {
   PresetResolutionError,
   resolvePreset,
 } from './loader';
+import { discoverProjectLocalSkillNames } from './project-skills';
 import {
   type AcpAgentsConfig,
   type AgentOverrideConfig,
@@ -44,6 +45,7 @@ import {
   getCustomAgentNames,
   legacyAliasesFor,
   lookupWithAliases,
+  normalizeAgentSkillDirectives,
 } from './utils';
 
 /** A single agent entry from the host opencode.json config. */
@@ -213,6 +215,7 @@ export class RuntimeConfig {
   private hostSnapshot: HostConfigSnapshot | undefined;
   private runtimePresetName: string | null = null;
   private switchedModels = new Set<string>();
+  private localSkillNamesCache: readonly string[] | undefined;
   private agentsCache: Record<string, AgentOverrideConfig> | undefined;
   // Memoized disabled-* sets: computed once per instance per config
   // generation (re-seeding clears them) instead of allocating a fresh Set
@@ -227,6 +230,7 @@ export class RuntimeConfig {
     this.pluginConfig = deepFreeze(clonePlain(pluginConfig));
 
     this.featureGatesCache = featureGates;
+    this.localSkillNamesCache = undefined;
     this.agentsCache = undefined;
     this.disabledAgentsCache = undefined;
     this.disabledHooksCache = undefined;
@@ -272,16 +276,30 @@ export class RuntimeConfig {
    * loader's preset merge so this is correct even when seeded with a raw
    * (not yet loader-merged) plugin config.
    */
-  agents(): Record<string, AgentOverrideConfig> {
-    return clonePlain(this.cachedAgents());
+  agents(
+    defaultSkills: Readonly<Record<string, readonly string[]>> = {},
+  ): Record<string, AgentOverrideConfig> {
+    if (Object.keys(defaultSkills).length === 0) {
+      return clonePlain(this.cachedAgents());
+    }
+    return this.resolveAgents(defaultSkills);
   }
 
   private cachedAgents(): Record<string, AgentOverrideConfig> {
-    this.agentsCache ??= deepFreeze(this.resolveAgents());
+    this.agentsCache ??= deepFreeze(this.resolveAgents({}));
     return this.agentsCache;
   }
 
-  private resolveAgents(): Record<string, AgentOverrideConfig> {
+  private projectLocalSkillNames(): readonly string[] {
+    this.localSkillNamesCache ??= discoverProjectLocalSkillNames(
+      this.directory,
+    );
+    return this.localSkillNamesCache;
+  }
+
+  private resolveAgents(
+    defaultSkills: Readonly<Record<string, readonly string[]>>,
+  ): Record<string, AgentOverrideConfig> {
     let base = mergeAgentOverrides({}, this.pluginConfig?.agents ?? {});
     const filePreset = this.pluginConfig?.preset
       ? this.resolvedPresetAgents(this.pluginConfig.preset)
@@ -293,7 +311,14 @@ export class RuntimeConfig {
     const merged = runtimePreset
       ? mergeAgentOverrides(base, runtimePreset)
       : base;
-    return merged;
+    const includesLocalSkills = Object.values(merged).some(
+      (override) => override.skills_include_local === true,
+    );
+    return normalizeAgentSkillDirectives(
+      merged,
+      includesLocalSkills ? this.projectLocalSkillNames() : [],
+      defaultSkills,
+    );
   }
 
   /**

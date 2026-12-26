@@ -55,10 +55,25 @@ narrow or open those defaults.
 
 ## Configuring MCP Access
 
-MCP access is a native OpenCode permission. Each MCP server maps to the
-permission action `<mcp>_*` (for example `context7_*` or `gh_grep_*`). Grant or
-deny a server per agent with native `agents.<id>.permissions` rules in
-`opencode.json[c]`:
+MCP access compiles to native OpenCode `<mcp>_*` permission actions (for
+example `context7_*` or `gh_grep_*`). You can configure it per agent either
+concisely in `oh-my-opencode-slim.json[c]` or directly in `opencode.json[c]`:
+
+### Per-agent `mcps` selector in Slim (supports wildcards and exclusions)
+
+Use `mcps` under root `agents.<id>` or a preset to grant all enabled MCP
+servers with exclusions — including servers added later — without opening
+non-MCP tools:
+
+```jsonc
+{
+  "agents": {
+    "fixer": { "mcps": ["*", "!render"] }
+  }
+}
+```
+
+### Native `agents.<id>.permissions` rules in `opencode.json[c]`
 
 ```jsonc
 {
@@ -73,27 +88,27 @@ deny a server per agent with native `agents.<id>.permissions` rules in
 }
 ```
 
-**Rules:**
+**Rules and precedence:**
 
-- Rule order is precedence: the last matching rule wins.
-- Name the servers you want to open or close; unmentioned servers keep the
-  role default from the table above.
-- A later deny for one server wins over an earlier wider grant.
+- Slim compiles `mcps` (or the role defaults above) into `<mcp>_*` entries at
+  registration time. OpenCode then appends native global `permissions` and
+  `agents.<id>.permissions`; the last matching rule wins.
+- **Global `*` allow caveat:** Because native rules run after Slim
+  registration, a trailing native global `{ "action": "*", "resource": "*", "effect": "allow" }`
+  overrides Slim `!name` exclusions (including Orchestrator's default
+  `["*", "!context7"]`). Add an explicit native per-agent deny in
+  `opencode.json[c]` (for example `{ "action": "context7_*", "resource": "*", "effect": "deny" }`)
+  when you also use a global `*` allow.
 - Only registered, enabled MCP servers can be opened.
 - A `<mcp>_*` action covers that server's tools. OpenCode's MCP resource and
   event tools use separate native actions (`opencode_list_mcp_resources`,
   `opencode_read_mcp_resource`, `opencode_list_mcp_events`) and are controlled
   by their own agent rules.
-
-The removed per-agent `mcps` selector (`"*"`, `"!name"`, explicit lists) is
-dropped with a warning. Use these native actions instead; the `mcp.use` policy
-below covers every agent at once.
-
-Native `agents.<id>.permissions` rules are evaluated after Slim's registration
-defaults for that agent; a global `*` allow can override role denies, so prefer
-per-agent restrictions. MCP availability, native core-tool permissions, and
-host restrictions remain separate. For installed packages, see
-[Marketplace customization](marketplace.md#customize-an-installed-agent).
+- For installed packages, explicit owner `mcps` entries in
+  `oh-my-opencode-slim.json[c]` can grant extra MCP servers beyond the package
+  manifest without expanding core tools; see
+  [Marketplace customization](marketplace.md#customize-an-installed-agent) and
+  [ADR-006](adr/006-per-agent-skill-and-mcp-selectors.md).
 
 A global `mcp.use` policy removes a server from the final registry for every
 agent and child session; an agent grant cannot restore it. Agent restrictions,

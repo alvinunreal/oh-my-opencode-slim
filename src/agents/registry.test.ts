@@ -3195,4 +3195,252 @@ describe('pass-local derived inputs', () => {
     // Scalar-model custom agents keep their model through the pass.
     expect(sdkProjection['custom-planner'].model).toBe('provider/planner');
   });
+
+  test('applies per-agent mcps wildcard/exclusion and local skill opt-in while keeping native overrides authoritative (#2076)', () => {
+    const projectDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'registry-agent-selectors-'),
+    );
+    try {
+      const localSkillDir = path.join(
+        projectDir,
+        '.opencode',
+        'skills',
+        'repo-lint',
+      );
+      fs.mkdirSync(localSkillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(localSkillDir, 'SKILL.md'),
+        '---\nname: repo-lint\n---\nBody\n',
+      );
+
+      RuntimeConfig.reset(projectDir);
+      const runtime = RuntimeConfig.init(projectDir, {
+        agents: {
+          fixer: {
+            skills: [],
+            skills_include_local: true,
+            mcps: ['*', '!render'],
+          },
+        },
+      });
+      const registry = build(
+        runtime,
+        {
+          mcp: {
+            context7: { enabled: true },
+            gh_grep: { enabled: true },
+            render: { enabled: true },
+            trail: { enabled: true },
+          },
+        },
+        {
+          projectDirectory: projectDir,
+          nativePermissionsByAgent: {
+            fixer: [{ action: 'trail_*', resource: '*', effect: 'deny' }],
+          },
+        },
+      );
+
+      const fixerPerm = (
+        registry.finalAgentConfig.fixer as {
+          permission: Record<string, unknown>;
+        }
+      ).permission;
+      expect(fixerPerm.skill).toEqual({ '*': 'deny', 'repo-lint': 'allow' });
+      expect(fixerPerm['context7_*']).toBe('allow');
+      expect(fixerPerm['gh_grep_*']).toBe('allow');
+      expect(fixerPerm['trail_*']).toBe('allow');
+      expect(fixerPerm['render_*']).toBe('deny');
+
+      // Native opencode.json[c] rules still win last-match-wins over Slim defaults.
+      expect(registry.nativePolicies.fixer.decide('context7_query', '*')).toBe(
+        'allow',
+      );
+      expect(registry.nativePolicies.fixer.decide('render_deploy', '*')).toBe(
+        'deny',
+      );
+      expect(registry.nativePolicies.fixer.decide('trail_search', '*')).toBe(
+        'deny',
+      );
+      expect(registry.nativePolicies.fixer.decide('skill', 'repo-lint')).toBe(
+        'allow',
+      );
+      expect(registry.nativePolicies.fixer.decide('skill', 'simplify')).toBe(
+        'deny',
+      );
+    } finally {
+      RuntimeConfig.reset(projectDir);
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  test('allows explicit owner skills and mcps grants on Marketplace agents without widening core tools (#2076)', () => {
+    const projectDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'registry-marketplace-owner-grants-'),
+    );
+    try {
+      const localSkillDir = path.join(
+        projectDir,
+        '.opencode',
+        'skills',
+        'repo-review',
+      );
+      fs.mkdirSync(localSkillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(localSkillDir, 'SKILL.md'),
+        '---\nname: repo-review\n---\nBody\n',
+      );
+
+      const arbiterPkg = marketplacePackage('capybearista/arbiter', {
+        agentName: 'arbiter',
+        skills: [],
+        mcps: [],
+        tools: ['read'],
+      });
+      const store = marketplaceStore({
+        'capybearista/arbiter': arbiterPkg,
+      });
+      const hostSnapshot = {
+        mcp: {
+          context7: { enabled: true },
+          render: { enabled: true },
+          trail: { enabled: true },
+          disabled_srv: { enabled: false },
+        },
+      };
+
+      // 1. Without owner grants, manifest ceilings keep skills and MCPs denied.
+      RuntimeConfig.reset(projectDir);
+      const restrictedRuntime = RuntimeConfig.init(projectDir, {});
+      const restricted = build(restrictedRuntime, hostSnapshot, {
+        projectDirectory: projectDir,
+        ...marketplaceOptions(['capybearista/arbiter'], store),
+      });
+      expect(
+        restricted.nativePolicies.arbiter.decide('skill', 'repo-review'),
+      ).toBe('deny');
+      expect(
+        restricted.nativePolicies.arbiter.decide('context7_query', '*'),
+      ).toBe('deny');
+
+      // 2. With explicit owner grants (and displayName alias), skills & MCPs open
+      // while exclusions, native narrows, disabled servers, and core-tool ceilings hold.
+      RuntimeConfig.reset(projectDir);
+      const grantedRuntime = RuntimeConfig.init(projectDir, {
+        agents: {
+          arbiter: {
+            displayName: 'ArbiterReview',
+            skills: ['*'],
+            skills_include_local: true,
+            mcps: ['*', '!render'],
+          },
+        },
+      });
+      const nativeRules: V2PermissionRule[] = [
+        { action: 'skill', resource: 'secret-*', effect: 'deny' },
+      ];
+      const granted = build(grantedRuntime, hostSnapshot, {
+        projectDirectory: projectDir,
+        nativePermissionsByAgent: { arbiter: nativeRules },
+        ...marketplaceOptions(['capybearista/arbiter'], store),
+      });
+
+      for (const identity of ['arbiter', 'ArbiterReview'] as const) {
+        const policy = granted.nativePolicies[identity];
+        expect(policy.decide('skill', 'repo-review')).toBe('allow');
+        expect(policy.decide('skill', 'any-installed-skill')).toBe('allow');
+        expect(policy.decide('skill', 'secret-vault')).toBe('deny');
+        expect(policy.decide('context7_query', '*')).toBe('allow');
+        expect(policy.decide('trail_search', '*')).toBe('allow');
+        expect(policy.decide('render_deploy', '*')).toBe('deny');
+        expect(policy.decide('disabled_srv_run', '*')).toBe('deny');
+        // Core tools remain strictly bounded by the manifest (`tools: ['read']`).
+        expect(policy.decide('read', 'README.md')).toBe('allow');
+        expect(policy.decide('edit', 'README.md')).toBe('deny');
+        expect(policy.decide('shell', 'ls')).toBe('deny');
+      }
+
+      // Child-session ceiling compilation also admits owner grants and holds core-tool ceilings.
+      const compiledChild = compilePermissionPolicy({
+        baselineRules: [],
+        hostRules: granted.compileChildPermissions('arbiter', nativeRules),
+      });
+      expect(compiledChild.decide('skill', 'repo-review')).toBe('allow');
+      expect(compiledChild.decide('skill', 'secret-vault')).toBe('deny');
+      expect(compiledChild.decide('context7_query', '*')).toBe('allow');
+      expect(compiledChild.decide('render_deploy', '*')).toBe('deny');
+      expect(compiledChild.decide('edit', 'README.md')).toBe('deny');
+    } finally {
+      RuntimeConfig.reset(projectDir);
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  test('folds owner skills_add/skills_remove onto Marketplace manifest skills and fails closed on ambiguous wildcard MCPs', () => {
+    const pkg = marketplacePackage('owner/review-pack', {
+      agentName: 'reviewer-pack',
+      skills: ['review-a'],
+      mcps: [],
+      tools: ['read'],
+    });
+    const store = marketplaceStore({ 'owner/review-pack': pkg });
+
+    const runtime = runtimeFor({
+      agents: {
+        'reviewer-pack': {
+          skills_add: ['extra-skill'],
+          mcps: ['*'],
+        },
+      },
+    });
+    const registry = build(
+      runtime,
+      {
+        mcp: {
+          clean: { enabled: true },
+          'foo.bar': { enabled: true },
+          foo_bar: { enabled: true },
+        },
+      },
+      marketplaceOptions(['owner/review-pack'], store),
+    );
+
+    expect(
+      registry.nativePolicies['reviewer-pack'].decide('skill', 'review-a'),
+    ).toBe('allow');
+    expect(
+      registry.nativePolicies['reviewer-pack'].decide('skill', 'extra-skill'),
+    ).toBe('allow');
+    expect(
+      registry.nativePolicies['reviewer-pack'].decide('skill', 'other-skill'),
+    ).toBe('deny');
+    // Unambiguous server is admitted; colliding namespace servers are dropped by wildcard expansion.
+    expect(
+      registry.nativePolicies['reviewer-pack'].decide('clean_ping', '*'),
+    ).toBe('allow');
+    expect(
+      registry.nativePolicies['reviewer-pack'].decide('foo_bar_ping', '*'),
+    ).toBe('deny');
+
+    // Explicitly naming an ambiguous server still throws.
+    const explicitAmbiguousRuntime = runtimeFor({
+      agents: {
+        'reviewer-pack': {
+          mcps: ['foo.bar'],
+        },
+      },
+    });
+    expect(() =>
+      build(
+        explicitAmbiguousRuntime,
+        {
+          mcp: {
+            'foo.bar': { enabled: true },
+            foo_bar: { enabled: true },
+          },
+        },
+        marketplaceOptions(['owner/review-pack'], store),
+      ),
+    ).toThrow(/ambiguous MCP namespaces/i);
+  });
 });

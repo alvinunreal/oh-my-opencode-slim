@@ -195,6 +195,38 @@
                     "variant": {
                       "type": "string"
                     },
+                    "skills": {
+                      "description": "Skills granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\"], [\"simplify\"], [\"*\", \"!deepwork\"], or []). For Marketplace agents, explicitly overrides the package manifest skill list as an owner grant. Native opencode.json[c] rules still run after registration.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "skills_add": {
+                      "description": "Skill names to add on top of the agent defaults (or manifest skills for Marketplace agents) and any base skills list. Removal and \"!name\" exclusions win over additions.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "skills_remove": {
+                      "description": "Skill names or \"!name\" tokens to remove from the working skill list; removal wins over skills_add. Removing a plain name from a wildcard list emits an explicit \"!name\" exclusion.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "skills_include_local": {
+                      "description": "Include valid project-local skills discovered under .opencode/skills and .agents/skills in the current and ancestor project directories. Honored with OPENCODE_DISABLE_PROJECT_CONFIG.",
+                      "type": "boolean"
+                    },
+                    "mcps": {
+                      "description": "MCP servers granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\", \"!context7\"] or [\"context7\", \"gh_grep\"]). For Marketplace agents, explicitly overrides the package manifest MCP list as an owner grant without expanding core tools. Native opencode.json[c] rules still run after registration.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "prompt": {
                       "type": "string",
                       "minLength": 1
@@ -368,6 +400,38 @@
                       "variant": {
                         "type": "string"
                       },
+                      "skills": {
+                        "description": "Skills granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\"], [\"simplify\"], [\"*\", \"!deepwork\"], or []). For Marketplace agents, explicitly overrides the package manifest skill list as an owner grant. Native opencode.json[c] rules still run after registration.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "skills_add": {
+                        "description": "Skill names to add on top of the agent defaults (or manifest skills for Marketplace agents) and any base skills list. Removal and \"!name\" exclusions win over additions.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "skills_remove": {
+                        "description": "Skill names or \"!name\" tokens to remove from the working skill list; removal wins over skills_add. Removing a plain name from a wildcard list emits an explicit \"!name\" exclusion.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "skills_include_local": {
+                        "description": "Include valid project-local skills discovered under .opencode/skills and .agents/skills in the current and ancestor project directories. Honored with OPENCODE_DISABLE_PROJECT_CONFIG.",
+                        "type": "boolean"
+                      },
+                      "mcps": {
+                        "description": "MCP servers granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\", \"!context7\"] or [\"context7\", \"gh_grep\"]). For Marketplace agents, explicitly overrides the package manifest MCP list as an owner grant without expanding core tools. Native opencode.json[c] rules still run after registration.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
                       "prompt": {
                         "type": "string",
                         "minLength": 1
@@ -472,6 +536,38 @@
                 },
                 "variant": {
                   "type": "string"
+                },
+                "skills": {
+                  "description": "Skills granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\"], [\"simplify\"], [\"*\", \"!deepwork\"], or []). For Marketplace agents, explicitly overrides the package manifest skill list as an owner grant. Native opencode.json[c] rules still run after registration.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "skills_add": {
+                  "description": "Skill names to add on top of the agent defaults (or manifest skills for Marketplace agents) and any base skills list. Removal and \"!name\" exclusions win over additions.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "skills_remove": {
+                  "description": "Skill names or \"!name\" tokens to remove from the working skill list; removal wins over skills_add. Removing a plain name from a wildcard list emits an explicit \"!name\" exclusion.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "skills_include_local": {
+                  "description": "Include valid project-local skills discovered under .opencode/skills and .agents/skills in the current and ancestor project directories. Honored with OPENCODE_DISABLE_PROJECT_CONFIG.",
+                  "type": "boolean"
+                },
+                "mcps": {
+                  "description": "MCP servers granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\", \"!context7\"] or [\"context7\", \"gh_grep\"]). For Marketplace agents, explicitly overrides the package manifest MCP list as an owner grant without expanding core tools. Native opencode.json[c] rules still run after registration.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "prompt": {
                   "type": "string",
@@ -607,6 +703,38 @@
                       "variant": {
                         "type": "string"
                       },
+                      "skills": {
+                        "description": "Skills granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\"], [\"simplify\"], [\"*\", \"!deepwork\"], or []). For Marketplace agents, explicitly overrides the package manifest skill list as an owner grant. Native opencode.json[c] rules still run after registration.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "skills_add": {
+                        "description": "Skill names to add on top of the agent defaults (or manifest skills for Marketplace agents) and any base skills list. Removal and \"!name\" exclusions win over additions.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "skills_remove": {
+                        "description": "Skill names or \"!name\" tokens to remove from the working skill list; removal wins over skills_add. Removing a plain name from a wildcard list emits an explicit \"!name\" exclusion.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "skills_include_local": {
+                        "description": "Include valid project-local skills discovered under .opencode/skills and .agents/skills in the current and ancestor project directories. Honored with OPENCODE_DISABLE_PROJECT_CONFIG.",
+                        "type": "boolean"
+                      },
+                      "mcps": {
+                        "description": "MCP servers granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\", \"!context7\"] or [\"context7\", \"gh_grep\"]). For Marketplace agents, explicitly overrides the package manifest MCP list as an owner grant without expanding core tools. Native opencode.json[c] rules still run after registration.",
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
                       "prompt": {
                         "type": "string",
                         "minLength": 1
@@ -708,6 +836,38 @@
                 },
                 "variant": {
                   "type": "string"
+                },
+                "skills": {
+                  "description": "Skills granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\"], [\"simplify\"], [\"*\", \"!deepwork\"], or []). For Marketplace agents, explicitly overrides the package manifest skill list as an owner grant. Native opencode.json[c] rules still run after registration.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "skills_add": {
+                  "description": "Skill names to add on top of the agent defaults (or manifest skills for Marketplace agents) and any base skills list. Removal and \"!name\" exclusions win over additions.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "skills_remove": {
+                  "description": "Skill names or \"!name\" tokens to remove from the working skill list; removal wins over skills_add. Removing a plain name from a wildcard list emits an explicit \"!name\" exclusion.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "skills_include_local": {
+                  "description": "Include valid project-local skills discovered under .opencode/skills and .agents/skills in the current and ancestor project directories. Honored with OPENCODE_DISABLE_PROJECT_CONFIG.",
+                  "type": "boolean"
+                },
+                "mcps": {
+                  "description": "MCP servers granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\", \"!context7\"] or [\"context7\", \"gh_grep\"]). For Marketplace agents, explicitly overrides the package manifest MCP list as an owner grant without expanding core tools. Native opencode.json[c] rules still run after registration.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "prompt": {
                   "type": "string",
@@ -816,6 +976,38 @@
           },
           "variant": {
             "type": "string"
+          },
+          "skills": {
+            "description": "Skills granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\"], [\"simplify\"], [\"*\", \"!deepwork\"], or []). For Marketplace agents, explicitly overrides the package manifest skill list as an owner grant. Native opencode.json[c] rules still run after registration.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skills_add": {
+            "description": "Skill names to add on top of the agent defaults (or manifest skills for Marketplace agents) and any base skills list. Removal and \"!name\" exclusions win over additions.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skills_remove": {
+            "description": "Skill names or \"!name\" tokens to remove from the working skill list; removal wins over skills_add. Removing a plain name from a wildcard list emits an explicit \"!name\" exclusion.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skills_include_local": {
+            "description": "Include valid project-local skills discovered under .opencode/skills and .agents/skills in the current and ancestor project directories. Honored with OPENCODE_DISABLE_PROJECT_CONFIG.",
+            "type": "boolean"
+          },
+          "mcps": {
+            "description": "MCP servers granted to this agent at registration using the shared \"*\" / \"!name\" / \"!*\" syntax (e.g. [\"*\", \"!context7\"] or [\"context7\", \"gh_grep\"]). For Marketplace agents, explicitly overrides the package manifest MCP list as an owner grant without expanding core tools. Native opencode.json[c] rules still run after registration.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "prompt": {
             "type": "string",
