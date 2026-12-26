@@ -2,7 +2,7 @@
  * v2 compaction hook bridge (`ctx.session.hook("compaction")`).
  *
  * Coverage:
- * - phase reminders and deepwork goal pointers are stripped, but job
+ * - stale tags are stripped and the stable phase anchor is rebuilt. Job
  *   boards and untagged content survive to bridge running-job state into
  *   the summary
  * - read-only guarantees: `system` is never modified and `result` is
@@ -32,7 +32,7 @@ function makeCompactionEvent(
 ): V2SessionCompactionEvent {
   return {
     sessionID: 'ses_compact',
-    model: {},
+    model: { providerID: 'test', id: 'chat' },
     system: [{ type: 'text', text: 'HOST SYSTEM' }],
     tools: {},
     messages: messages as V2SessionCompactionEvent['messages'],
@@ -318,6 +318,24 @@ describe('createV2Setup compaction hook', () => {
     const ctx = {
       app: { name: 'opencode', version: 'v2-compaction-test' },
       options: {},
+      model: {
+        list: async () => ({
+          data: [
+            {
+              providerID: 'other',
+              id: 'chat',
+              settings: { compaction: { type: 'native' } },
+            },
+            {
+              providerID: 'test',
+              id: 'chat',
+              variants: [
+                { id: 'replace', settings: { compaction: { type: 'native' } } },
+              ],
+            },
+          ],
+        }),
+      },
       location: {
         directory: projectDir,
         project: {
@@ -392,6 +410,161 @@ describe('createV2Setup compaction hook', () => {
     },
     20_000,
   );
+
+  test('the first summary reuses the primary phase prefix after an agent switch', async () => {
+    const { ctx, getContextCb, getCompactionCb } = makeCtx();
+    ctx.session.context = async () => [
+      { id: 'u1', type: 'user', text: 'first' },
+      { type: 'agent-switched', previous: 'orchestrator', agent: 'build' },
+      { id: 'u2', type: 'user', text: 'second' },
+    ];
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      // The host builds each request from storage, without injected parts.
+      const request = () => ({
+        ...makeCompactionEvent([
+          {
+            id: 'u1',
+            role: 'user',
+            content: [{ type: 'text', text: 'first' }],
+          },
+          {
+            id: 'u2',
+            role: 'user',
+            content: [{ type: 'text', text: 'second' }],
+          },
+        ]),
+        agent: 'build',
+      });
+      const primary = request();
+      const summary = request();
+      const context = getContextCb();
+      const compact = getCompactionCb();
+      if (!context || !compact) throw new Error('missing session hook');
+      await context(primary);
+      expect(primary.messages[0].content).toHaveLength(2);
+      await compact(summary);
+      expect(summary.messages[0].content).toEqual(primary.messages[0].content);
+      expect(summary.messages[1].content).toHaveLength(1);
+      await compact(summary);
+      expect(summary.messages[0].content).toEqual(primary.messages[0].content);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  async function disablePhaseReminder() {
+    await Bun.write(
+      path.join(configDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        companion: { enabled: false },
+        disabled_hooks: ['phase-reminder'],
+      }),
+    );
+  }
+
+  test('native replacement can replay untagged user text without persisting a reminder', async () => {
+    const { ctx, getContextCb, getCompactionCb } = makeCtx();
+    const text = { type: 'text', text: 'first' };
+    const request = (content: unknown[]) =>
+      makeCompactionEvent([{ id: 'u1', role: 'user', content }], {
+        agent: 'orchestrator',
+        model: { providerID: 'test', id: 'chat', variant: 'replace' },
+      });
+    const cleanup = await createV2Setup()(ctx);
+    let replay: Array<{ type: string; text: unknown }>;
+    try {
+      const context = getContextCb();
+      const compact = getCompactionCb();
+      if (!context || !compact) throw new Error('missing session hook');
+      const primary = request([text]);
+      await context(primary);
+      expect(primary.messages[0].content).toHaveLength(2);
+      const native = request([...primary.messages[0].content]);
+      await compact(native);
+      // Responses can return every input_text part without Slim's metadata.
+      replay = native.messages[0].content.map((part) => ({
+        type: 'text',
+        text: part.text,
+      }));
+      const enabled = request([...replay]);
+      await context(enabled);
+      expect(enabled.messages[0].content).toEqual(primary.messages[0].content);
+    } finally {
+      await cleanup();
+    }
+
+    await disablePhaseReminder();
+    const disabled = makeCtx();
+    const dispose = await createV2Setup()(disabled.ctx);
+    try {
+      const context = disabled.getContextCb();
+      if (!context) throw new Error('missing session hook');
+      const next = request(replay);
+      await context(next);
+      expect(next.messages[0].content).toEqual([text]);
+    } finally {
+      await dispose();
+    }
+  });
+
+  test('only a known summary request can restore the phase anchor', async () => {
+    const { ctx, getCompactionCb } = makeCtx();
+    const model = { providerID: 'test', id: 'chat' };
+    const settings = { compaction: { type: 'native' } };
+    const variants = [
+      { id: 'inherit', settings: {} },
+      { id: 'text', settings: { compaction: { type: 'summary' } } },
+    ];
+    let available = true;
+    const cleanup = await createV2Setup()({
+      ...ctx,
+      model: {
+        list: async () => ({
+          data: available ? [{ ...model, settings, variants }] : [],
+        }),
+      },
+    });
+    try {
+      const compact = getCompactionCb();
+      if (!compact) throw new Error('missing compaction hook');
+      const content = async (variant: string, result?: unknown) => {
+        const event = makeCompactionEvent(
+          [{ role: 'user', content: [{ type: 'text', text: 'first' }] }],
+          { agent: 'orchestrator', model: { ...model, variant }, result },
+        );
+        await compact(event);
+        return event.messages[0].content;
+      };
+      expect(await content('default')).toHaveLength(1);
+      expect(await content('inherit')).toHaveLength(1);
+      expect(await content('missing')).toHaveLength(1);
+      expect(await content('text')).toHaveLength(2);
+      expect(await content('text', { summary: 'done' })).toHaveLength(1);
+      available = false;
+      expect(await content('text')).toHaveLength(1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('a disabled phase reminder stays off for orchestrator summaries', async () => {
+    await disablePhaseReminder();
+    const { ctx, getCompactionCb } = makeCtx();
+    const cleanup = await createV2Setup()(ctx);
+    try {
+      const event = makeCompactionEvent(
+        [{ role: 'user', content: [{ type: 'text', text: 'first' }] }],
+        { agent: 'orchestrator' },
+      );
+      await getCompactionCb()?.(event);
+      expect(event.messages[0].content).toEqual([
+        { type: 'text', text: 'first' },
+      ]);
+    } finally {
+      await cleanup();
+    }
+  });
 
   test('registers the compaction hook; the registered callback keeps the board', async () => {
     const { ctx, hooks, getCompactionCb, getContextCb } = makeCtx();
