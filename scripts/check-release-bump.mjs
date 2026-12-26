@@ -5,6 +5,27 @@ import { pathToFileURL } from 'node:url';
 const BREAKING_HEADER_RE = /^[a-zA-Z0-9_-]+(?:\([^)]+\))?!:/;
 const BREAKING_FOOTER_RE = /^BREAKING[ -]CHANGE:/m;
 const SEMVER_CORE_RE = /^v?(\d+)\.(\d+)\.(\d+)(-.+)?$/;
+const STABLE_RELEASE_TAG_RE = /^v\d+\.\d+\.\d+$/;
+const VERSION_FILES = [
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+];
+
+/**
+ * Pick the first stable `vX.Y.Z` tag (excluding prerelease tags like
+ * `v4.0.0-beta.0`) from a version-descending tag list.
+ *
+ * @param {readonly string[]} tags
+ * @returns {string | null}
+ */
+export function selectLatestStableTag(tags) {
+  for (const tag of tags) {
+    const trimmed = tag.trim();
+    if (STABLE_RELEASE_TAG_RE.test(trimmed)) return trimmed;
+  }
+  return null;
+}
 
 /**
  * Classify a semver transition from `previousVersion` to `nextVersion`.
@@ -129,15 +150,37 @@ export function checkReleaseBump({
   };
 }
 
-function latestReleaseTag() {
+function latestStableReleaseTag() {
   try {
-    return execFileSync(
+    const raw = execFileSync(
       'git',
-      ['describe', '--tags', '--abbrev=0', '--match', 'v*'],
+      ['tag', '--merged', 'HEAD', '--sort=-v:refname', 'v*'],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-    ).trim();
+    );
+    return selectLatestStableTag(raw.split(/\r?\n/));
   } catch {
     return null;
+  }
+}
+
+function restoreTrackedVersionFiles() {
+  try {
+    const dirty = execFileSync(
+      'git',
+      ['diff', '--name-only', '--', ...VERSION_FILES],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+      .split(/\r?\n/)
+      .map((file) => file.trim())
+      .filter(Boolean);
+    if (dirty.length > 0) {
+      execFileSync('git', ['checkout', '--', ...dirty], {
+        stdio: ['ignore', 'ignore', 'ignore'],
+      });
+    }
+    return dirty;
+  } catch {
+    return [];
   }
 }
 
@@ -159,6 +202,7 @@ function readPackageVersion() {
 function main() {
   const bumpArg = process.argv.find((arg) => arg.startsWith('--bump='));
   const rawBump = bumpArg ? bumpArg.slice('--bump='.length) : 'patch';
+  const restoreOnFail = process.argv.includes('--restore-version-files');
   if (
     rawBump !== 'auto' &&
     rawBump !== 'patch' &&
@@ -171,7 +215,7 @@ function main() {
     process.exit(2);
   }
 
-  const sinceTag = latestReleaseTag();
+  const sinceTag = latestStableReleaseTag();
   let bump = rawBump;
   if (rawBump === 'auto') {
     const detected = sinceTag
@@ -194,6 +238,14 @@ function main() {
 
   if (!result.ok) {
     console.error(result.error);
+    if (restoreOnFail) {
+      const restored = restoreTrackedVersionFiles();
+      if (restored.length > 0) {
+        console.error(
+          `Restored ${restored.join(', ')} so the working tree stays clean for a minor/major retry.`,
+        );
+      }
+    }
     process.exit(1);
   }
   if (result.warning) {
