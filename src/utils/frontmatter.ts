@@ -1,4 +1,8 @@
-export const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+// The closing delimiter must be a whole line (`---` plus optional trailing
+// spaces/tabs): a line that merely starts with `---`, such as `----` or
+// `---foo`, is content, not the end of the block.
+export const FRONTMATTER_PATTERN =
+  /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 /**
  * Parse `---` delimited frontmatter from a string.
