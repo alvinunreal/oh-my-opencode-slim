@@ -16,8 +16,6 @@ opencode auth login
 opencode models
 ```
 
-On OpenCode v2, use `opencode models` instead.
-
 ## Switch at Runtime
 
 If both presets are already in your config, type `/preset openai` inside
