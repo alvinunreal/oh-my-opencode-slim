@@ -151,37 +151,29 @@ export function checkReleaseBump({
 }
 
 function latestStableReleaseTag() {
-  try {
-    const raw = execFileSync(
-      'git',
-      ['tag', '--merged', 'HEAD', '--sort=-v:refname', 'v*'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-    );
-    return selectLatestStableTag(raw.split(/\r?\n/));
-  } catch {
-    return null;
-  }
+  const raw = execFileSync(
+    'git',
+    ['tag', '--merged', 'HEAD', '--sort=-v:refname', 'v*'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  return selectLatestStableTag(raw.split(/\r?\n/));
 }
 
 function restoreTrackedVersionFiles() {
-  try {
-    const dirty = execFileSync(
-      'git',
-      ['diff', '--name-only', '--', ...VERSION_FILES],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-    )
-      .split(/\r?\n/)
-      .map((file) => file.trim())
-      .filter(Boolean);
-    if (dirty.length > 0) {
-      execFileSync('git', ['checkout', '--', ...dirty], {
-        stdio: ['ignore', 'ignore', 'ignore'],
-      });
-    }
-    return dirty;
-  } catch {
-    return [];
+  const dirty = execFileSync(
+    'git',
+    ['diff', '--name-only', '--', ...VERSION_FILES],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+    .split(/\r?\n/)
+    .map((file) => file.trim())
+    .filter(Boolean);
+  if (dirty.length > 0) {
+    execFileSync('git', ['checkout', '--', ...dirty], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
   }
+  return dirty;
 }
 
 function readCommitsSince(tag) {
@@ -239,10 +231,17 @@ function main() {
   if (!result.ok) {
     console.error(result.error);
     if (restoreOnFail) {
-      const restored = restoreTrackedVersionFiles();
-      if (restored.length > 0) {
+      try {
+        const restored = restoreTrackedVersionFiles();
+        if (restored.length > 0) {
+          console.error(
+            `Restored ${restored.join(', ')} so the working tree stays clean for a minor/major retry.`,
+          );
+        }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
         console.error(
-          `Restored ${restored.join(', ')} so the working tree stays clean for a minor/major retry.`,
+          `Failed to restore version files automatically (${detail}). Run \`git checkout -- package.json\` before retrying.`,
         );
       }
     }
