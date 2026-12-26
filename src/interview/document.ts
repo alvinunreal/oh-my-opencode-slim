@@ -571,7 +571,10 @@ function updateInterviewStatus(
   const updatedFrontmatter = status
     ? statusLine.test(frontmatter)
       ? frontmatter.replace(statusLine, `status: ${status}$1`)
-      : frontmatter.replace(/(\r?\n)---(\r?\n)?$/, `$1status: ${status}$1---$2`)
+      : frontmatter.replace(
+          /(\r?\n)---([ \t]*(?:\r?\n)?)$/,
+          `$1status: ${status}$1---$2`,
+        )
     : frontmatter.replace(statusLine, '');
   return `${updatedFrontmatter}${document.slice(frontmatter.length)}`;
 }

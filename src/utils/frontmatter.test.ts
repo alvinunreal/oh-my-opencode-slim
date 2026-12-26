@@ -52,4 +52,28 @@ describe('parseFrontmatter', () => {
     const input = '\uFEFF---\r\nkey: value\r\n---\r\nbody';
     expect(parseFrontmatter(input)).toEqual({ key: 'value' });
   });
+
+  it('does not treat a line starting with --- as the closing delimiter', () => {
+    const input =
+      '---\nkey: value\n---not-a-delimiter\nother: thing\n---\nbody';
+    expect(parseFrontmatter(input)).toEqual({
+      key: 'value',
+      other: 'thing',
+    });
+  });
+
+  it('returns null when the only candidate closing line is ----', () => {
+    expect(parseFrontmatter('---\nkey: value\n----\nbody')).toBeNull();
+  });
+
+  it('accepts trailing spaces on the closing delimiter line', () => {
+    const input = '---\nkey: value\n---  \nbody';
+    expect(parseFrontmatter(input)).toEqual({ key: 'value' });
+  });
+
+  it('accepts a closing delimiter at end of input', () => {
+    expect(parseFrontmatter('---\nkey: value\n---')).toEqual({
+      key: 'value',
+    });
+  });
 });
