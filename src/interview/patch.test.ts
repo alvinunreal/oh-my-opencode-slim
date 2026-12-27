@@ -105,6 +105,38 @@ describe('applyUnifiedDiff', () => {
     });
   });
 
+  test('treats a trailing empty line as blank context when the header counts require it', () => {
+    // The blank context line after `alpha` is emitted empty (not ' '),
+    // followed by the patch's final newline. Header counts (-1,2 +1,2)
+    // are short by one on both sides without it, so the excess empty
+    // line is context: only the `alpha` that is actually followed by a
+    // blank line may be rewritten.
+    const patch = ['@@ -1,2 +1,2 @@', '-alpha', '+beta', '', ''].join('\n');
+    expect(applyUnifiedDiff('alpha\nx\nalpha\n\nkeep', patch)).toEqual({
+      ok: true,
+      text: 'alpha\nx\nbeta\n\nkeep',
+    });
+    // And when no `alpha` is followed by a blank line, the stated context
+    // does not match anywhere, so the patch must not apply at all.
+    expect(applyUnifiedDiff('alpha\nx', patch).ok).toBe(false);
+  });
+
+  test('keeps a trailing empty line as a separator when the header counts are satisfied', () => {
+    const patch = [
+      '@@ -1,1 +1,1 @@',
+      '-alpha',
+      '+beta',
+      '',
+      '@@ -3,1 +3,1 @@',
+      '-gamma',
+      '+delta',
+    ].join('\n');
+    expect(applyUnifiedDiff('alpha\nx\ngamma', patch)).toEqual({
+      ok: true,
+      text: 'beta\nx\ndelta',
+    });
+  });
+
   test('applies an LF patch to a CRLF source', () => {
     const patch = [
       '@@ -1,4 +1,4 @@',
