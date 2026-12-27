@@ -881,6 +881,33 @@ describe('registerUpdateNotice', () => {
     expect(fetched).toBe(0);
   });
 
+  test('independent UIs and unusable registrations leave a live badge alone', async () => {
+    const root = makeTempRoot();
+    const moduleUrl = writeInstall(path.join(root, 'running'), '3.0.4');
+    const first = makeSlotContext();
+    const second = makeSlotContext();
+    const options = outdatedOptions(moduleUrl);
+    const stops: Array<() => void> = [];
+    try {
+      stops.push(registerUpdateNotice(first.context, options));
+      await waitFor(() => first.claims.length === 1);
+      stops.push(registerUpdateNotice({}, options));
+      stops.push(
+        registerUpdateNotice(first.context, {
+          ...options,
+          renderBadge: undefined,
+        }),
+      );
+      stops.push(registerUpdateNotice(second.context, options));
+      await waitFor(() => second.claims.length === 1);
+      expect(first.claims[0]?.stopCalls).toBe(0);
+      expect(second.claims[0]?.stopCalls).toBe(0);
+    } finally {
+      for (const stop of stops) stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('registering twice against the same slot leaves exactly one active badge', async () => {
     const root = makeTempRoot();
     const { context, claims } = makeSlotContext();
@@ -895,7 +922,10 @@ describe('registerUpdateNotice', () => {
 
       // Re-setup without disposing the first registration: the module-level
       // guard must retire the first claim before the second one is made.
-      disposeSecond = registerUpdateNotice(context, outdatedOptions(moduleUrl));
+      disposeSecond = registerUpdateNotice(
+        { ...context },
+        outdatedOptions(moduleUrl),
+      );
       await waitFor(() => claims.length === 2);
 
       expect(claims[0]?.stopCalls).toBe(1);
@@ -920,7 +950,10 @@ describe('registerUpdateNotice', () => {
     try {
       disposeFirst = registerUpdateNotice(context, outdatedOptions(moduleUrl));
       await waitFor(() => claims.length === 1);
-      disposeSecond = registerUpdateNotice(context, outdatedOptions(moduleUrl));
+      disposeSecond = registerUpdateNotice(
+        { ...context },
+        outdatedOptions(moduleUrl),
+      );
       await waitFor(() => claims.length === 2);
 
       disposeSecond();

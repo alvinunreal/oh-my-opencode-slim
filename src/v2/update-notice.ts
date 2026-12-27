@@ -336,14 +336,9 @@ function resolveMutedColor(theme?: UpdateNoticeTheme): unknown {
   return text?.muted ?? text?.subdued ?? text?.default;
 }
 
-/**
- * The disposer of the currently active registration, if any. `setup` may run
- * twice (re-setup/reconnect) without the first disposer having run, and the
- * slot API has no key/id to dedupe claims by, so the module itself must
- * retire the previous registration before scheduling a new one — otherwise
- * two identical badges stack in the sidebar footer.
- */
-let activeUpdateNoticeDisposer: (() => void) | undefined;
+// Repeated setup can wrap the same UI in a fresh context. Each UI owns
+// its own footer slot and must only retire its own previous registration.
+const activeBadges = new WeakMap<object, () => void>();
 
 /**
  * Wire the notice into a v2 TUI plugin. Returns a disposer, so `setup` can
@@ -354,18 +349,15 @@ export function registerUpdateNotice(
   context: unknown,
   options: UpdateNoticeOptions = {},
 ): () => void {
-  if (activeUpdateNoticeDisposer !== undefined) {
-    try {
-      activeUpdateNoticeDisposer();
-    } catch {
-      // Retiring the previous registration is best-effort; the new one
-      // must still be scheduled.
-    }
-  }
-
   const ctx = (context ?? {}) as UpdateNoticeContext;
+  const owner =
+    typeof ctx.ui?.slot === 'function' &&
+    typeof options.renderBadge === 'function'
+      ? ctx.ui
+      : undefined;
+  if (owner) activeBadges.get(owner)?.();
+
   let disposed = false;
-  let started = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopBadge: (() => void) | undefined;
 
@@ -400,16 +392,6 @@ export function registerUpdateNotice(
       return false;
     }
     try {
-      // Belt and braces: never overwrite a live claim without retiring it
-      // first, even within a single registration.
-      if (stopBadge !== undefined) {
-        try {
-          stopBadge();
-        } catch {
-          // Teardown is best-effort; the host may already be gone.
-        }
-        stopBadge = undefined;
-      }
       const stop = slot.call(ui, {
         append: UPDATE_BADGE_SLOT,
         render: () =>
@@ -430,8 +412,7 @@ export function registerUpdateNotice(
   };
 
   const run = async (): Promise<void> => {
-    if (started) return;
-    started = true;
+    if (disposed) return;
     try {
       const check = await checkForUpdate(ctx, options);
       if (disposed) return;
@@ -446,7 +427,7 @@ export function registerUpdateNotice(
         return;
       }
       showToast(check);
-      registerBadge(check);
+      if (!disposed) registerBadge(check);
       log(`[v2][tui] update available: ${check.installed} -> ${check.notify}`);
     } catch {
       // A failed check is not news: the sidebar must outlive it.
@@ -464,11 +445,8 @@ export function registerUpdateNotice(
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    // Clear the module pointer only if it still points to this registration:
-    // a stale disposer called after re-registration must not kill the new one.
-    if (activeUpdateNoticeDisposer === dispose) {
-      activeUpdateNoticeDisposer = undefined;
-    }
+    if (owner && activeBadges.get(owner) === dispose)
+      activeBadges.delete(owner);
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
@@ -483,6 +461,6 @@ export function registerUpdateNotice(
     }
   };
 
-  activeUpdateNoticeDisposer = dispose;
+  if (owner) activeBadges.set(owner, dispose);
   return dispose;
 }
