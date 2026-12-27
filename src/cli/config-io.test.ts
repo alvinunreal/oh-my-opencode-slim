@@ -71,14 +71,14 @@ describe('config-io', () => {
     mock.restore();
   });
 
-  function writePackageJson(dir: string, version?: string): void {
+  function writePackageJson(dir: string, version?: string, bom = false): void {
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, 'package.json'),
-      JSON.stringify({
+      `${bom ? '\uFEFF' : ''}${JSON.stringify({
         name: 'oh-my-opencode-slim',
         ...(version ? { version } : {}),
-      }),
+      })}`,
     );
   }
 
@@ -1023,6 +1023,31 @@ describe('config-io', () => {
     ]);
   });
 
+  test('addPluginToOpenCodeConfig pins the version when package.json starts with a BOM', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    const packageRoot = join(
+      tmpDir,
+      'bunx-1000-oh-my-opencode-slim@beta',
+      'node_modules',
+      'oh-my-opencode-slim',
+    );
+    paths.ensureConfigDir();
+    writeFileSync(configPath, JSON.stringify({ plugin: [] }));
+    writePackageJson(packageRoot, '1.2.3', true);
+    process.argv[1] = join(packageRoot, 'dist', 'cli', 'index.js');
+
+    const result = await addPluginToOpenCodeConfig();
+
+    expect(result.success).toBe(true);
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([
+      {
+        package: 'oh-my-opencode-slim@1.2.3',
+        options: { __ohMyOpencodeSlimManagedByInstaller: true },
+      },
+    ]);
+  });
+
   test('addPluginToOpenCodeConfig stores local repo path for local dev paths', async () => {
     const configPath = join(tmpDir, 'opencode', 'opencode.json');
     const packageRoot = join(tmpDir, 'repo');
@@ -1061,6 +1086,26 @@ describe('config-io', () => {
     const localCliPath = join(packageRoot, 'dist', 'cli', 'index.js');
     paths.ensureConfigDir();
     writePackageJson(packageRoot);
+    writeFileSync(
+      configPath,
+      JSON.stringify({ plugin: ['other', packageRoot] }),
+    );
+    process.argv[1] = localCliPath;
+
+    const result = await addPluginToOpenCodeConfig();
+
+    expect(result.success).toBe(true);
+    const saved = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(saved.plugins).toEqual([packageRoot]);
+    expect(saved.plugin).toEqual(['other']);
+  });
+
+  test('addPluginToOpenCodeConfig deduplicates local entries when package.json starts with a BOM', async () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    const packageRoot = join(tmpDir, 'repo');
+    const localCliPath = join(packageRoot, 'dist', 'cli', 'index.js');
+    paths.ensureConfigDir();
+    writePackageJson(packageRoot, undefined, true);
     writeFileSync(
       configPath,
       JSON.stringify({ plugin: ['other', packageRoot] }),
@@ -1229,6 +1274,16 @@ describe('config-io', () => {
     const packageRoot = join(tmpDir, 'repo');
     paths.ensureConfigDir();
     writePackageJson(packageRoot);
+    writeFileSync(configPath, JSON.stringify({ plugin: [packageRoot] }));
+
+    expect(isPluginConfigured()).toBe(true);
+  });
+
+  test('detectCurrentConfig treats local entries as installed when package.json starts with a BOM', () => {
+    const configPath = join(tmpDir, 'opencode', 'opencode.json');
+    const packageRoot = join(tmpDir, 'repo');
+    paths.ensureConfigDir();
+    writePackageJson(packageRoot, undefined, true);
     writeFileSync(configPath, JSON.stringify({ plugin: [packageRoot] }));
 
     expect(isPluginConfigured()).toBe(true);
