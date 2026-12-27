@@ -44,7 +44,7 @@ export function deepMerge<T extends Record<string, unknown>>(
  * and agent maps are user-controlled, so every dynamic-key write goes through
  * this helper.
  */
-function defineOwn<T>(target: T, key: string, value: unknown): void {
+export function defineOwn<T>(target: T, key: string, value: unknown): void {
   Object.defineProperty(target, key, {
     value,
     writable: true,
@@ -93,7 +93,7 @@ export function mergeAgentOverrides(
     if (entry) {
       const updatedEntry = { ...entry };
       delete updatedEntry.model;
-      merged[name] = updatedEntry;
+      defineOwn(merged, name, updatedEntry);
     }
   }
   return merged;
@@ -415,7 +415,7 @@ export function resolvePresetDefinition(
 export function resolvePresets(presets: PresetMap): ResolvedPresetMap {
   const resolved: ResolvedPresetMap = {};
   for (const name of Object.keys(presets)) {
-    resolved[name] = resolvePreset(name, presets);
+    defineOwn(resolved, name, resolvePreset(name, presets));
   }
   return resolved;
 }

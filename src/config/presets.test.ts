@@ -561,6 +561,20 @@ describe('preset inheritance', () => {
     ).toThrow(new PresetResolutionError('cycle', ['a', 'b', 'a']).message);
   });
 
+  test('resolvePresets keeps an own __proto__ preset as an own entry', () => {
+    const presets = JSON.parse(
+      '{"__proto__":{"oracle":{"model":"provider/proto"}},' +
+        '"clean":{"oracle":{"model":"provider/clean"}}}',
+    );
+    const resolved = resolvePresets(presets);
+    expect(Object.hasOwn(resolved, '__proto__')).toBe(true);
+    expect(Object.keys(resolved).sort()).toEqual(['__proto__', 'clean']);
+    expect(
+      Object.getOwnPropertyDescriptor(resolved, '__proto__')?.value,
+    ).toEqual({ oracle: { model: 'provider/proto' } });
+    expect(Object.getPrototypeOf(resolved)).toBe(Object.prototype);
+  });
+
   test('resolves a project preset extending a user preset', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'preset-layers-'));
     const userDir = path.join(tempDir, 'user', 'opencode');
