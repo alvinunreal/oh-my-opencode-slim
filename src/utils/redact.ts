@@ -73,10 +73,15 @@ const REDACTION_RULES: RedactionRule[] = [
   // userinfo), and a raw @ inside the password must not end the match:
   // URL parsing splits userinfo at the LAST @, so the password group
   // extends lazily across @ until what follows looks like a host at a
-  // boundary (not followed by a host character or another @).
+  // boundary (not followed by a host character or another @). Host
+  // labels are Unicode letters/numbers (IDN hostnames may start with a
+  // non-ASCII label), and the boundary also rejects a following dot:
+  // otherwise the lookahead backtracks to the first label of dotted
+  // text after an embedded @ (p@ss.word-secret@host) and only the
+  // password fragment before that @ gets masked.
   {
     pattern:
-      /[a-z][a-z0-9+.-]*:\/\/(?!(?:localhost|[\da-z-]+(?:\.[\da-z-]+)+|\[[\da-f:.]+\]):\d{1,5}[/?#])[^\s:@/]*:([^\s]+?)@(?=(?:\[[\da-f:.]+\]|[\da-z-]+(?:\.[\da-z-]+)*)(?![\da-z@-]))/gi,
+      /[a-z][a-z0-9+.-]*:\/\/(?!(?:localhost|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+|\[[\da-f:.]+\]):\d{1,5}[/?#])[^\s:@/]*:([^\s]+?)@(?=(?:\[[\da-f:.]+\]|[\p{L}\p{N}\p{Extended_Pictographic}-]+(?:\.[\p{L}\p{N}\p{Extended_Pictographic}-]*)*)(?![\p{L}\p{N}@.-]))/giu,
     replace: (match, groups) =>
       groups.length === 0 || groups[0].length === 0
         ? maskWhole(match)

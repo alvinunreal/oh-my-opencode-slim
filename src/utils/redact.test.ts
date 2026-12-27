@@ -155,6 +155,28 @@ describe('redactSecretsForLog', () => {
     // at the first @ when what follows is host + path (/@me is path).
     const pathAt = 'https://user:pa/ss@example.com/@me';
     expect(redactSecretsForLog(pathAt)).toBe('https://user:…@example.com/@me');
+    // Unicode (IDN) hostnames: a host starting with a non-ASCII label
+    // must not leave the whole password visible.
+    for (const host of ['例子.com', 'münchen.de']) {
+      const url = `https://user:hunter2secret@${host}/path`;
+      const out = redactSecretsForLog(url);
+      expect(out).not.toContain('hunter2secret');
+      expect(out).toContain(`@${host}/path`);
+    }
+    // An embedded @ followed by dotted text is still password, not a
+    // host: masking must not stop at the first label after that @.
+    const dottedAt =
+      'postgres://deploy:p@ss.word-secret@db.internal.io:5432/app';
+    const dottedOut = redactSecretsForLog(dottedAt);
+    expect(dottedOut).not.toContain('ss.word-secret');
+    expect(dottedOut).toContain('postgres://deploy:');
+    expect(dottedOut).toContain('@db.internal.io:5432/app');
+    // A trailing-dot (FQDN) host still masks, and a Unicode host:port
+    // URL with @ in the path is still not credentials.
+    const fqdn = 'https://user:hunter2secret@example.com./path';
+    expect(redactSecretsForLog(fqdn)).not.toContain('hunter2secret');
+    const unicodePort = 'https://例子.com:8080/@user/profile';
+    expect(redactSecretsForLog(unicodePort)).toBe(unicodePort);
   });
 
   test('masks Bearer credentials containing ~ (RFC 6750 b64token)', () => {
