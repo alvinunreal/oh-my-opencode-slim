@@ -58,7 +58,7 @@ const REDACTION_RULES: RedactionRule[] = [
   // Scheme names are case-insensitive (RFC 9110 §11.1); lowercase
   // spellings are common in HTTP/2-normalized header logs.
   {
-    pattern: /\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._+/=-]{8,}/gi,
+    pattern: /\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
     replace: (match) => {
       const split = match.match(/^(\S+)(\s+)([\s\S]+)$/);
       if (!split) return maskWhole(match);
@@ -69,9 +69,14 @@ const REDACTION_RULES: RedactionRule[] = [
   // fragment (e.g. localhost:5173/@vite/client). Skip via lookahead so a
   // nested URL can still match. Otherwise mask even malformed passwords
   // containing raw / ? #, including ambiguous single-label user names.
+  // The user name may be empty (https://:password@host is valid
+  // userinfo), and a raw @ inside the password must not end the match:
+  // URL parsing splits userinfo at the LAST @, so the password group
+  // extends lazily across @ until what follows looks like a host at a
+  // boundary (not followed by a host character or another @).
   {
     pattern:
-      /[a-z][a-z0-9+.-]*:\/\/(?!(?:localhost|[\da-z-]+(?:\.[\da-z-]+)+|\[[\da-f:.]+\]):\d{1,5}[/?#])[^\s:@/]+:([^@\s]+)@/gi,
+      /[a-z][a-z0-9+.-]*:\/\/(?!(?:localhost|[\da-z-]+(?:\.[\da-z-]+)+|\[[\da-f:.]+\]):\d{1,5}[/?#])[^\s:@/]*:([^\s]+?)@(?=(?:\[[\da-f:.]+\]|[\da-z-]+(?:\.[\da-z-]+)*)(?![\da-z@-]))/gi,
     replace: (match, groups) =>
       groups.length === 0 || groups[0].length === 0
         ? maskWhole(match)
