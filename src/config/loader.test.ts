@@ -1351,6 +1351,58 @@ describe('onWarning callback', () => {
     expect(config.agents?.oracle?.model).toBe('root');
   });
 
+  test('missing preset named like an Object.prototype member still warns', () => {
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        preset: 'constructor',
+        presets: { other: { oracle: { model: 'other' } } },
+        agents: { oracle: { model: 'root' } },
+      }),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      silent: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.kind).toBe('missing-preset');
+    expect(warnings[0]?.message).toContain('Preset "constructor" not found');
+    expect(config.agents?.oracle?.model).toBe('root');
+  });
+
+  test('selecting __proto__ warns as missing instead of resolving the prototype', () => {
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      '{"preset":"__proto__",' +
+        '"presets":{"__proto__":{"oracle":{"model":"provider/proto"}}},' +
+        '"agents":{"oracle":{"model":"root"}}}',
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      silent: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    // `__proto__` is a reserved preset name (the schema record drops it), so
+    // selecting it is a missing preset and must say so — before the
+    // own-property read it resolved through Object.prototype and the root
+    // model silently won with no warning at all.
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.kind).toBe('missing-preset');
+    expect(warnings[0]?.message).toContain('Preset "__proto__" not found');
+    expect(config.agents?.oracle?.model).toBe('root');
+  });
+
   test('silent: true on missing preset still calls onWarning but not console.warn', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
@@ -3892,14 +3944,14 @@ describe('removed config keys', () => {
   });
 });
 
-describe('removed skills and mcps selector keys', () => {
-  const RUNTIME = 'loader-removed-skill-mcp-keys';
+describe('per-agent skill/mcp selectors and retired global switches', () => {
+  const RUNTIME = 'loader-skill-mcp-keys';
   let tempDir: string;
   let originalEnv: typeof process.env;
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'loader-removed-selectors-'),
+      path.join(os.tmpdir(), 'loader-skill-mcp-selectors-'),
     );
     originalEnv = { ...process.env };
     delete process.env.OPENCODE_CONFIG_DIR;
@@ -3930,30 +3982,30 @@ describe('removed skills and mcps selector keys', () => {
       silent: true,
       onWarning: (warning) => warnings.push(warning),
     });
-    return { config, warnings };
+    return { config, warnings, projectDir };
   }
 
   function expectRemoved(
     warnings: ConfigLoadWarning[],
-    path: string,
+    keyPath: string,
     guidance: string,
   ) {
     const warning = warnings.find(
-      (w) => w.kind === 'removed-key' && w.message.includes(path),
+      (w) => w.kind === 'removed-key' && w.message.includes(keyPath),
     );
     expect(warning).toBeDefined();
     expect(warning?.message).toContain(guidance);
   }
 
-  const selectorFields: Array<[string, unknown, string]> = [
-    ['skills', ['codemap'], 'action "skill"'],
-    ['skills_add', ['simplify'], 'action "skill"'],
-    ['skills_remove', ['codemap'], 'action "skill"'],
-    ['skills_include_local', true, 'action "skill"'],
-    ['mcps', ['context7'], '<server>_*'],
+  const selectorFields: Array<[string, unknown]> = [
+    ['skills', ['codemap']],
+    ['skills_add', ['simplify']],
+    ['skills_remove', ['codemap']],
+    ['skills_include_local', true],
+    ['mcps', ['*', '!render']],
   ];
 
-  test('root disabled_skills and disabled_mcps warn with native guidance', () => {
+  test('root disabled_skills and disabled_mcps still warn with native guidance', () => {
     const { config, warnings } = load({
       disabled_skills: ['reflect'],
       disabled_mcps: ['context7'],
@@ -3968,8 +4020,8 @@ describe('removed skills and mcps selector keys', () => {
     expectRemoved(warnings, 'disabled_mcps', 'mcp.use policy');
   });
 
-  for (const [field, value, guidance] of selectorFields) {
-    test(`drops root agents.*.${field} with its concrete path and native guidance`, () => {
+  for (const [field, value] of selectorFields) {
+    test(`preserves root agents.*.${field} without warnings`, () => {
       const { config, warnings } = load({
         agents: {
           oracle: { model: 'test/oracle', [field]: value },
@@ -3977,14 +4029,15 @@ describe('removed skills and mcps selector keys', () => {
         },
       });
 
-      expect(config.agents?.oracle?.model).toBe('test/oracle');
-      expect(config.agents?.fixer?.model).toBe('test/fixer');
-      expect(Object.hasOwn(config.agents?.oracle ?? {}, field)).toBe(false);
-      expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
-      expectRemoved(warnings, `agents.oracle.${field}`, guidance);
+      expect(config.agents?.oracle).toEqual({
+        model: 'test/oracle',
+        [field]: value,
+      });
+      expect(config.agents?.fixer).toEqual({ model: 'test/fixer' });
+      expect(warnings).toEqual([]);
     });
 
-    test(`drops flat preset agent.${field} with its concrete path and native guidance`, () => {
+    test(`preserves flat preset agent.${field} without warnings`, () => {
       const { config, warnings } = load({
         preset: 'mine',
         presets: {
@@ -3997,12 +4050,12 @@ describe('removed skills and mcps selector keys', () => {
 
       expect(config.presets?.mine?.explorer).toEqual({
         model: 'test/explorer',
+        [field]: value,
       });
-      expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
-      expectRemoved(warnings, `presets.mine.explorer.${field}`, guidance);
+      expect(warnings).toEqual([]);
     });
 
-    test(`drops structured preset agent.${field} with its concrete path and native guidance`, () => {
+    test(`preserves structured preset agent.${field} without warnings`, () => {
       const { config, warnings } = load({
         preset: 'mine',
         presets: {
@@ -4017,96 +4070,56 @@ describe('removed skills and mcps selector keys', () => {
 
       expect(config.presets?.mine?.explorer).toEqual({
         model: 'test/explorer',
+        [field]: value,
       });
-      expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
-      expectRemoved(
-        warnings,
-        `presets.mine.agents.explorer.${field}`,
-        guidance,
-      );
+      expect(warnings).toEqual([]);
     });
   }
 
-  test('keeps valid native replacement settings when stale selectors are dropped', () => {
+  test('keeps root and structured preset custom agents named skills and mcps', () => {
     const { config, warnings } = load({
-      autoinvoke_skills: ['*', '!deepwork'],
-      disabled_tools: ['webfetch'],
-      agents: {
-        oracle: {
-          model: 'test/oracle',
-          skills: ['codemap'],
-          mcps: ['context7'],
-        },
-      },
-    });
-
-    expect(config.agents?.oracle).toEqual({
-      model: 'test/oracle',
-    });
-    expect(config.autoinvoke_skills).toEqual(['*', '!deepwork']);
-    expect(config.disabled_tools).toEqual(['webfetch']);
-    expect(warnings.map((w) => w.kind)).toEqual(['removed-key', 'removed-key']);
-    expectRemoved(warnings, 'agents.oracle.skills', 'action "skill"');
-    expectRemoved(warnings, 'agents.oracle.mcps', '<server>_*');
-  });
-
-  test('keeps root custom agents named skills and mcps', () => {
-    const { config, warnings } = load({
+      preset: 'mine',
       agents: {
         skills: { model: 'test/skills-agent' },
         mcps: { model: 'test/mcps-agent', prompt: 'run mcp work' },
       },
-    });
-
-    expect(config.agents?.skills).toEqual({ model: 'test/skills-agent' });
-    expect(config.agents?.mcps).toEqual({
-      model: 'test/mcps-agent',
-      prompt: 'run mcp work',
-    });
-    expect(warnings).toEqual([]);
-  });
-
-  test('keeps structured preset custom agents named skills and mcps', () => {
-    const { config, warnings } = load({
-      preset: 'mine',
       presets: {
         mine: {
           agents: {
-            skills: { model: 'test/skills-agent' },
-            mcps: { model: 'test/mcps-agent' },
-            explorer: { model: 'test/explorer', mcps: ['context7'] },
+            skills: { model: 'test/skills-agent', skills: ['codemap'] },
+            mcps: { model: 'test/mcps-agent', mcps: ['context7'] },
           },
         },
       },
     });
 
+    expect(config.agents?.skills).toEqual({
+      model: 'test/skills-agent',
+      skills: ['codemap'],
+    });
+    expect(config.agents?.mcps).toEqual({
+      model: 'test/mcps-agent',
+      prompt: 'run mcp work',
+      mcps: ['context7'],
+    });
     expect(config.presets?.mine?.skills).toEqual({
       model: 'test/skills-agent',
+      skills: ['codemap'],
     });
     expect(config.presets?.mine?.mcps).toEqual({
       model: 'test/mcps-agent',
+      mcps: ['context7'],
     });
-    expect(config.presets?.mine?.explorer).toEqual({
-      model: 'test/explorer',
-    });
-    expect(warnings.map((w) => w.kind)).toEqual(['removed-key']);
-    expectRemoved(warnings, 'presets.mine.agents.explorer.mcps', '<server>_*');
-    expect(
-      warnings.some((w) => w.message.includes('presets.mine.agents.skills')),
-    ).toBe(false);
-    expect(
-      warnings.some((w) => w.message.includes('presets.mine.agents.mcps')),
-    ).toBe(false);
+    expect(warnings).toEqual([]);
   });
 
-  test('keeps provider options on a flat custom agent named agents', () => {
+  test('keeps provider options on a flat custom agent named agents while stripping retired primary', () => {
     const { config, warnings } = load({
       preset: 'mine',
       presets: {
         mine: {
           agents: {
             model: 'test/agents-agent',
-            skills: 'malformed-old-skill',
             primary: true,
             options: {
               primary: true,
@@ -4126,68 +4139,59 @@ describe('removed skills and mcps selector keys', () => {
         mcps: { mode: 'test' },
       },
     });
-    expect(warnings.map((warning) => warning.kind)).toEqual([
-      'removed-key',
-      'removed-key',
-    ]);
+    expect(warnings.map((warning) => warning.kind)).toEqual(['removed-key']);
     expect(warnings[0]?.message).toContain('presets.mine.agents.primary');
-    expect(warnings[1]?.message).toContain('presets.mine.agents.skills');
   });
 
-  test('keeps provider options when a flat selector is a malformed object', () => {
-    const { config, warnings } = load({
-      preset: 'mine',
+  test('runtime resolution folds skill directives and local skills into agents()', () => {
+    const { config, projectDir } = load({
+      agents: {
+        oracle: { skills_add: ['extra-skill'] },
+        fixer: { skills: [], skills_include_local: true },
+      },
+    });
+    const localSkillDir = path.join(
+      projectDir,
+      '.opencode',
+      'skills',
+      'repo-check',
+    );
+    fs.mkdirSync(localSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(localSkillDir, 'SKILL.md'),
+      '---\nname: repo-check\ndescription: Local repo check\n---\nBody\n',
+    );
+    RuntimeConfig.reset(projectDir);
+    const runtime = RuntimeConfig.init(projectDir, config);
+    expect(runtime.agents().oracle?.skills).toEqual([
+      'simplify',
+      'extra-skill',
+    ]);
+    expect(runtime.agents().fixer?.skills).toEqual(['repo-check']);
+    RuntimeConfig.reset(projectDir);
+  });
+
+  test('repairs old generated librarian/explorer MCP pair without touching standalone explorer.mcps: [] (#1873)', () => {
+    const legacyPair = load({
+      preset: 'old-gen',
       presets: {
-        mine: {
-          agents: {
-            model: 'test/agents-agent',
-            skills: { malformed: true },
-            options: {
-              skills: { budget: 1 },
-              mcps: { mode: 'test' },
-            },
-          },
+        'old-gen': {
+          librarian: { mcps: ['context7', 'gh_grep'] },
+          explorer: { mcps: [] },
+        },
+        explicit: {
+          explorer: { mcps: [] },
         },
       },
     });
-
-    expect(config.presets?.mine?.agents).toEqual({
-      model: 'test/agents-agent',
-      options: {
-        skills: { budget: 1 },
-        mcps: { mode: 'test' },
-      },
-    });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain('presets.mine.agents.skills');
-  });
-
-  test('strips selectors from a structured preset whose only agents are named skills and mcps', () => {
-    const { config, warnings } = load({
-      preset: 'mine',
-      presets: {
-        mine: {
-          agents: {
-            skills: { model: 'test/skills-agent' },
-            mcps: { model: 'test/mcps-agent', mcps: ['context7'] },
-          },
-        },
-      },
-    });
-
-    expect(config.presets?.mine?.skills).toEqual({
-      model: 'test/skills-agent',
-    });
-    expect(config.presets?.mine?.mcps).toEqual({ model: 'test/mcps-agent' });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain('presets.mine.agents.mcps.mcps');
-  });
-
-  test('runtime resolution no longer folds skill directives into agents()', () => {
-    const { config } = load({
-      agents: { oracle: { skills_add: ['simplify'] } },
-    });
-    const runtime = RuntimeConfig.init(RUNTIME, config);
-    expect(runtime.agents().oracle).toEqual({});
+    expect(legacyPair.config.presets?.['old-gen']?.explorer?.mcps).toEqual([
+      'context7',
+      'gh_grep',
+    ]);
+    expect(legacyPair.config.presets?.explicit?.explorer?.mcps).toEqual([]);
+    expect(legacyPair.warnings.map((w) => w.kind)).toEqual(['normalized']);
+    expect(legacyPair.warnings[0]?.message).toContain(
+      'presets.old-gen.explorer.mcps',
+    );
   });
 });

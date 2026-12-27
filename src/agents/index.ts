@@ -630,16 +630,17 @@ function buildCustomAgentDefinition(
   } as AgentDefinition;
 }
 
-/** Final Skill permissions: role defaults first, authored rules last. */
+/** Final Skill permissions: configured or role defaults first, authored rules last. */
 function resolveSkillRules(
   agentName: string,
   permission: unknown,
+  configuredSkills?: readonly string[],
 ): Record<string, unknown> {
   const existing =
     typeof permission === 'object' && permission !== null
       ? (permission as { skill?: unknown }).skill
       : undefined;
-  const defaults = getSkillPermissionsForAgent(agentName);
+  const defaults = getSkillPermissionsForAgent(agentName, configuredSkills);
   const authored =
     typeof existing === 'string'
       ? { '*': existing }
@@ -710,6 +711,7 @@ function applyDefaultPermissions(
   agent: AgentDefinition,
   registeredTools: ReadonlySet<string>,
   isPrimary = false,
+  configuredSkills?: readonly string[],
 ): void {
   // A shorthand string is a user-level rule for every tool. Keep its original
   // form; marketplace tools independently fail closed through their caller
@@ -779,7 +781,7 @@ function applyDefaultPermissions(
     question: questionPerm,
     ...pluginDefaultPermissions,
     // Apply skill permissions as nested object under 'skill' key
-    skill: resolveSkillRules(agent.name, existing),
+    skill: resolveSkillRules(agent.name, existing, configuredSkills),
   } as SDKAgentConfig['permission'];
 }
 
@@ -1068,7 +1070,7 @@ function createAgentViews(
     }
     applyModelInheritance(agent, override);
     if (!inferenceOnly) {
-      applyDefaultPermissions(agent, registeredTools);
+      applyDefaultPermissions(agent, registeredTools, false, override?.skills);
     }
     return agent;
   });
@@ -1080,7 +1082,7 @@ function createAgentViews(
     }
     applyModelInheritance(agent, override);
     if (!inferenceOnly) {
-      applyDefaultPermissions(agent, registeredTools);
+      applyDefaultPermissions(agent, registeredTools, false, override?.skills);
     }
     return agent;
   });
@@ -1122,7 +1124,10 @@ function createAgentViews(
         agent.config.permission,
         registeredTools,
       );
-      applyDefaultPermissions(agent, registeredTools);
+      const seatSkills =
+        getOverrideFromAgents(mergedAgents, agent.name)?.skills ??
+        councillorOverride?.skills;
+      applyDefaultPermissions(agent, registeredTools, false, seatSkills);
     }
     return agent;
   });
@@ -1172,7 +1177,12 @@ function createAgentViews(
     }
     applyModelInheritance(orchestrator, orchestratorOverride);
     if (!inferenceOnly) {
-      applyDefaultPermissions(orchestrator, registeredTools, true);
+      applyDefaultPermissions(
+        orchestrator,
+        registeredTools,
+        true,
+        orchestratorOverride?.skills,
+      );
     }
   }
 

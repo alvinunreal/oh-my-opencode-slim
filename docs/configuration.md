@@ -216,6 +216,11 @@ presets when it should vary by lineup; root `agents` overrides every preset.
 | `temperature` | Number 0–2; omission retains the host default |
 | `options` | Provider-specific inference options |
 | `inheritModelFrom` | `session` or `orchestrator`; follow the live model instead of a configured primary |
+| `skills` | Registration-time Skill list using `"*"`, `"!name"`, `"!*"` (or `[]`); for Marketplace agents, sets explicit owner-granted Skills |
+| `skills_add` | Skills to add on top of agent/manifest defaults or base `skills` |
+| `skills_remove` | Skills or `"!name"` exclusions to remove; removal wins over `skills_add` |
+| `skills_include_local` | Boolean; adds valid project-local `.opencode/skills` / `.agents/skills` (honors `OPENCODE_DISABLE_PROJECT_CONFIG`) |
+| `mcps` | Registration-time MCP server list using `"*"`, `"!name"`, `"!*"` (or `[]`); for Marketplace agents, sets explicit owner-granted MCPs |
 | `prompt` | Nonempty inline replacement; wins over a prompt file |
 | `orchestratorPrompt` | Additional routing guidance for a non-Orchestrator specialist |
 | `description` | Short description of when to delegate, shown in the native `subagent` roster |
@@ -223,12 +228,14 @@ presets when it should vary by lineup; root `agents` overrides every preset.
 | `color` | Six-digit hex or `primary`, `secondary`, `accent`, `success`, `warning`, `error`, `info` |
 
 Slim accepts no per-agent `permission` field; an old key refuses startup.
-Declare native rules in `opencode.json[c]` under `agents.<id>.permissions`; see
-[Agent Permissions](#agent-permissions). Per-agent Skill and MCP access uses
-those rules (`skill` actions for Skill IDs, `<mcp>_*` actions for MCP
-namespaces). See [Skills](skills.md#skills-assignment) and [MCPs](mcps.md). The
-removed `skills`, `skills_add`, `skills_remove`, `skills_include_local` and
-`mcps` fields are dropped with warnings.
+Declare raw tool rules in `opencode.json[c]` under `agents.<id>.permissions`;
+see [Agent Permissions](#agent-permissions). Per-agent Skill and MCP access can
+be configured concisely with `skills`, `skills_add`, `skills_remove`,
+`skills_include_local`, and `mcps` in Slim (compiled into registration defaults
+before native rules, or owner grants for Marketplace agents) or directly via
+native `agents.<id>.permissions` rules (`skill` actions for Skill IDs,
+`<mcp>_*` actions for MCP namespaces). See [Skills](skills.md#skills-assignment)
+and [MCPs](mcps.md).
 
 ### Preset inheritance
 
@@ -473,17 +480,19 @@ manifest capability ceilings; see
 
 ### Evaluation order
 
-1. Slim's role defaults are registered with the agent.
+1. Slim's role defaults and per-agent `skills*` / `mcps` selectors are
+   registered with the agent.
 2. Native global `permissions` rules follow.
 3. Native `agents.<id>.permissions` rules follow.
 4. Native session rules follow.
 
-The last matching rule wins. Native `skill.use` and `mcp.use` policies still
-deny use at the final registry or inventory. Native rules carry Skill and MCP
-access: `skill` selects Skill IDs, `<mcp>_*` selects MCP server namespaces,
-and other actions cover file, shell, and delegation permissions. See
-[MCPs](mcps.md) and
-[Marketplace](marketplace.md#customize-an-installed-agent) for package
+The last matching rule wins. Because native rules run after Slim registration,
+Slim `skills` and `mcps` exclusions are registration defaults, not immutable
+ceilings — a trailing native global `* allow` can widen past them, so add a
+native per-agent deny in `opencode.json[c]` when you need a hard restriction.
+Native `skill.use` and `mcp.use` policies still deny use at the final registry
+or inventory. See [MCPs](mcps.md), [ADR-006](adr/006-per-agent-skill-and-mcp-selectors.md),
+and [Marketplace](marketplace.md#customize-an-installed-agent) for package
 ceilings.
 
 ### Native Delegation Permissions
@@ -635,11 +644,12 @@ startup because the native host does not enforce them for Slim.
 
 Some older keys are discarded with warnings, and `managed` task mode is read as
 `native` by the existing loader. This is not an equivalent implementation of
-the retired feature. The removed `disabled_skills` / `disabled_mcps` switches
-and the per-agent `skills`, `skills_add`, `skills_remove`,
-`skills_include_local` and `mcps` selectors are stripped with warnings. Their
-old exclusions no longer apply: configure native policies and per-agent rules
-before upgrading to avoid restoring access that those keys withheld.
+the retired feature. The removed global `disabled_skills` / `disabled_mcps`
+switches are stripped with warnings: their old global exclusions no longer
+apply, so configure native `skill.use` / `mcp.use` policies before upgrading to
+avoid restoring access globally. Per-agent `skills`, `skills_add`,
+`skills_remove`, `skills_include_local`, and `mcps` remain supported as
+registration defaults (and Marketplace owner grants).
 Per-agent `permission` keys (root `agents`, preset agents, and wrapped preset
 agents) refuse startup with their source path. Replace them with `agents.<id>.permissions` rules in
 `opencode.json[c]`. Review all inherited layers and remove obsolete settings;

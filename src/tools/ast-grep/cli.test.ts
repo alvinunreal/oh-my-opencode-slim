@@ -102,6 +102,35 @@ describe('runSg rewrite', () => {
     );
   });
 
+  test.each([false, true])(
+    'handles empty rewrite string for node deletion (updateAll=%s)',
+    async (updateAll) => {
+      const result = await runSgInChild({
+        pattern: 'console.log($$$ARGS);',
+        rewrite: '',
+        lang: 'javascript',
+        paths: [file],
+        updateAll,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.totalMatches).toBe(1);
+      expect(result.rewritesApplied).toBe(updateAll);
+      expect(result.matches[0].replacement).toBe('');
+      const output = formatReplaceResult(result, !updateAll);
+      expect(output).toContain('"console.log("add", a, b);" → ""');
+      expect(output).not.toContain('[no replacement]');
+      expect(output).toContain(
+        updateAll
+          ? '[APPLIED] 1 replacements in 1 files'
+          : '[DRY RUN] 1 replacements in 1 files',
+      );
+      expect(readFileSync(file, 'utf8')).toBe(
+        updateAll ? SOURCE.replace('console.log("add", a, b);', '') : SOURCE,
+      );
+    },
+  );
+
   test.each([true, false])(
     'reports honestly when the first match exceeds the report limit (apply=%s)',
     async (updateAll) => {

@@ -245,7 +245,10 @@ describe('plugin feature gates through exported hooks', () => {
         error: { message: 'Rate limit exceeded' },
         decision: { retry: true, delay: 2_000 },
       };
-      await hooks['v2.session.retry']?.(retry as never, switchModel as never);
+      await hooks.fallbackService?.handleV2Retry(
+        retry as never,
+        switchModel as never,
+      );
       expect(retrySpy).toHaveBeenCalledTimes(1);
       expect(switchModel).toHaveBeenCalledWith(retry.sessionID, {
         providerID: 'openai',
@@ -457,7 +460,10 @@ describe('plugin feature gates through exported hooks', () => {
       // The host still dispatches the retry hook, but the disabled hook
       // means no manager is constructed: the interface outcome must be a
       // no-op switch and an untouched host decision.
-      await hooks['v2.session.retry']?.(retry as never, switchModel as never);
+      await hooks.fallbackService?.handleV2Retry(
+        retry as never,
+        switchModel as never,
+      );
       expect(retrySpy).toHaveBeenCalledTimes(0);
       expect(switchModel).not.toHaveBeenCalled();
       expect(retry.decision).toEqual({ retry: true, delay: 2_000 });
@@ -493,7 +499,10 @@ describe('plugin feature gates through exported hooks', () => {
         error: { message: 'Rate limit exceeded' },
         decision: { retry: true, delay: 2_000 },
       };
-      await hooks['v2.session.retry']?.(retry as never, switchModel as never);
+      await hooks.fallbackService?.handleV2Retry(
+        retry as never,
+        switchModel as never,
+      );
       expect(switchModel).toHaveBeenCalledWith(sessionID, {
         providerID: 'openai',
         id: 'gpt-c',
@@ -530,7 +539,10 @@ describe('plugin feature gates through exported hooks', () => {
         error: { message: 'Rate limit exceeded' },
         decision: { retry: true, delay: 2_000 },
       };
-      await hooks['v2.session.retry']?.(retry as never, switchModel as never);
+      await hooks.fallbackService?.handleV2Retry(
+        retry as never,
+        switchModel as never,
+      );
       expect(switchModel).toHaveBeenCalledWith('ses_explicit_fallback', {
         providerID: 'openai',
         id: 'gpt-c',

@@ -64,6 +64,36 @@ export const AgentOverrideConfigSchema = z
     inheritModelFrom: ModelInheritanceSourceSchema.optional(),
     temperature: z.number().min(0).max(2).optional(),
     variant: z.string().optional().catch(undefined),
+    skills: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Skills granted to this agent at registration using the shared "*" / "!name" / "!*" syntax (e.g. ["*"], ["simplify"], ["*", "!deepwork"], or []). For Marketplace agents, explicitly overrides the package manifest skill list as an owner grant. Native opencode.json[c] rules still run after registration.',
+      ),
+    skills_add: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Skill names to add on top of the agent defaults (or manifest skills for Marketplace agents) and any base skills list. Removal and "!name" exclusions win over additions.',
+      ),
+    skills_remove: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Skill names or "!name" tokens to remove from the working skill list; removal wins over skills_add. Removing a plain name from a wildcard list emits an explicit "!name" exclusion.',
+      ),
+    skills_include_local: z
+      .boolean()
+      .optional()
+      .describe(
+        'Include valid project-local skills discovered under .opencode/skills and .agents/skills in the current and ancestor project directories. Honored with OPENCODE_DISABLE_PROJECT_CONFIG.',
+      ),
+    mcps: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'MCP servers granted to this agent at registration using the shared "*" / "!name" / "!*" syntax (e.g. ["*", "!context7"] or ["context7", "gh_grep"]). For Marketplace agents, explicitly overrides the package manifest MCP list as an owner grant without expanding core tools. Native opencode.json[c] rules still run after registration.',
+      ),
     prompt: z.string().min(1).optional(),
     orchestratorPrompt: z.string().min(1).optional(),
     options: z.record(z.string(), z.unknown()).optional(), // provider-specific model options (e.g., textVerbosity, thinking budget)

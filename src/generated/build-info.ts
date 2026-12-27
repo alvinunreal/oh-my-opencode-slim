@@ -5,8 +5,8 @@
  * Logging-only — never enters prompt payloads or transforms.
  */
 
-export const BUILD_VERSION = '3.0.10';
-const BUILD_TIME = '2026-12-22T12:47:37.827Z';
+export const BUILD_VERSION = '3.0.11';
+const BUILD_TIME = '2026-12-26T18:00:13.610Z';
 
 /** Plugin build identity for diagnostics logs. */
 export function getBuildInfo(): { version: string; buildTime: string } {

@@ -73,11 +73,12 @@ export function formatReplaceResult(
         match.text.length > 60
           ? `${match.text.substring(0, 60)}...`
           : match.text;
-      const replacement = match.replacement
-        ? match.replacement.length > 60
-          ? `${match.replacement.substring(0, 60)}...`
-          : match.replacement
-        : '[no replacement]';
+      const replacement =
+        match.replacement !== undefined
+          ? match.replacement.length > 60
+            ? `${match.replacement.substring(0, 60)}...`
+            : match.replacement
+          : '[no replacement]';
       lines.push(
         `  ${startLine}: "${original.replace(/\n/g, '\\n')}" → "${replacement.replace(/\n/g, '\\n')}"`,
       );

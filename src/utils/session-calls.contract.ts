@@ -44,13 +44,13 @@ const client = {
 client.session.abort?.({ path: { id: 'ses_x' } });
 
 // messages (foreground-fallback tail, child-transcript fetchChildTranscript)
-client.session.messages?.({
+client.session.messages({
   path: { id: 'ses_x' },
   query: { directory: '/d', limit: 1 },
 });
 
 // get (foreground fallback and native child sessions)
-client.session.get?.({ path: { id: 'ses_x' }, query: { directory: '/d' } });
+client.session.get({ path: { id: 'ses_x' }, query: { directory: '/d' } });
 
 // prompt (interview, v2 session-submit)
 client.session.prompt({
@@ -94,10 +94,10 @@ client.session.promptAsync({
 client.session.abort?.({ sessionID: 'ses_x' });
 
 // @ts-expect-error v2-flat sessionID is not a valid get shape
-client.session.get?.({ sessionID: 'ses_x', directory: '/d' });
+client.session.get({ sessionID: 'ses_x', directory: '/d' });
 
 // @ts-expect-error v2-flat sessionID is not a valid messages shape
-client.session.messages?.({ sessionID: 'ses_x' });
+client.session.messages({ sessionID: 'ses_x' });
 
 client.session.prompt({
   // @ts-expect-error v2-flat sessionID

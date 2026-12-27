@@ -261,6 +261,26 @@ describe('tool-loop-guard', () => {
     }
   });
 
+  test('a tool named like an Object.prototype member is not exempt', async () => {
+    // `constructor` survives tool-name lowercasing and used to resolve
+    // through the plain-object exempt/block tables' prototype chain: the
+    // guard never tracked it. It must behave like any other non-readonly
+    // tool — warn on the 3rd identical call, never hard-block.
+    for (let i = 1; i <= 6; i++) {
+      const output = await runToolCall(
+        'constructor',
+        `ctor${i}`,
+        { x: 1 },
+        'same',
+      );
+      if (i < 3) {
+        expect(output.output).toBe('same');
+      } else {
+        expect(output.output).toContain(LOOP_GUARD_WARNING);
+      }
+    }
+  });
+
   test('non-readonly tools warn but are never hard-blocked', async () => {
     // bash is not in BLOCK_TOOLS: confirmed identical runs warn at 3 but
     // even a long identical run never throws.

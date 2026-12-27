@@ -8,10 +8,12 @@ import {
   validateExplicitHostConfig,
 } from './feature-gates';
 import { parseJsonConfigText } from './jsonc';
+import { repairLegacyExplorerMcps } from './legacy-preset-defaults';
 import { getConfigSearchDirs } from './paths';
 import type { ResolvedPresetMap } from './presets';
 import {
   deepMerge,
+  defineOwn,
   mergeAgentOverrides,
   mergePresetMaps,
   normalizePreset,
@@ -494,6 +496,12 @@ export function loadRawPluginConfigFromPath(
       emitWarning('removed-key', message),
     );
 
+    // Old generated preset pairs lose their retained librarian MCP list to the
+    // stale empty explorer override; strip only that exact raw-layer shape.
+    repairLegacyExplorerMcps(rawConfig, (message) =>
+      emitWarning('normalized', message),
+    );
+
     // Same for enum members removed from disabled_* arrays: strip them
     // before the value enum rejects the whole file, reported per value.
     stripRemovedDisabledValues(rawConfig, (message) =>
@@ -899,9 +907,9 @@ export function loadPluginConfig(
     for (const name of Object.keys(config.presets)) {
       try {
         const definition = resolvePresetDefinition(name, config.presets);
-        resolvedPresets[name] = definition.agents;
+        defineOwn(resolvedPresets, name, definition.agents);
         if (definition.marketplace) {
-          resolvedMarketplacePresets[name] = definition.marketplace;
+          defineOwn(resolvedMarketplacePresets, name, definition.marketplace);
         }
       } catch (error) {
         presetInheritanceFailures.add(name);
@@ -944,7 +952,12 @@ export function loadPluginConfig(
 
   // Resolve preset and merge with root agents
   if (runtimeConfig.preset) {
-    const preset = resolvedPresets?.[runtimeConfig.preset];
+    // Own-property read: a missing preset named `constructor`/`__proto__`
+    // must warn as missing, not resolve through Object.prototype.
+    const preset =
+      resolvedPresets && Object.hasOwn(resolvedPresets, runtimeConfig.preset)
+        ? resolvedPresets[runtimeConfig.preset]
+        : undefined;
     if (preset) {
       // Merge preset agents with root agents (root overrides)
       runtimeConfig.agents = mergeAgentOverrides(

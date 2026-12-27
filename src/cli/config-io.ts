@@ -20,6 +20,24 @@ import type { ConfigMergeResult, InstallConfig, OpenCodeConfig } from './types';
 
 const PACKAGE_NAME = 'oh-my-opencode-slim';
 
+/**
+ * Read and parse a `package.json`, or null when it is missing, unreadable
+ * or malformed. A leading UTF-8 BOM (RFC 8259 permits one; Windows
+ * editors commonly save it) is stripped so `JSON.parse` does not choke,
+ * matching the config readers and `findOwnedPackageJson`.
+ */
+function readPackageJson(
+  packageJsonPath: string,
+): { name?: unknown; version?: unknown } | null {
+  try {
+    return JSON.parse(
+      readFileSync(packageJsonPath, 'utf-8').replace(/^\uFEFF/, ''),
+    ) as { name?: unknown; version?: unknown };
+  } catch {
+    return null;
+  }
+}
+
 function normalizePathForMatch(path: string): string {
   return path.replaceAll('\\', '/');
 }
@@ -31,18 +49,9 @@ function findPackageRoot(startPath: string): string | null {
     const packageJsonPath = join(currentPath, 'package.json');
 
     if (existsSync(packageJsonPath)) {
-      try {
-        const packageJson = JSON.parse(
-          readFileSync(packageJsonPath, 'utf-8'),
-        ) as {
-          name?: string;
-        };
-
-        if (packageJson.name === PACKAGE_NAME) {
-          return currentPath;
-        }
-      } catch {
-        // Ignore invalid package.json while walking upward.
+      // Ignore invalid package.json while walking upward.
+      if (readPackageJson(packageJsonPath)?.name === PACKAGE_NAME) {
+        return currentPath;
       }
     }
 
@@ -64,14 +73,7 @@ function isLocalPackageRootEntry(entry: string): boolean {
     return false;
   }
 
-  try {
-    const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8')) as {
-      name?: string;
-    };
-    return packageJson.name === PACKAGE_NAME;
-  } catch {
-    return false;
-  }
+  return readPackageJson(packageJsonPath)?.name === PACKAGE_NAME;
 }
 
 function isPackagePathSegment(segment: string): boolean {
@@ -143,18 +145,10 @@ function isFilePluginEntry(entry: string): boolean {
     // server or share name alone never identifies this package.
     if (isUnc && root.split(sep).filter(Boolean).length < 3) continue;
     if (checkManifest) {
-      try {
-        const manifest = JSON.parse(
-          readFileSync(join(root, 'package.json'), 'utf-8').replace(
-            /^\uFEFF/,
-            '',
-          ),
-        );
-        if (typeof manifest?.name === 'string')
-          return manifest.name === PACKAGE_NAME;
-      } catch {
-        // Stale installs may no longer have a readable manifest.
-      }
+      // Stale installs may no longer have a readable manifest.
+      const manifest = readPackageJson(join(root, 'package.json'));
+      if (typeof manifest?.name === 'string')
+        return manifest.name === PACKAGE_NAME;
     }
     if (isPackagePathSegment(basename(root))) return true;
   }
@@ -266,16 +260,10 @@ function getRequestedPackageTag(packageRoot: string): string | undefined {
  * Used as a fallback when the config entry is unpinned (e.g. bunx @beta install).
  */
 function getVersionFromPackageRoot(packageRoot: string): string | undefined {
-  try {
-    const packageJsonPath = join(packageRoot, 'package.json');
-    if (!existsSync(packageJsonPath)) return undefined;
-    const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf-8')) as {
-      version?: string;
-    };
-    return pkg.version;
-  } catch {
-    return undefined;
-  }
+  const packageJsonPath = join(packageRoot, 'package.json');
+  if (!existsSync(packageJsonPath)) return undefined;
+  const version = readPackageJson(packageJsonPath)?.version;
+  return typeof version === 'string' ? version : undefined;
 }
 
 export function parseConfigFile(path: string): {

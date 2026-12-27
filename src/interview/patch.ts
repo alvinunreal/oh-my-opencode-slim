@@ -61,19 +61,56 @@ function parseHunks(patch: string): Hunk[] | { failedHunk: string } {
     ) {
       lastBodyIndex -= 1;
     }
+    // A blank context line is ' ' in a strict diff, but models often emit
+    // it empty. An empty line with more hunk body after it can only be
+    // that blank context line. One trailing empty line is ambiguous — the
+    // patch's final newline or a hunk separator — and header counts alone
+    // cannot settle it (models overstate them; see the first-turn
+    // fixture), so it stays ignored. Empty lines beyond that one have no
+    // terminator/separator meaning left: when the body so far is also
+    // short of both header counts by the same amount, that many of the
+    // excess empty lines are the missing blank context. Dropping them
+    // instead would let the hunk apply against context it never stated
+    // (or the wrong duplicate line).
+    let bodyOldCount = 0;
+    let bodyNewCount = 0;
+    for (let index = 0; index <= lastBodyIndex; index += 1) {
+      const line = current.body[index];
+      if (line.startsWith('\\')) continue;
+      if (line.length === 0 || line[0] === ' ') {
+        bodyOldCount += 1;
+        bodyNewCount += 1;
+      } else if (line[0] === '-') {
+        bodyOldCount += 1;
+      } else if (line[0] === '+') {
+        bodyNewCount += 1;
+      }
+    }
+    const oldDeficit = current.oldCount - bodyOldCount;
+    let trailingEmptyLines = 0;
+    for (
+      let index = lastBodyIndex + 1;
+      index < current.body.length;
+      index += 1
+    ) {
+      if (current.body[index].length === 0) trailingEmptyLines += 1;
+    }
+    const trailingBlankContext =
+      oldDeficit > 0 && oldDeficit === current.newCount - bodyNewCount
+        ? Math.min(oldDeficit, Math.max(0, trailingEmptyLines - 1))
+        : 0;
+    let trailingBlankContextLeft = trailingBlankContext;
     for (let index = 0; index < current.body.length; index += 1) {
       const line = current.body[index];
       if (line.startsWith('\\')) {
         continue;
       }
       if (line.length === 0) {
-        // A blank context line is ' ' in a strict diff, but models often
-        // emit it empty, and dropping it breaks the context match. An
-        // empty line with more hunk body after it can only be that blank
-        // context line; a trailing one is the patch's final newline or a
-        // hunk separator and stays ignored.
         if (index < lastBodyIndex) {
           lines.push({ kind: ' ', text: '' });
+        } else if (index > lastBodyIndex && trailingBlankContextLeft > 0) {
+          lines.push({ kind: ' ', text: '' });
+          trailingBlankContextLeft -= 1;
         }
         continue;
       }

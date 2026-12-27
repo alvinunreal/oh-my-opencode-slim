@@ -143,7 +143,7 @@ export async function runSg(
 ): Promise<SgResult> {
   const args = ['-p', options.pattern, '--lang', options.lang];
 
-  if (options.rewrite) {
+  if (options.rewrite !== undefined) {
     args.push('-r', options.rewrite);
   }
 
@@ -285,7 +285,7 @@ export async function runSg(
   // entire report budget and leave no parseable matches below.
   let rewritesApplied = false;
   if (
-    options.rewrite &&
+    options.rewrite !== undefined &&
     options.updateAll &&
     stdout.trimStart().startsWith('[{')
   ) {

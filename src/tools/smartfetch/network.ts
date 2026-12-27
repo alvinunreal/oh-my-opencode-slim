@@ -108,14 +108,42 @@ export const ACCEPT_BY_FORMAT = {
 } as const;
 
 function inferCharsetFromHtml(text: string) {
-  const metaCharset = text.match(
-    /<meta[^<>]+charset\s*=\s*["']?([^\s"'>/;]+)/i,
-  )?.[1];
-  if (metaCharset) return metaCharset.trim();
-  const httpEquiv = text.match(
-    /<meta[^<>]+http-equiv\s*=\s*["']content-type["'][^<>]+content\s*=\s*["'][^"']*charset=([^\s"'>;]+)/i,
-  )?.[1];
-  if (httpEquiv) return httpEquiv.trim();
+  // Only a real declaration counts: a `charset` attribute on a meta tag,
+  // or http-equiv="content-type" with a charset in its content. Scanning
+  // for the first `charset=` anywhere inside a meta tag also matches
+  // mentions inside attribute values (a description about encodings) and
+  // commented-out meta tags, and that first match would beat the page's
+  // actual declaration, mojibake-ing the whole body. Walk comments and
+  // meta tags in document order so neither can masquerade as a
+  // declaration; the first real declaration wins.
+  for (const match of text.matchAll(
+    /<!--[\s\S]*?(?:-->|$)|<meta\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
+  )) {
+    const tag = match[0];
+    if (tag.startsWith('<!--')) continue;
+    const attributes = new Map<string, string>();
+    for (const attribute of tag.matchAll(
+      /([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g,
+    )) {
+      const name = attribute[1].toLowerCase();
+      // Duplicate attributes: the first occurrence wins, as in HTML.
+      if (!attributes.has(name)) {
+        attributes.set(
+          name,
+          attribute[2] ?? attribute[3] ?? attribute[4] ?? '',
+        );
+      }
+    }
+    const charset = attributes.get('charset')?.trim();
+    if (charset) return charset;
+    if (attributes.get('http-equiv')?.trim().toLowerCase() === 'content-type') {
+      const fromContent = attributes
+        .get('content')
+        ?.match(/charset\s*=\s*["']?([^\s"'>;]+)/i)?.[1]
+        ?.trim();
+      if (fromContent) return fromContent;
+    }
+  }
   return undefined;
 }
 

@@ -160,9 +160,9 @@ This allows consumers to import directly from `src/config` rather than individua
 - `setRuntimePreset(name)` / `getRuntimePreset()`: Runtime preset override (stale names clear it)
 - Derived getters: `plugin`, `preset`, `featureGates`, `agents()`, `agent(name)`, `disabledAgents`, `disabledTools`, `disabledHooks`, `disabledCommands`, `customAgentNames`, `imageRouting`, `multiplexer`, `backgroundJobs` (incl. `orchestratorWake`), `fallback`, `acpAgents`, `companion`, `council`, `updateCheckerEnabled`, `stripOrchestratorModel`, `setDefaultAgent`, `compactSidebar`, `modelArrays` (incl. councillor chains), `runtimeChains`, `primaryModel`, `smallModel()`, `hostAgent(name)`
 
-### Role MCP Defaults
+### Role and Per-Agent MCP Defaults
 
-- `DEFAULT_AGENT_MCPS` (agent-mcps.ts): Built-in role default MCP lists. The agent registry projects them as native `<mcp>_*` permission actions for configured servers; removed per-agent `mcps` selectors leave native `agents.<id>.permissions` rules and OpenCode `mcp.use` policies as the user controls
+- `DEFAULT_AGENT_MCPS`, `parseList`, `getAgentMcpList` (agent-mcps.ts): Role defaults plus per-agent `mcps` overrides (`"*"` / `"!name"` / `"!*"`). The agent registry projects them as native `<mcp>_*` permission actions at registration (and as owner grants for Marketplace agents); native `agents.<id>.permissions` rules and OpenCode `mcp.use` policies still apply after registration
 
 ## Configuration Schema Overview
 
@@ -197,7 +197,8 @@ This allows consumers to import directly from `src/config` rather than individua
 - `inheritModelFrom`: Explicitly inherit the current `session` model or the configured `orchestrator` model when `model` is omitted; supported for built-in and custom agents
 - `temperature`: Sampling temperature (0-2)
 - `variant`: Model variant identifier
-- Per-agent `permission` removed: native `agents.<id>.permissions` rules in `opencode.json[c]` are the user controls (`skill` actions select Skill IDs, `<mcp>_*` actions select MCP namespaces); the old key refuses startup. Removed `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps` selectors are stripped with warnings; native `skill.use`/`mcp.use` policies remain global controls
+- `skills`, `skills_add`, `skills_remove`, `skills_include_local`, `mcps`: Per-agent registration-time Skill and MCP selectors (`"*"` / `"!name"` / `"!*"`, plus project-local `.opencode/skills` / `.agents/skills` opt-in); for Marketplace agents, explicit owner grants beyond the manifest default without expanding core tools
+- Per-agent `permission` removed: native `agents.<id>.permissions` rules in `opencode.json[c]` own raw tool permissions (`skill` actions select Skill IDs, `<mcp>_*` actions select MCP namespaces); the old key refuses startup. Native `skill.use`/`mcp.use` policies remain global controls
 - `prompt`: Custom agent prompt override
 - `orchestratorPrompt`: Custom orchestrator prompt override
 - `options`: Provider-specific model options
@@ -222,7 +223,7 @@ This allows consumers to import directly from `src/config` rather than individua
 
 ## Backward Compatibility
 
-- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `disabled_skills`, `disabled_mcps`, per-agent `skills`/`skills_add`/`skills_remove`/`skills_include_local`/`mcps`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning. The removed per-agent `permission` field instead refuses startup. Native `skill.use`/`mcp.use` policies and `agents.<id>.permissions` rules replace the removed Skill/MCP controls; built-in role defaults, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings are retained.
+- Removed keys (`REMOVED_CONFIG_KEYS` in `removed-keys.ts`: top-level `tmux`, `council.master*`, council preset `master` / `councillors`, `backgroundJobs.continueOnIdle`, `disabled_skills`, `disabled_mcps`, `agents.*.primary`, `fallback.timeoutMs|retry_on_empty|runtimeOverride`, `multiplexer.zellij_pane_mode`, root `webfetch`): stripped from each raw layer before validation with a `removed-key` warning. The removed per-agent `permission` field instead refuses startup. Native `skill.use`/`mcp.use` policies replace global `disabled_skills`/`disabled_mcps`; per-agent `skills*` and `mcps` selectors, `autoinvoke_skills`, `disabled_tools`, and Marketplace manifest ceilings (with explicit owner Skill/MCP opt-in) are retained.
 - Invalid `multiplexer` values disable pane management (`type: "none"`) with one diagnostic
 
 ## Error Handling

@@ -316,6 +316,31 @@ describe('runSg execution lifecycle', () => {
     expect(deps.pending()).toBe(0);
   });
 
+  test('forwards an empty rewrite string as -r ""', async () => {
+    const deps = setup();
+    const spawn = mock(() => ({
+      stdout: async () => '[]',
+      stderr: async () => '',
+      exited: Promise.resolve(0),
+      kill: deps.kill,
+    }));
+    await runSg({ ...OPTIONS, rewrite: '' }, { ...deps, spawn });
+    const [command] = spawn.mock.calls[0] as [string[]];
+    expect(command).toEqual([
+      MISSING_PATH,
+      'run',
+      '--json=compact',
+      '-p',
+      'foo($A)',
+      '--lang',
+      'javascript',
+      '-r',
+      '',
+      '.',
+    ]);
+    expect(deps.pending()).toBe(0);
+  });
+
   test.skipIf(process.platform === 'win32')(
     'anchors only relative POSIX PATH entries without changing the parent environment',
     async () => {

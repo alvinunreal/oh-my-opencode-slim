@@ -33,8 +33,8 @@ type PromptRequest = SessionRequest & {
 export interface PluginClient {
   session: {
     abort?(input: SessionRequest): Promise<unknown>;
-    get?(input: SessionRequest): Promise<ClientResponse>;
-    messages?(
+    get(input: SessionRequest): Promise<ClientResponse>;
+    messages(
       input: SessionRequest & {
         query?: { directory?: string; limit?: number };
       },
