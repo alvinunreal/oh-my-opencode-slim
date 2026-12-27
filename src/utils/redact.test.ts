@@ -129,6 +129,15 @@ describe('redactSecretsForLog', () => {
     expect(out).toContain('@example.com/path');
   });
 
+  test('masks through the last authority @ even with punctuation or encoded hosts', () => {
+    for (const host of ['db.internal', '%65xample.com', '_service']) {
+      const url = `https://user:p@word_hidden:secret@${host}/@profile`;
+      const out = redactSecretsForLog(url);
+      expect(out).not.toContain('word_hidden');
+      expect(out).toEndWith(`@${host}/@profile`);
+    }
+  });
+
   test('still masks malformed credentials with raw delimiters', () => {
     for (const password of ['pa/ss', 'pa?ss', 'pa#ss', '1234/ss', '5173']) {
       const url = `https://user:${password}@example.com`;
