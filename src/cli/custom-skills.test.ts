@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import {
   buildBundledSkillInfos,
   removeLegacySkillSyncState,
+  stripFrontmatter,
 } from './custom-skills';
 
 const EMPTY_MANAGED_HASH =
@@ -62,6 +63,26 @@ describe('buildBundledSkillInfos', () => {
     expect(infos[0].description).toBe(
       'Code simplification and readability-focused refactoring',
     );
+  });
+
+  test('a line starting with --- does not close the frontmatter block', () => {
+    const root = tmpDir();
+    writeSkill(
+      root,
+      'simplify',
+      '---\nname: simplify\n---not-a-delimiter\ndescription: After marker\n---\nbody',
+    );
+
+    const infos = buildBundledSkillInfos(root);
+    expect(infos).toHaveLength(1);
+    expect(infos[0].description).toBe('After marker');
+    expect(infos[0].content).toBe('body');
+  });
+
+  test('stripFrontmatter leaves a block with only a ---- line untouched', () => {
+    const doc = '---\nname: x\n----\nbody line\n';
+    expect(stripFrontmatter(doc)).toBe(doc);
+    expect(stripFrontmatter('---\nname: x\n---  \nbody')).toBe('body');
   });
 
   test('folded frontmatter values fall back to registry metadata', () => {
