@@ -1351,6 +1351,58 @@ describe('onWarning callback', () => {
     expect(config.agents?.oracle?.model).toBe('root');
   });
 
+  test('missing preset named like an Object.prototype member still warns', () => {
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        preset: 'constructor',
+        presets: { other: { oracle: { model: 'other' } } },
+        agents: { oracle: { model: 'root' } },
+      }),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      silent: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.kind).toBe('missing-preset');
+    expect(warnings[0]?.message).toContain('Preset "constructor" not found');
+    expect(config.agents?.oracle?.model).toBe('root');
+  });
+
+  test('selecting __proto__ warns as missing instead of resolving the prototype', () => {
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      '{"preset":"__proto__",' +
+        '"presets":{"__proto__":{"oracle":{"model":"provider/proto"}}},' +
+        '"agents":{"oracle":{"model":"root"}}}',
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      silent: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    // `__proto__` is a reserved preset name (the schema record drops it), so
+    // selecting it is a missing preset and must say so — before the
+    // own-property read it resolved through Object.prototype and the root
+    // model silently won with no warning at all.
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.kind).toBe('missing-preset');
+    expect(warnings[0]?.message).toContain('Preset "__proto__" not found');
+    expect(config.agents?.oracle?.model).toBe('root');
+  });
+
   test('silent: true on missing preset still calls onWarning but not console.warn', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
