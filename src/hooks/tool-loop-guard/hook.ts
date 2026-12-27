@@ -46,11 +46,12 @@ const LOOP_GUARD_BLOCK_AT = 5;
 /**
  * Tools exempt from the entire guard: long-lived task management / lifecycle
  * tools whose identical repeated invocation is legitimate.
+ *
+ * Sets, not plain-object tables: membership by `table[tool]` would resolve
+ * `Object.prototype` members, so a tool named e.g. `constructor` (already
+ * lowercase, like the normalized tool name) would read as exempt.
  */
-const LOOP_GUARD_EXEMPT: Record<string, true> = {
-  task: true,
-  task_cancel: true,
-};
+const LOOP_GUARD_EXEMPT: ReadonlySet<string> = new Set(['task', 'task_cancel']);
 
 /**
  * Tools that may be hard-blocked when repeated. Only read-only file analysis
@@ -58,11 +59,11 @@ const LOOP_GUARD_EXEMPT: Record<string, true> = {
  * Task supervision (task_status) stays warn-only to prevent terminal
  * result retrieval deadlocks.
  */
-const LOOP_GUARD_BLOCK_TOOLS: Record<string, true> = {
-  read: true,
-  grep: true,
-  glob: true,
-};
+const LOOP_GUARD_BLOCK_TOOLS: ReadonlySet<string> = new Set([
+  'read',
+  'grep',
+  'glob',
+]);
 
 const LOOP_GUARD_MARKER = '[REPEATED TOOL CALLS - STOP]';
 
@@ -237,7 +238,7 @@ export function createToolLoopGuardHook(
       keepSessionsBounded();
       const tool = input.tool.toLowerCase();
 
-      if (LOOP_GUARD_EXEMPT[tool]) {
+      if (LOOP_GUARD_EXEMPT.has(tool)) {
         resetTaskSupervision(sessionID);
         return;
       }
@@ -292,7 +293,7 @@ export function createToolLoopGuardHook(
         existing &&
         existing.last === key &&
         existing.runs >= LOOP_GUARD_BLOCK_AT &&
-        LOOP_GUARD_BLOCK_TOOLS[tool]
+        LOOP_GUARD_BLOCK_TOOLS.has(tool)
       ) {
         log('[tool-loop-guard] blocked repeated tool call', {
           sessionID,
@@ -320,7 +321,7 @@ export function createToolLoopGuardHook(
       const sessionID = input.sessionID;
       if (!sessionID) return;
       const tool = input.tool.toLowerCase();
-      if (LOOP_GUARD_EXEMPT[tool]) return;
+      if (LOOP_GUARD_EXEMPT.has(tool)) return;
 
       const call = input.callID ? callKeys.get(input.callID) : undefined;
       if (input.callID) callKeys.delete(input.callID);
