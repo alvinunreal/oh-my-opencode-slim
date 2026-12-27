@@ -6,7 +6,9 @@ export function formatSearchResult(result: SgResult): string {
   }
 
   if (result.matches.length === 0) {
-    return 'No matches found.';
+    return result.truncated
+      ? `Report truncated (${result.truncatedReason}); no complete match fits in it.`
+      : 'No matches found.';
   }
 
   const lines: string[] = [];

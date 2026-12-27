@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { join } from 'node:path';
 import { createTimerHarness, tick } from '../../utils/test-timers';
 import { getAstGrepPath, runSg } from './cli';
-import { DEFAULT_TIMEOUT_MS, getSgCliPath, setSgCliPath } from './constants';
+import {
+  DEFAULT_MAX_OUTPUT_BYTES,
+  DEFAULT_TIMEOUT_MS,
+  getSgCliPath,
+  setSgCliPath,
+} from './constants';
 
 const OPTIONS = {
   pattern: 'foo($A)',
@@ -446,5 +451,57 @@ describe('runSg execution lifecycle', () => {
     expect(result.error).toBe(`Session directory does not exist: ${cwd}`);
     expect(spawn).not.toHaveBeenCalled();
     expect(deps.pending()).toBe(0);
+  });
+
+  test('recovers complete top-level matches when truncated inside nested objects or strings', async () => {
+    const deps = setup();
+    const first = JSON.stringify({
+      text: 'foo({ a: 1 }, "escaped \\"},\\"")',
+      range: {
+        byteOffset: { start: 0, end: 30 },
+        start: { line: 0, column: 0 },
+        end: { line: 0, column: 30 },
+      },
+      file: 'a.js',
+      lines: 'foo({ a: 1 }, "escaped \\"},\\"")',
+      language: 'JavaScript',
+    });
+    const padding = 'x'.repeat(DEFAULT_MAX_OUTPUT_BYTES);
+    // Cut right after a nested "}," inside the second match object.
+    const secondPrefix = `{"text":"foo({ b: 2 }, \\"${padding.slice(0, DEFAULT_MAX_OUTPUT_BYTES - first.length - 80)}\\")","range":{"byteOffset":{"start":31,"end":60},"start":{"line":1,"column":0},"end":{"line":1`;
+    const stdout = `[${first},${secondPrefix}`;
+    expect(stdout.length).toBeGreaterThanOrEqual(DEFAULT_MAX_OUTPUT_BYTES);
+
+    const spawn = () => ({
+      stdout: async () => stdout,
+      stderr: async () => '',
+      exited: Promise.resolve(0),
+      kill: deps.kill,
+    });
+    const result = await runSg(OPTIONS, { ...deps, spawn });
+    expect(result.error).toBeUndefined();
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('max_output_bytes');
+    expect(result.totalMatches).toBe(1);
+    expect(result.matches).toHaveLength(1);
+    expect(result.matches[0].file).toBe('a.js');
+  });
+
+  test('returns parse error for oversized non-JSON output', async () => {
+    const deps = setup();
+    const stdout = 'not-json'.repeat(
+      Math.ceil(DEFAULT_MAX_OUTPUT_BYTES / 8) + 1,
+    );
+    const spawn = () => ({
+      stdout: async () => stdout,
+      stderr: async () => '',
+      exited: Promise.resolve(0),
+      kill: deps.kill,
+    });
+    const result = await runSg(OPTIONS, { ...deps, spawn });
+    expect(result.error).toBe('Output too large and could not be parsed');
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('max_output_bytes');
+    expect(result.matches).toEqual([]);
   });
 });
