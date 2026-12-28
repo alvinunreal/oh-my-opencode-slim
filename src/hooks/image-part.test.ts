@@ -59,6 +59,27 @@ describe('asImagePart host shape matrix', () => {
       });
     });
 
+    it('materializes data URLs with mime parameters or differing case', () => {
+      // Mime types and the data-URL scheme are case-insensitive, and
+      // parameters may precede `;base64`; identity must survive both.
+      for (const url of [
+        `data:image/png;charset=utf-8;base64,${IMG_BASE64}`,
+        `data:IMAGE/PNG;base64,${IMG_BASE64}`,
+        `DATA:image/png;BASE64,${IMG_BASE64}`,
+      ]) {
+        const view = asImagePart({ type: 'file', url });
+        expect(view).toMatchObject({ view: 'bytes', ext: '.png' });
+        expect((view as { bytes: Buffer }).bytes.equals(IMG_BYTES)).toBe(true);
+      }
+      expect(
+        asImagePart({
+          type: 'media',
+          mediaType: 'Image/PNG; charset=binary',
+          data: IMG_BASE64,
+        }),
+      ).toMatchObject({ view: 'bytes', ext: '.png' });
+    });
+
     it('treats a v1 image behind a remote URL as remote', () => {
       expect(
         asImagePart({ type: 'image', url: 'https://example.com/a.png' }),
