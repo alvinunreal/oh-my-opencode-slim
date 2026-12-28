@@ -145,6 +145,22 @@ describe('redactSecretsForLog', () => {
     expect(out).not.toContain(token);
   });
 
+  test('masks credentials containing ~ (RFC 6750 b64token alphabet)', () => {
+    // Tilde is a legal b64token character. Without it in the charset
+    // the auth rule masked only the part before the first `~` and left
+    // the rest of the credential in the log verbatim.
+    const bearer = 'abcdefgh~ijklmnop1234567890';
+    const out = redactSecretsForLog(`Authorization: Bearer ${bearer}`);
+    expect(out).toBe('Authorization: Bearer abcd…90');
+    expect(out).not.toContain('ijklmnop');
+    // Same gap in the generic rule: a tilde split one 41-char opaque
+    // token into two sub-32 runs that both passed through unmasked.
+    const opaque = 'AbCdEfGhIjKlMnOp~QrStUvWxYz0123456789abcd';
+    const out2 = redactSecretsForLog(`session ${opaque} end`);
+    expect(out2).toBe('session AbCd…cd end');
+    expect(out2).not.toContain(opaque);
+  });
+
   test('masks every occurrence, not just the first', () => {
     const a = ['sk-', 'aaaaaaaaaaaaaaaa', 'aaaaaa'].join('');
     const b = GH_TOKEN('ghp');

@@ -56,9 +56,12 @@ const REDACTION_RULES: RedactionRule[] = [
   },
   // Authorization schemes: keep the scheme word, mask the credential.
   // Scheme names are case-insensitive (RFC 9110 §11.1); lowercase
-  // spellings are common in HTTP/2-normalized header logs.
+  // spellings are common in HTTP/2-normalized header logs. The
+  // credential charset is the RFC 6750 b64token alphabet, tilde
+  // included — omitting it masked only the part before the first `~`
+  // and left the rest of the credential in the log verbatim.
   {
-    pattern: /\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._+/=-]{8,}/gi,
+    pattern: /\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
     replace: (match) => {
       const split = match.match(/^(\S+)(\s+)([\s\S]+)$/);
       if (!split) return maskWhole(match);
@@ -78,7 +81,10 @@ const REDACTION_RULES: RedactionRule[] = [
         : `${match.slice(0, match.length - groups[0].length - 1)}${maskToken(groups[0])}@`,
   },
   // Generic long opaque run (unknown vendor scheme, high-entropy blob).
-  { pattern: /\b[A-Za-z0-9_\-/.+=]{32,}\b/g, replace: maskWhole },
+  // Tilde belongs to the run alphabet for the same b64token reason as
+  // above: without it a tilde splits one long token into two short
+  // runs that both slip under the 32-char threshold.
+  { pattern: /\b[A-Za-z0-9_\-/.~+=]{32,}\b/g, replace: maskWhole },
 ];
 
 export function redactSecretsForLog(input: string): string {
