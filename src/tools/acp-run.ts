@@ -659,12 +659,19 @@ function collectText(update: Record<string, unknown>, chunks: string[]): void {
   if (text) chunks.push(text);
 }
 
-const PROGRESS_GLYPHS: Record<string, string> = {
-  pending: '○',
-  in_progress: '▸',
-  completed: '✓',
-  failed: '✗',
-};
+// Null-prototype so an ACP-supplied status naming an Object.prototype
+// member (`constructor`, `toString`, ...) misses and falls back to '·'
+// instead of resolving through the prototype chain (same pattern as
+// AGENT_ALIASES in src/config/constants.ts).
+const PROGRESS_GLYPHS: Record<string, string> = Object.assign(
+  Object.create(null),
+  {
+    pending: '○',
+    in_progress: '▸',
+    completed: '✓',
+    failed: '✗',
+  },
+);
 /** Rolling progress cap: drop the oldest tracked call beyond this. */
 const PROGRESS_CAP = 40;
 /** How many recent progress lines the TUI metadata carries. */
