@@ -258,6 +258,78 @@ function jsoncFormattingOptions(source: string) {
   };
 }
 
+type JsoncNode = NonNullable<ReturnType<typeof parseTree>>;
+
+/**
+ * Find the first shadowed duplicate property: an earlier property whose
+ * name repeats later in the same object. The parser only exposes the
+ * last duplicate, so earlier ones are dead text — but `modify()` edits
+ * the first match, which would leave the live duplicate untouched and
+ * silently swallow the write.
+ */
+function findShadowedDuplicate(
+  node: JsoncNode,
+): { properties: JsoncNode[]; index: number } | undefined {
+  if (node.type === 'object') {
+    const properties = (node.children ?? []).filter(
+      (child) => child.type === 'property',
+    );
+    const seen = new Set<unknown>();
+    for (let index = properties.length - 1; index >= 0; index -= 1) {
+      const name = properties[index].children?.[0]?.value;
+      if (seen.has(name)) return { properties, index };
+      seen.add(name);
+    }
+    for (const property of properties) {
+      const value = property.children?.[1];
+      const found = value && findShadowedDuplicate(value);
+      if (found) return found;
+    }
+  } else if (node.type === 'array') {
+    for (const element of node.children ?? []) {
+      const found = findShadowedDuplicate(element);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Remove shadowed duplicate properties (all but the last of each name,
+ * at every nesting level) so token-level edits land on the property
+ * the parser actually exposes. Comments and unrelated bytes survive:
+ * only the dead property and its following comma are cut, re-parsing
+ * after each removal like `removeTopLevelJsonProperty` does.
+ */
+function stripShadowedDuplicates(source: string): string {
+  let latest = source;
+  while (true) {
+    const errors: Parameters<typeof parseTree>[1] = [];
+    const root = parseTree(latest, errors, { allowTrailingComma: true });
+    if (errors.length > 0 || !root) return latest;
+    const duplicate = findShadowedDuplicate(root);
+    if (!duplicate) return latest;
+    const { properties, index } = duplicate;
+    const property = properties[index];
+    const propertyEnd = property.offset + property.length;
+    // A later sibling always exists (the live duplicate), so a comma
+    // token separates this property from the next one.
+    const comma = findCommaToken(
+      latest,
+      propertyEnd,
+      properties[index + 1].offset,
+    );
+    if (!comma) return latest;
+    const removals = [
+      { start: property.offset, end: propertyEnd },
+      { start: comma.offset, end: comma.offset + comma.length },
+    ].sort((a, b) => b.start - a.start);
+    for (const removal of removals) {
+      latest = latest.slice(0, removal.start) + latest.slice(removal.end);
+    }
+  }
+}
+
 function jsoncDiff(
   source: string,
   original: unknown,
@@ -265,6 +337,7 @@ function jsoncDiff(
   path: (string | number)[] = [],
 ): string {
   if (JSON.stringify(original) === JSON.stringify(updated)) return source;
+  if (path.length === 0) source = stripShadowedDuplicates(source);
 
   if (
     Array.isArray(original) &&

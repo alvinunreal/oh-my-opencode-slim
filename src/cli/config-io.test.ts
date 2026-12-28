@@ -296,6 +296,60 @@ describe('config-io', () => {
     expect(parseJsonConfigText(savedText)).toEqual({});
   });
 
+  test('mutateJsonFile edits the live duplicate key, not the shadowed one', () => {
+    const path = join(tmpDir, 'duplicate-keys.jsonc');
+    writeFileSync(
+      path,
+      '{\n  // keep this explanation\n  "preset": "first",\n  "preset": "second",\n  "unrelated": 42,\n}\n',
+    );
+
+    mutateJsonFile(path, (current) => ({ ...current, preset: 'new' }));
+
+    const savedText = readFileSync(path, 'utf-8');
+    expect(savedText).toContain('// keep this explanation');
+    expect(savedText.match(/"preset"\s*:/g) ?? []).toHaveLength(1);
+    expect(parseJsonConfigText(savedText)).toEqual({
+      preset: 'new',
+      unrelated: 42,
+    });
+  });
+
+  test('mutateJsonFile deletes a duplicated key completely', () => {
+    const path = join(tmpDir, 'duplicate-keys-delete.jsonc');
+    writeFileSync(
+      path,
+      '{\n  "preset": "first",\n  "preset": "second",\n  "unrelated": 42\n}\n',
+    );
+
+    mutateJsonFile(path, (current) => {
+      delete current.preset;
+      return current;
+    });
+
+    const savedText = readFileSync(path, 'utf-8');
+    expect(savedText.match(/"preset"\s*:/g) ?? []).toHaveLength(0);
+    expect(parseJsonConfigText(savedText)).toEqual({ unrelated: 42 });
+  });
+
+  test('mutateJsonFile edits duplicated keys in nested objects', () => {
+    const path = join(tmpDir, 'duplicate-keys-nested.jsonc');
+    writeFileSync(
+      path,
+      '{\n  "nested": { "value": 1, "value": 2 },\n  "list": [{ "value": 3, "value": 4 }]\n}\n',
+    );
+
+    mutateJsonFile(path, (current) => {
+      (current.nested as Record<string, unknown>).value = 9;
+      (current.list as Record<string, unknown>[])[0].value = 9;
+      return current;
+    });
+
+    expect(parseJsonConfigText(readFileSync(path, 'utf-8'))).toEqual({
+      nested: { value: 9 },
+      list: [{ value: 9 }],
+    });
+  });
+
   test('mutateJsonFile preserves JSONC comments and unrelated keys', () => {
     const path = join(tmpDir, 'settings.jsonc');
     writeFileSync(
