@@ -159,6 +159,22 @@ describe('applyUnifiedDiff', () => {
     const applied = applyUnifiedDiff('a\nb\nc', patch);
     expect(applied.ok).toBe(false);
   });
+
+  test('rejects a truncated final hunk followed only by empty lines', () => {
+    // Regression: trailing blank context must not be inferred for a
+    // header-only hunk, or the synthesized blank context line would let
+    // a cut-off patch apply as a no-op instead of being rejected.
+    const source = 'alpha\nx\n\nkeep';
+    const patch = [
+      '@@ -1,1 +1,1 @@',
+      '-alpha',
+      '+beta',
+      '@@ -3,1 +3,1 @@',
+      '',
+      '',
+    ].join('\n');
+    expect(applyUnifiedDiff(source, patch).ok).toBe(false);
+  });
 });
 
 describe('rewriteInterviewDocument', () => {

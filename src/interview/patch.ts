@@ -95,8 +95,13 @@ function parseHunks(patch: string): Hunk[] | { failedHunk: string } {
     ) {
       if (current.body[index].length === 0) trailingEmptyLines += 1;
     }
+    // Only infer when the hunk has an actual body line: a header-only
+    // (truncated) hunk followed by empty lines must stay rejected, not
+    // gain a synthesized blank context line that applies as a no-op.
     const trailingBlankContext =
-      oldDeficit > 0 && oldDeficit === current.newCount - bodyNewCount
+      lastBodyIndex >= 0 &&
+      oldDeficit > 0 &&
+      oldDeficit === current.newCount - bodyNewCount
         ? Math.min(oldDeficit, Math.max(0, trailingEmptyLines - 1))
         : 0;
     let trailingBlankContextLeft = trailingBlankContext;
