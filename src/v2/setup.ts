@@ -56,6 +56,7 @@ import {
 import { appendRefusalCorrections } from '../hooks/refusal-corrections';
 import { BACKGROUND_JOB_BOARD_METADATA_KEY } from '../hooks/volatile-message';
 import { OhMyOpenCodeLite } from '../index';
+import { containsInterviewStateOpenTag } from '../interview/parser';
 import { MarketplaceBusyError } from '../marketplace/errors';
 import {
   retryMarketplaceLeases,
@@ -540,7 +541,7 @@ export function createSessionContextHandler(
               (part.toolName ?? part.name) === 'interview_submit_state') ||
             (part.type === 'text' &&
               typeof part.text === 'string' &&
-              part.text.includes('<interview_state'))
+              containsInterviewStateOpenTag(part.text))
               ? { ...part }
               : part,
           ),

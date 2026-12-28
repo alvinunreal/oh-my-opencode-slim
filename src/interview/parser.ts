@@ -46,6 +46,17 @@ export function hasInterviewStateBlock(text: string): boolean {
   return lower.includes(OPEN_TAG) && lower.includes(CLOSE_TAG);
 }
 
+const OPEN_TAG_PREFIX_PATTERN = /<interview_state/i;
+
+/**
+ * Cheap prefilter for parts that may carry a state block. Case-insensitive
+ * like the block search itself, so a case-variant tag the parser accepts
+ * is never screened out before it can be located.
+ */
+export function containsInterviewStateOpenTag(text: string): boolean {
+  return OPEN_TAG_PREFIX_PATTERN.test(text);
+}
+
 /**
  * Every block whose body parses. A preface that merely mentions the opening
  * tag is skipped, so the mention does not swallow the real block that follows.
