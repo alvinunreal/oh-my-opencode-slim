@@ -80,6 +80,15 @@ describe('asImagePart host shape matrix', () => {
       ).toMatchObject({ view: 'bytes', ext: '.png' });
     });
 
+    it('rejects a data URL with many parameters and no base64 marker', () => {
+      expect(
+        asImagePart({
+          type: 'file',
+          url: `data:image/png${';x'.repeat(10000)},abc`,
+        }),
+      ).toBeNull();
+    });
+
     it('treats a v1 image behind a remote URL as remote', () => {
       expect(
         asImagePart({ type: 'image', url: 'https://example.com/a.png' }),

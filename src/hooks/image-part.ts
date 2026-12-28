@@ -112,7 +112,7 @@ function decodePayload(data: unknown): Buffer | null {
 function parseDataUrl(url: string): { mime: string; data: string } | null {
   // Scheme, mime, and the base64 marker are case-insensitive, and
   // parameters may precede `;base64` (`data:image/png;charset=utf-8;base64,…`).
-  const match = url.match(/^data:([^;,]+)(?:;[^,]*)*;base64,([\s\S]+)$/i);
+  const match = url.match(/^data:([^;,]+)(?:;[^;,]*)*;base64,([\s\S]+)$/i);
   if (!match) return null;
   return { mime: match[1].trim().toLowerCase(), data: match[2] };
 }
