@@ -296,6 +296,58 @@ describe('config-io', () => {
     expect(parseJsonConfigText(savedText)).toEqual({});
   });
 
+  test('deletes the only duplicated setting with a trailing comma', () => {
+    const path = join(tmpDir, 'only.jsonc');
+    writeFileSync(path, '{"preset":"first","preset":"second",}');
+    mutateJsonFile(path, () => ({}));
+    expect(parseJsonConfigText(readFileSync(path, 'utf-8'))).toEqual({});
+  });
+
+  test('switching presets leaves unrelated duplicate definitions byte-identical', () => {
+    const path = join(tmpDir, 'switch.jsonc');
+    const presets = `"presets": {
+    "work": {
+      // Retained for reference
+      "description": "previous"
+    },
+    "work": { "description": "current" }
+  }`;
+    writeFileSync(path, `{\n  "preset": "old",\n  ${presets}\n}\n`);
+    mutateJsonFile(path, (current) => ({ ...current, preset: 'new' }));
+    const saved = readFileSync(path, 'utf-8');
+    expect(parseJsonConfigText(saved).preset).toBe('new');
+    expect(saved).toContain(presets);
+  });
+
+  test('plugin registration preserves unrelated duplicate permission order', async () => {
+    const path = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    const rules = '{"*":"deny","edit":"allow","*":"deny"}';
+    writeFileSync(path, `{"permission":${rules}}`);
+    process.argv[1] = '';
+    expect((await addPluginToOpenCodeConfig()).success).toBe(true);
+    const saved = readFileSync(path, 'utf-8');
+    expect(
+      Object.keys(parseJsonConfigText(saved).permission as object),
+    ).toEqual(['*', 'edit']);
+    expect(saved.match(/"\*"/g)).toHaveLength(2);
+  });
+
+  test('editing a duplicate parent retains its first position and latest children', () => {
+    const path = join(tmpDir, 'parent.jsonc');
+    writeFileSync(
+      path,
+      '{"rule":{"old":1},"edit":true,"rule":{"keep":2,"n":0},}',
+    );
+    mutateJsonFile(path, (current) => {
+      (current.rule as Record<string, unknown>).n = 1;
+      return current;
+    });
+    const parsed = parseJsonConfigText(readFileSync(path, 'utf-8'));
+    expect(Object.keys(parsed)).toEqual(['rule', 'edit']);
+    expect(parsed.rule).toEqual({ keep: 2, n: 1 });
+  });
+
   test('mutateJsonFile edits the live duplicate key, not the shadowed one', () => {
     const path = join(tmpDir, 'duplicate-keys.jsonc');
     writeFileSync(
