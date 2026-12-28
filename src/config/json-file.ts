@@ -17,6 +17,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
   applyEdits,
   createScanner,
+  findNodeAtLocation,
   modify,
   parseTree,
   SyntaxKind,
@@ -262,7 +263,18 @@ function jsoncDiff(
   source: string,
   original: unknown,
   updated: unknown,
-  path: (string | number)[] = [],
+): string {
+  const result = editJsonc(source, original, updated, []);
+  // Validate before publishing either a direct write or a prepared transaction.
+  parseJsonConfigText(result);
+  return result;
+}
+
+function editJsonc(
+  source: string,
+  original: unknown,
+  updated: unknown,
+  path: (string | number)[],
 ): string {
   if (JSON.stringify(original) === JSON.stringify(updated)) return source;
 
@@ -273,7 +285,7 @@ function jsoncDiff(
   ) {
     return updated.reduce(
       (latest, value, index) =>
-        jsoncDiff(latest, original[index], value, [...path, index]),
+        editJsonc(latest, original[index], value, [...path, index]),
       source,
     );
   }
@@ -293,15 +305,20 @@ function jsoncDiff(
     for (const key of keys) {
       const beforeHas = Object.hasOwn(before, key);
       const afterHas = Object.hasOwn(after, key);
-      if (beforeHas && afterHas) {
-        latest = jsoncDiff(latest, before[key], after[key], [...path, key]);
+      if (beforeHas) {
+        if (
+          afterHas &&
+          JSON.stringify(before[key]) === JSON.stringify(after[key])
+        )
+          continue;
+        latest = prepareProperty(latest, path, key, afterHas);
+        if (afterHas) {
+          latest = editJsonc(latest, before[key], after[key], [...path, key]);
+        }
       } else {
-        const edits = modify(
-          latest,
-          [...path, key],
-          afterHas ? after[key] : undefined,
-          { formattingOptions: jsoncFormattingOptions(latest) },
-        );
+        const edits = modify(latest, [...path, key], after[key], {
+          formattingOptions: jsoncFormattingOptions(latest),
+        });
         latest = applyEdits(latest, edits);
       }
     }
@@ -324,7 +341,6 @@ export function writeJsonAtomic(filePath: string, value: unknown): void {
   });
 }
 
-/** Read, mutate, and atomically publish a JSON/JSONC config under one lease. */
 function findCommaToken(
   source: string,
   start: number,
@@ -347,6 +363,93 @@ function findCommaToken(
   return match;
 }
 
+// jsonc-parser edits the first occurrence, while reads use the last
+// value at the first key's position. Only touch the key being changed.
+// Keeping its position matters for ordered permission rules.
+function prepareProperty(
+  source: string,
+  path: (string | number)[],
+  propertyName: string,
+  keepValue: boolean,
+): string {
+  let updated = source;
+  let liveValue: string | undefined;
+  while (true) {
+    const errors: Parameters<typeof parseTree>[1] = [];
+    const tree = parseTree(updated, errors, { allowTrailingComma: true });
+    const root = tree && findNodeAtLocation(tree, path);
+    if (errors.length || root?.type !== 'object')
+      throw new Error('Invalid JSONC config');
+    const properties = root.children ?? [];
+    const matches = (node: (typeof properties)[number]) =>
+      node.children?.[0]?.value === propertyName;
+    const index = properties.findLastIndex(matches);
+    if (index < 0) return updated;
+    if (keepValue) {
+      const value = properties[index].children?.[1];
+      if (!value) throw new Error('Invalid JSONC property');
+      if (index === properties.findIndex(matches)) {
+        if (liveValue === undefined) return updated;
+        return (
+          updated.slice(0, value.offset) +
+          liveValue +
+          updated.slice(value.offset + value.length)
+        );
+      }
+      liveValue ??= updated.slice(value.offset, value.offset + value.length);
+    }
+    const property = properties[index];
+    const propertyEnd = property.offset + property.length;
+    const removals: Array<{ start: number; end: number }> = [
+      { start: property.offset, end: propertyEnd },
+    ];
+
+    if (index < properties.length - 1) {
+      const next = properties[index + 1];
+      const comma = findCommaToken(updated, propertyEnd, next.offset);
+      if (!comma) {
+        throw new Error('Could not locate JSONC property separator');
+      }
+      removals.push({
+        start: comma.offset,
+        end: comma.offset + comma.length,
+      });
+    } else {
+      if (properties.length > 1) {
+        const previous = properties[index - 1];
+        const comma = findCommaToken(
+          updated,
+          previous.offset + previous.length,
+          property.offset,
+          true,
+        );
+        if (!comma) {
+          throw new Error('Could not locate JSONC property separator');
+        }
+        removals.push({
+          start: comma.offset,
+          end: comma.offset + comma.length,
+        });
+      }
+
+      // JSONC permits a trailing comma after the last property. Remove that
+      // token too, but preserve all whitespace/comments around it.
+      const rootEnd = root.offset + root.length;
+      const trailingComma = findCommaToken(updated, propertyEnd, rootEnd);
+      if (trailingComma) {
+        removals.push({
+          start: trailingComma.offset,
+          end: trailingComma.offset + trailingComma.length,
+        });
+      }
+    }
+
+    for (const removal of removals.sort((a, b) => b.start - a.start)) {
+      updated = updated.slice(0, removal.start) + updated.slice(removal.end);
+    }
+  }
+}
+
 /**
  * Remove all matching top-level JSON/JSONC properties while preserving comments belonging
  * to neighboring properties. Token scanning distinguishes real separators from
@@ -361,80 +464,9 @@ export function removeTopLevelJsonProperty(
 
     const currentText = readFileSync(configPath, 'utf-8');
     const hasBom = currentText.startsWith('\uFEFF');
-    let updated = hasBom ? currentText.slice(1) : currentText;
-    let removedAny = false;
-
-    // JSON permits duplicate object keys even though the parsed value only
-    // exposes the last one. Re-parse after each token-preserving removal so a
-    // successful call guarantees that no matching top-level override remains.
-    while (true) {
-      const errors: Parameters<typeof parseTree>[1] = [];
-      const root = parseTree(updated, errors, { allowTrailingComma: true });
-      if (errors.length > 0 || root?.type !== 'object') {
-        throw new Error('Invalid JSONC config');
-      }
-
-      const properties = (root.children ?? []).filter(
-        (node) => node.type === 'property',
-      );
-      const index = properties.findIndex(
-        (property) => property.children?.[0]?.value === propertyName,
-      );
-      if (index < 0) break;
-
-      const property = properties[index];
-      const propertyEnd = property.offset + property.length;
-      const removals: Array<{ start: number; end: number }> = [
-        { start: property.offset, end: propertyEnd },
-      ];
-
-      if (index < properties.length - 1) {
-        const next = properties[index + 1];
-        const comma = findCommaToken(updated, propertyEnd, next.offset);
-        if (!comma) {
-          throw new Error('Could not locate JSONC property separator');
-        }
-        removals.push({
-          start: comma.offset,
-          end: comma.offset + comma.length,
-        });
-      } else {
-        if (properties.length > 1) {
-          const previous = properties[index - 1];
-          const comma = findCommaToken(
-            updated,
-            previous.offset + previous.length,
-            property.offset,
-            true,
-          );
-          if (!comma) {
-            throw new Error('Could not locate JSONC property separator');
-          }
-          removals.push({
-            start: comma.offset,
-            end: comma.offset + comma.length,
-          });
-        }
-
-        // JSONC permits a trailing comma after the last property. Remove that
-        // token too, but preserve all whitespace/comments around it.
-        const rootEnd = root.offset + root.length;
-        const trailingComma = findCommaToken(updated, propertyEnd, rootEnd);
-        if (trailingComma) {
-          removals.push({
-            start: trailingComma.offset,
-            end: trailingComma.offset + trailingComma.length,
-          });
-        }
-      }
-
-      for (const removal of removals.sort((a, b) => b.start - a.start)) {
-        updated = updated.slice(0, removal.start) + updated.slice(removal.end);
-      }
-      removedAny = true;
-    }
-
-    if (!removedAny) return;
+    const source = hasBom ? currentText.slice(1) : currentText;
+    const updated = prepareProperty(source, [], propertyName, false);
+    if (updated === source) return;
     parseJsonConfigText(updated);
     writeBackupAtomic(configPath, currentText);
     writeAtomic(
@@ -444,6 +476,7 @@ export function removeTopLevelJsonProperty(
   });
 }
 
+/** Read, mutate, and atomically publish a JSON/JSONC config under one lease. */
 export function mutateJsonFile(
   configPath: string,
   mutate: (current: JsonConfig) => JsonConfig,

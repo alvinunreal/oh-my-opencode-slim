@@ -296,6 +296,112 @@ describe('config-io', () => {
     expect(parseJsonConfigText(savedText)).toEqual({});
   });
 
+  test('deletes the only duplicated setting with a trailing comma', () => {
+    const path = join(tmpDir, 'only.jsonc');
+    writeFileSync(path, '{"preset":"first","preset":"second",}');
+    mutateJsonFile(path, () => ({}));
+    expect(parseJsonConfigText(readFileSync(path, 'utf-8'))).toEqual({});
+  });
+
+  test('switching presets leaves unrelated duplicate definitions byte-identical', () => {
+    const path = join(tmpDir, 'switch.jsonc');
+    const presets = `"presets": {
+    "work": {
+      // Retained for reference
+      "description": "previous"
+    },
+    "work": { "description": "current" }
+  }`;
+    writeFileSync(path, `{\n  "preset": "old",\n  ${presets}\n}\n`);
+    mutateJsonFile(path, (current) => ({ ...current, preset: 'new' }));
+    const saved = readFileSync(path, 'utf-8');
+    expect(parseJsonConfigText(saved).preset).toBe('new');
+    expect(saved).toContain(presets);
+  });
+
+  test('plugin registration preserves unrelated duplicate permission order', async () => {
+    const path = join(tmpDir, 'opencode', 'opencode.json');
+    paths.ensureConfigDir();
+    const rules = '{"*":"deny","edit":"allow","*":"deny"}';
+    writeFileSync(path, `{"permission":${rules}}`);
+    process.argv[1] = '';
+    expect((await addPluginToOpenCodeConfig()).success).toBe(true);
+    const saved = readFileSync(path, 'utf-8');
+    expect(
+      Object.keys(parseJsonConfigText(saved).permission as object),
+    ).toEqual(['*', 'edit']);
+    expect(saved.match(/"\*"/g)).toHaveLength(2);
+  });
+
+  test('editing a duplicate parent retains its first position and latest children', () => {
+    const path = join(tmpDir, 'parent.jsonc');
+    writeFileSync(
+      path,
+      '{"rule":{"old":1},"edit":true,"rule":{"keep":2,"n":0},}',
+    );
+    mutateJsonFile(path, (current) => {
+      (current.rule as Record<string, unknown>).n = 1;
+      return current;
+    });
+    const parsed = parseJsonConfigText(readFileSync(path, 'utf-8'));
+    expect(Object.keys(parsed)).toEqual(['rule', 'edit']);
+    expect(parsed.rule).toEqual({ keep: 2, n: 1 });
+  });
+
+  test('mutateJsonFile edits the live duplicate key, not the shadowed one', () => {
+    const path = join(tmpDir, 'duplicate-keys.jsonc');
+    writeFileSync(
+      path,
+      '{\n  // keep this explanation\n  "preset": "first",\n  "preset": "second",\n  "unrelated": 42,\n}\n',
+    );
+
+    mutateJsonFile(path, (current) => ({ ...current, preset: 'new' }));
+
+    const savedText = readFileSync(path, 'utf-8');
+    expect(savedText).toContain('// keep this explanation');
+    expect(savedText.match(/"preset"\s*:/g) ?? []).toHaveLength(1);
+    expect(parseJsonConfigText(savedText)).toEqual({
+      preset: 'new',
+      unrelated: 42,
+    });
+  });
+
+  test('mutateJsonFile deletes a duplicated key completely', () => {
+    const path = join(tmpDir, 'duplicate-keys-delete.jsonc');
+    writeFileSync(
+      path,
+      '{\n  "preset": "first",\n  "preset": "second",\n  "unrelated": 42\n}\n',
+    );
+
+    mutateJsonFile(path, (current) => {
+      delete current.preset;
+      return current;
+    });
+
+    const savedText = readFileSync(path, 'utf-8');
+    expect(savedText.match(/"preset"\s*:/g) ?? []).toHaveLength(0);
+    expect(parseJsonConfigText(savedText)).toEqual({ unrelated: 42 });
+  });
+
+  test('mutateJsonFile edits duplicated keys in nested objects', () => {
+    const path = join(tmpDir, 'duplicate-keys-nested.jsonc');
+    writeFileSync(
+      path,
+      '{\n  "nested": { "value": 1, "value": 2 },\n  "list": [{ "value": 3, "value": 4 }]\n}\n',
+    );
+
+    mutateJsonFile(path, (current) => {
+      (current.nested as Record<string, unknown>).value = 9;
+      (current.list as Record<string, unknown>[])[0].value = 9;
+      return current;
+    });
+
+    expect(parseJsonConfigText(readFileSync(path, 'utf-8'))).toEqual({
+      nested: { value: 9 },
+      list: [{ value: 9 }],
+    });
+  });
+
   test('mutateJsonFile preserves JSONC comments and unrelated keys', () => {
     const path = join(tmpDir, 'settings.jsonc');
     writeFileSync(
