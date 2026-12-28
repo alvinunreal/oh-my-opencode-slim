@@ -210,6 +210,33 @@ describe('collapseInterviewHistory', () => {
     expect(second.parts[0].text).toContain('patch');
   });
 
+  test('stubs a kickoff whose state tag uses a case variant', () => {
+    const first = {
+      info: { role: 'assistant' },
+      parts: [
+        {
+          type: 'text',
+          text: '<INTERVIEW_STATE>{"summary":"# FULL SPEC\\n\\nDetails","questions":[]}</INTERVIEW_STATE>',
+        },
+      ],
+    };
+    const second = {
+      info: { role: 'assistant' },
+      parts: [
+        {
+          type: 'text',
+          text: '<Interview_State>{"summary":"short status","patch":"x","questions":[]}</Interview_State>',
+        },
+      ],
+    };
+
+    collapseInterviewHistory([first, second]);
+
+    expect(first.parts[0].text).toContain(INTERVIEW_SUMMARY_STUB);
+    expect(first.parts[0].text).not.toContain('FULL SPEC');
+    expect(second.parts[0].text).toContain('short status');
+  });
+
   test('preserves non-kickoff blocks in the same text part', () => {
     const first = {
       info: { role: 'assistant' },

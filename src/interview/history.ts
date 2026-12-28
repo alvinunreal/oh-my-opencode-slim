@@ -1,4 +1,5 @@
 import {
+  containsInterviewStateOpenTag,
   locateInterviewStateBlocks,
   parseInterviewStateJson,
   replaceInterviewStateBlocks,
@@ -155,7 +156,7 @@ export function collapseInterviewHistory(messages: HistoryMessage[]): void {
     for (const part of message.parts ?? []) {
       if (
         typeof part.text === 'string' &&
-        part.text.includes('<interview_state')
+        containsInterviewStateOpenTag(part.text)
       ) {
         const blocks = collectBlocks(part as TextPart);
         events.push(...blocks);
