@@ -486,6 +486,29 @@ describe('trackProgress', () => {
     expect(renamed?.title).toBe('✓ Read src/server.ts');
   });
 
+  test('unknown statuses naming Object.prototype members use the fallback glyph', () => {
+    for (const status of ['constructor', 'toString', 'hasOwnProperty']) {
+      const rendered = trackProgress(
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 't1',
+          title: 'Read x',
+          status,
+        },
+        new Map(),
+      );
+      expect(rendered?.title).toBe('· Read x');
+    }
+    const plan = trackProgress(
+      {
+        sessionUpdate: 'plan',
+        entries: [{ content: 'Run tests', status: 'constructor' }],
+      },
+      new Map(),
+    );
+    expect(plan?.title).toBe('· Run tests');
+  });
+
   test('updating an old call moves it into the tail', () => {
     const progress = new Map<string, string>();
     trackProgress(
