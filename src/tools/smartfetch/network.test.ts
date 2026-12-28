@@ -42,6 +42,41 @@ describe('smartfetch/network', () => {
     ).toBe('\u0001é');
   });
 
+  test('a BOM determines decoding ahead of meta sniffing and guessing', () => {
+    const html = '<html><head><title>Hi</title></head><body>café</body></html>';
+    const utf16le = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(html, 'utf16le'),
+    ]);
+    const le = decodeBody(utf16le, undefined, 'text/html');
+    expect(le.decodedCharset).toBe('utf-16le');
+    expect(le.decodeFallback).toBe(false);
+    expect(le.text).toBe(html);
+
+    const utf16beBody = Buffer.from(html, 'utf16le');
+    utf16beBody.swap16();
+    const be = decodeBody(
+      Buffer.concat([Buffer.from([0xfe, 0xff]), utf16beBody]),
+      undefined,
+      'text/html',
+    );
+    expect(be.decodedCharset).toBe('utf-16be');
+    expect(be.text).toBe(html);
+
+    // A UTF-8 BOM beats a conflicting meta declaration and is stripped
+    // instead of decoding as `ï»¿`.
+    const utf8bom = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(
+        html.replace('<title>', '<meta charset=windows-1252><title>'),
+      ),
+    ]);
+    const utf8 = decodeBody(utf8bom, undefined, 'text/html');
+    expect(utf8.decodedCharset).toBe('utf-8');
+    expect(utf8.text.startsWith('<html>')).toBe(true);
+    expect(utf8.text).toContain('café');
+  });
+
   test('sniffs HTML meta charset only inside the accepted 2048-byte window', () => {
     const makeBody = (padding: number) =>
       Uint8Array.from([

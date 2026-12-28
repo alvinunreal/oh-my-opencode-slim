@@ -361,11 +361,46 @@ export function isHtmlLikeContentType(contentType: string) {
   return mime === 'text/html' || mime === 'application/xhtml+xml';
 }
 
+/**
+ * A byte-order mark is the strongest encoding signal a body carries —
+ * the HTML sniffing algorithm checks it before transport or meta
+ * declarations. Without it a UTF-16 page falls through meta sniffing
+ * (nothing matches in NUL-interleaved bytes) into the windows-1252
+ * guess, and a UTF-8 BOM under a conflicting meta declaration decodes
+ * as `ï»¿`. UTF-32 signatures are deliberately not claimed: no
+ * TextDecoder label covers them, so they keep the existing fallback.
+ */
+function bomCharset(data: Uint8Array): string | undefined {
+  if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) {
+    return 'utf-8';
+  }
+  if (
+    data[0] === 0xff &&
+    data[1] === 0xfe &&
+    !(data[2] === 0 && data[3] === 0)
+  ) {
+    return 'utf-16le';
+  }
+  if (data[0] === 0xfe && data[1] === 0xff) return 'utf-16be';
+  return undefined;
+}
+
 export function decodeBody(
   data: Uint8Array,
   charset: string | undefined,
   contentType?: string,
 ): DecodedBody {
+  const bom = bomCharset(data);
+  if (bom) {
+    // TextDecoder strips the BOM for these labels.
+    return {
+      text: new TextDecoder(bom).decode(data),
+      decodedCharset: bom,
+      decodeFallback: false,
+      decodeWarning: undefined,
+    };
+  }
+
   let declaredCharset = charset?.trim() || undefined;
   if (!declaredCharset && contentType && isHtmlLikeContentType(contentType)) {
     declaredCharset = inferCharsetFromHtml(
