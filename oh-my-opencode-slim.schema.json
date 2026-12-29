@@ -1374,8 +1374,8 @@
             "type": "object",
             "propertyNames": {
               "type": "string",
-              "pattern": "^(?!(master|__proto__)$)",
-              "description": "Councillor name; the legacy \"master\" key was removed and \"__proto__\" is not allowed"
+              "pattern": "^(?!master$)",
+              "description": "Councillor name; the legacy \"master\" key was removed"
             },
             "additionalProperties": {
               "type": "object",

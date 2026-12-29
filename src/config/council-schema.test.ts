@@ -68,7 +68,7 @@ test('published schema rejects the legacy "master" preset key (propertyNames)', 
   const generated = z.toJSONSchema(CouncilPresetSchema, { io: 'input' }) as {
     propertyNames: { pattern?: string };
   };
-  expect(generated.propertyNames.pattern).toBe('^(?!(master|__proto__)$)');
+  expect(generated.propertyNames.pattern).toBe('^(?!master$)');
 });
 
 test('rejects empty model string', () => {
@@ -143,10 +143,30 @@ describe('CouncilPresetSchema', () => {
     }
   });
 
-  test('rejects a councillor named __proto__ instead of dropping it', () => {
+  test('keeps a councillor named __proto__ as an own property', () => {
     const raw = JSON.parse(
       '{"__proto__":{"model":"openai/gpt-x"},"alpha":{"model":"openai/gpt-y"}}',
     );
+    const result = CouncilPresetSchema.safeParse(raw);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(Object.keys(result.data)).toEqual(['__proto__', 'alpha']);
+      expect(Object.hasOwn(result.data, '__proto__')).toBe(true);
+      expect(
+        Object.getOwnPropertyDescriptor(result.data, '__proto__')?.value?.model,
+      ).toBe('openai/gpt-x');
+      expect(result.data.alpha?.model).toBe('openai/gpt-y');
+      // Own property, not a prototype mutation or pollution.
+      expect(Object.getPrototypeOf(result.data)).toBe(Object.prototype);
+      expect(
+        (Object.prototype as Record<string, unknown>).model,
+      ).toBeUndefined();
+      expect(({} as Record<string, unknown>).model).toBeUndefined();
+    }
+  });
+
+  test('still validates the config of a councillor named __proto__', () => {
+    const raw = JSON.parse('{"__proto__":{"model":""}}');
     const result = CouncilPresetSchema.safeParse(raw);
     expect(result.success).toBe(false);
     if (!result.success) {
