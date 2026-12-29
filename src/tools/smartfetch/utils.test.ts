@@ -57,6 +57,32 @@ describe('smartfetch/utils', () => {
     ).not.toContain('very_short_content');
   });
 
+  test('counts Thai/Lao/Khmer/Myanmar letters individually, not per phrase', () => {
+    // These scripts do not delimit words with whitespace either; spaces
+    // separate phrases or sentences. Combining marks do not count.
+    expect(wordCount('สวัสดีครับ')).toBe(7);
+    expect(wordCount('ສະບາຍດີ')).toBe(6);
+    expect(wordCount('សួស្តី')).toBe(3);
+    expect(wordCount('မင်္ဂလာပါ')).toBe(5);
+    expect(wordCount('hello สวัสดี')).toBe(5);
+
+    const thai =
+      'การเรียนรู้ของเครื่องเป็นสาขาหนึ่งของปัญญาประดิษฐ์ที่ช่วยให้คอมพิวเตอร์เรียนรู้จากข้อมูลได้โดยไม่ต้องเขียนโปรแกรมอย่างชัดเจน '.repeat(
+        20,
+      );
+    expect(wordCount(thai)).toBe(1920);
+    expect(
+      detectQualitySignals({
+        text: thai,
+        markdown: thai,
+        rawContent: thai,
+        wordCount: wordCount(thai),
+        sourceKind: 'text',
+        extractedMain: true,
+      }),
+    ).not.toContain('very_short_content');
+  });
+
   test('SF-05: preserves inline whitespace separators without indenting block starts', async () => {
     const html = `<html><body><article><p> \n <strong>Hello</strong> <em>world</em> !</p><p> \n <strong>Next</strong> block</p><p>${'Useful article content with enough detail for Readability. '.repeat(12)}</p></article></body></html>`;
     const article = await extractFromHtml(html, 'https://example.com/', true);
