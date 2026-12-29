@@ -3,6 +3,18 @@ import { resolve } from 'node:path';
 import type { Assertion, Transcript } from './schema';
 import { REPO_ROOT } from './suites';
 
+/**
+ * Agent-name matcher shared by `agent_routed` / `agent_not_routed`: a
+ * trailing `*` (e.g. `councillor-*`) matches by case-insensitive prefix,
+ * anything else must match the whole name. Both directions must agree, or
+ * a wildcard exclusion false-passes while the wildcard inclusion matches.
+ */
+function agentNameMatcher(value: string): (name: string) => boolean {
+  return value.endsWith('*') && value.length > 1
+    ? (name) => name.toLowerCase().startsWith(value.slice(0, -1).toLowerCase())
+    : (name) => name.toLowerCase() === value.toLowerCase();
+}
+
 export async function checkAssertion(
   assertion: Assertion,
   output: string,
@@ -163,12 +175,7 @@ export async function checkAssertion(
 
     case 'agent_routed': {
       const invocations = transcript?.agentInvocations ?? [];
-      const value = assertion.value;
-      const match =
-        value.endsWith('*') && value.length > 1
-          ? (name: string) =>
-              name?.toLowerCase().startsWith(value.slice(0, -1).toLowerCase())
-          : (name: string) => name?.toLowerCase() === value.toLowerCase();
+      const match = agentNameMatcher(assertion.value);
       const found = invocations.some((i) => match(i.agent ?? ''));
       return {
         passed: found,
@@ -180,9 +187,8 @@ export async function checkAssertion(
 
     case 'agent_not_routed': {
       const invocations = transcript?.agentInvocations ?? [];
-      const found = invocations.some(
-        (i) => i.agent?.toLowerCase() === assertion.value.toLowerCase(),
-      );
+      const match = agentNameMatcher(assertion.value);
+      const found = invocations.some((i) => match(i.agent ?? ''));
       return {
         passed: !found,
         evidence: found
