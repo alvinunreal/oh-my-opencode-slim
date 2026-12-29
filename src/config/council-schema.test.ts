@@ -68,7 +68,7 @@ test('published schema rejects the legacy "master" preset key (propertyNames)', 
   const generated = z.toJSONSchema(CouncilPresetSchema, { io: 'input' }) as {
     propertyNames: { pattern?: string };
   };
-  expect(generated.propertyNames.pattern).toBe('^(?!master$)');
+  expect(generated.propertyNames.pattern).toBe('^(?!(master|__proto__)$)');
 });
 
 test('rejects empty model string', () => {
@@ -140,6 +140,19 @@ describe('CouncilPresetSchema', () => {
     expect(result.success).toBe(true);
     if (result.success) {
       expect(Object.keys(result.data)).toEqual(['solo']);
+    }
+  });
+
+  test('rejects a councillor named __proto__ instead of dropping it', () => {
+    const raw = JSON.parse(
+      '{"__proto__":{"model":"openai/gpt-x"},"alpha":{"model":"openai/gpt-y"}}',
+    );
+    const result = CouncilPresetSchema.safeParse(raw);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.map((i) => i.message).join(' ')).toContain(
+        '__proto__',
+      );
     }
   });
 

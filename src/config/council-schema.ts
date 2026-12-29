@@ -64,25 +64,29 @@ export type CouncillorConfig = z.infer<typeof CouncillorConfigSchema>;
  * A named preset grouping several councillors.
  *
  * All keys are treated as councillor names mapping to councillor configs.
- * The legacy `master` key is rejected at the key level, so the restriction
- * is visible in the published JSON schema (propertyNames.pattern) too.
+ * The legacy `master` key and `__proto__` are rejected at the key level, so
+ * the restriction is visible in the published JSON schema
+ * (propertyNames.pattern) too. `__proto__` must fail loudly: zod records
+ * skip it, so accepting it would silently drop that councillor.
  */
-export const CouncilPresetSchema = z
+const CouncilPresetRecordSchema = z
   .record(
     z
       .string()
-      .regex(/^(?!master$)/)
-      .describe('Councillor name; the legacy "master" key was removed'),
+      .regex(/^(?!(master|__proto__)$)/)
+      .describe(
+        'Councillor name; the legacy "master" key was removed and "__proto__" is not allowed',
+      ),
     z.record(z.string(), z.unknown()),
     {
       error: (iss) =>
         iss.code === 'invalid_key'
-          ? 'the legacy "master" preset key was removed'
+          ? 'councillor name must not be "master" (removed) or "__proto__"'
           : undefined,
     },
   )
   .transform((entries, ctx) => {
-    const councillors: Record<string, CouncillorConfig> = {};
+    const councillors: Array<[string, CouncillorConfig]> = [];
 
     for (const [key, raw] of Object.entries(entries)) {
       const parsed = CouncillorConfigSchema.safeParse(raw);
@@ -95,11 +99,25 @@ export const CouncilPresetSchema = z
         });
         return z.NEVER;
       }
-      councillors[key] = parsed.data;
+      councillors.push([key, parsed.data]);
     }
 
-    return councillors;
+    // fromEntries creates own properties even for `__proto__`, where
+    // index assignment would set the prototype and drop the councillor.
+    return Object.fromEntries(councillors) as Record<string, CouncillorConfig>;
   });
+
+// Zod records skip an own `__proto__` key before key validation runs, so
+// the key-level regex alone cannot reject it; check the raw input first.
+export const CouncilPresetSchema = z.preprocess((raw, ctx) => {
+  if (raw && typeof raw === 'object' && Object.hasOwn(raw, '__proto__')) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'councillor name must not be "__proto__"',
+    });
+  }
+  return raw;
+}, CouncilPresetRecordSchema);
 
 /** Declared council keys; anything else is reported and dropped. */
 export const COUNCIL_CONFIG_KEYS: readonly string[] = [
