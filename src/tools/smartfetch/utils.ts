@@ -2,19 +2,21 @@ import { escapeHtml } from '../../utils/escape-html';
 import { parseFrontmatter } from '../../utils/frontmatter';
 import type { CachedFetch, ExtractedContent } from './types';
 
-// Han, Hiragana, and Katakana text is not whitespace-delimited, so each
-// character counts as one word; otherwise a long Chinese or Japanese
-// article counts as a single word and trips the short-content quality
-// signals in detectQualitySignals.
-const CJK_CHARACTERS =
-  /[[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]&&\p{Letter}]/gv;
+// Han, Hiragana, Katakana, Thai, Lao, Khmer, and Myanmar text is not
+// whitespace-delimited (spaces separate phrases or sentences, not words),
+// so each letter counts as one word; otherwise a long article in one of
+// those scripts counts as a handful of words and trips the short-content
+// quality signals in detectQualitySignals. The \p{Letter} intersection
+// keeps combining marks (Thai tone marks, Khmer subscripts, ...) out.
+const SPACELESS_SCRIPT_LETTERS =
+  /[[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Thai}\p{Script_Extensions=Lao}\p{Script_Extensions=Khmer}\p{Script_Extensions=Myanmar}]&&\p{Letter}]/gv;
 
 export function wordCount(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
-  const cjkCount = trimmed.match(CJK_CHARACTERS)?.length ?? 0;
+  const cjkCount = trimmed.match(SPACELESS_SCRIPT_LETTERS)?.length ?? 0;
   if (cjkCount === 0) return trimmed.split(/\s+/).length;
-  const rest = trimmed.replace(CJK_CHARACTERS, ' ').trim();
+  const rest = trimmed.replace(SPACELESS_SCRIPT_LETTERS, ' ').trim();
   const restCount = rest
     ? rest.split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length
     : 0;
