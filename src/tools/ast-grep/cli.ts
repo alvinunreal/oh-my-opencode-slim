@@ -141,6 +141,7 @@ function recoverTruncatedMatchArray(raw: string): CliMatch[] | null {
   const start = raw.search(/\S/);
   if (start === -1 || raw[start] !== '[') return null;
 
+  // An empty report is far below the byte limit, so a cut array has a match.
   const firstElementOffset = raw.slice(start + 1).search(/\S/);
   if (
     firstElementOffset === -1 ||
