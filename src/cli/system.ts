@@ -158,35 +158,51 @@ export function findOpenCode(
     resolvePathCommand('opencode', environment) ?? 'opencode',
     ...getOpenCodePaths(environment),
   ];
-  let unsupported: OpenCodeHost | undefined;
-  const timedOut: string[] = [];
-  // Retry slow candidates in priority order; the first usable host wins,
-  // otherwise remember an unsupported one as the last resort.
+  // Unsupported hosts are only a last resort, but among themselves the
+  // earliest candidate wins — even when it only answers on the slow retry
+  // after a later candidate already replied. Track the candidate index so
+  // a retried higher-priority unsupported host can displace a fallback
+  // recorded from a lower-priority one. Any usable host still beats every
+  // unsupported fallback.
+  let unsupported: { host: OpenCodeHost; index: number } | undefined;
+  const rememberUnsupported = (host: OpenCodeHost, index: number) => {
+    if (!unsupported || index < unsupported.index) {
+      unsupported = { host, index };
+    }
+  };
+  const timedOut: { path: string; index: number }[] = [];
+  // Retry slow candidates in priority order; the first usable host wins.
   const retryTimedOut = (): OpenCodeHost | undefined => {
-    for (const path of timedOut) {
-      const host = probeOpenCode(path, environment, slowRetryTimeoutMs);
+    for (const candidate of timedOut) {
+      const host = probeOpenCode(
+        candidate.path,
+        environment,
+        slowRetryTimeoutMs,
+      );
       if (host && host !== 'timeout') {
         if (classifyOpenCodeVersion(host.version) !== 'unsupported') {
           return host;
         }
-        unsupported ??= host;
+        rememberUnsupported(host, candidate.index);
       }
     }
     return undefined;
   };
+  let index = 0;
   for (const path of new Set(paths)) {
+    const candidateIndex = index++;
     if (!path) continue;
     const host = probeOpenCode(path, environment, versionTimeoutMs);
     if (host === 'timeout') {
-      timedOut.push(path);
+      timedOut.push({ path, index: candidateIndex });
     } else if (host) {
       if (classifyOpenCodeVersion(host.version) !== 'unsupported') {
         // An earlier candidate that merely started slowly outranks this
         // one, so give it its retry before settling.
         return retryTimedOut() ?? host;
       }
-      unsupported ??= host;
+      rememberUnsupported(host, candidateIndex);
     }
   }
-  return retryTimedOut() ?? unsupported ?? null;
+  return retryTimedOut() ?? unsupported?.host ?? null;
 }
