@@ -345,6 +345,23 @@ describe('result formatting', () => {
         (await checkAssertion(assertion, '', transcript)).evidence,
       ).toContain('incorrectly invoked');
     });
+    test('agent_not_routed honours trailing-* wildcard like agent_routed', async () => {
+      const assertion: Assertion = {
+        type: 'agent_not_routed',
+        value: 'councillor-*',
+        description: 'test',
+      };
+      const invoked: Transcript = {
+        messages: [],
+        agentInvocations: [{ agent: 'councillor-1' }],
+      };
+      expect((await checkAssertion(assertion, '', invoked)).passed).toBe(false);
+      const absent: Transcript = {
+        messages: [],
+        agentInvocations: [{ agent: 'fixer' }],
+      };
+      expect((await checkAssertion(assertion, '', absent)).passed).toBe(true);
+    });
     test('tool_used checks transcript not text', async () => {
       const assertion: Assertion = {
         type: 'tool_used',
