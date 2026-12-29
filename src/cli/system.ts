@@ -2,6 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { classifyOpenCodeVersion } from '../config/opencode-version';
 
 const VERSION_COMMAND_TIMEOUT_MS = 2000;
+// A cold start through the Windows npm shim can take ~7s (#2079), well past
+// the fast probe above. Candidates that time out are retried once with this
+// budget instead of being reported as not installed; missing candidates
+// fail instantly, so the retry only ever waits on binaries that exist.
+const SLOW_VERSION_COMMAND_TIMEOUT_MS = 15000;
 
 function resolvePathCommand(
   command: string,
@@ -115,33 +120,73 @@ function getOpenCodePaths(
   ];
 }
 
+type OpenCodeHost = { path: string; version: string };
+
+function probeOpenCode(
+  path: string,
+  environment: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): OpenCodeHost | 'timeout' | null {
+  try {
+    const result = spawnSync(path, ['--version'], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: environment,
+      shell: process.platform === 'win32' && !/\.exe$/i.test(path),
+      timeout: timeoutMs,
+    });
+    if (result.status === 0) {
+      return { path, version: result.stdout.trim() };
+    }
+    const error = result.error as NodeJS.ErrnoException | undefined;
+    if (error?.code === 'ETIMEDOUT') return 'timeout';
+  } catch {
+    // Try the next location.
+  }
+  return null;
+}
+
 export function findOpenCode(
   environment: NodeJS.ProcessEnv = process.env,
-): { path: string; version: string } | null {
+  timeouts: { versionTimeoutMs?: number; slowRetryTimeoutMs?: number } = {},
+): OpenCodeHost | null {
+  const versionTimeoutMs =
+    timeouts.versionTimeoutMs ?? VERSION_COMMAND_TIMEOUT_MS;
+  const slowRetryTimeoutMs =
+    timeouts.slowRetryTimeoutMs ?? SLOW_VERSION_COMMAND_TIMEOUT_MS;
   const paths = [
     resolvePathCommand('opencode', environment) ?? 'opencode',
     ...getOpenCodePaths(environment),
   ];
-  let unsupported: { path: string; version: string } | undefined;
-  for (const path of new Set(paths)) {
-    if (!path) continue;
-    try {
-      const result = spawnSync(path, ['--version'], {
-        encoding: 'utf-8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env: environment,
-        shell: process.platform === 'win32' && !/\.exe$/i.test(path),
-        timeout: VERSION_COMMAND_TIMEOUT_MS,
-      });
-      if (result.status === 0) {
-        const version = result.stdout.trim();
-        const host = { path, version };
-        if (classifyOpenCodeVersion(version) !== 'unsupported') return host;
+  let unsupported: OpenCodeHost | undefined;
+  const timedOut: string[] = [];
+  // Retry slow candidates in priority order; the first usable host wins,
+  // otherwise remember an unsupported one as the last resort.
+  const retryTimedOut = (): OpenCodeHost | undefined => {
+    for (const path of timedOut) {
+      const host = probeOpenCode(path, environment, slowRetryTimeoutMs);
+      if (host && host !== 'timeout') {
+        if (classifyOpenCodeVersion(host.version) !== 'unsupported') {
+          return host;
+        }
         unsupported ??= host;
       }
-    } catch {
-      // Try the next location.
+    }
+    return undefined;
+  };
+  for (const path of new Set(paths)) {
+    if (!path) continue;
+    const host = probeOpenCode(path, environment, versionTimeoutMs);
+    if (host === 'timeout') {
+      timedOut.push(path);
+    } else if (host) {
+      if (classifyOpenCodeVersion(host.version) !== 'unsupported') {
+        // An earlier candidate that merely started slowly outranks this
+        // one, so give it its retry before settling.
+        return retryTimedOut() ?? host;
+      }
+      unsupported ??= host;
     }
   }
-  return unsupported ?? null;
+  return retryTimedOut() ?? unsupported ?? null;
 }

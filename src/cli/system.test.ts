@@ -45,6 +45,31 @@ test('uses the opencode command when a legacy shim also exists on PATH', () => {
   }
 });
 
+test('retries a slow-starting OpenCode instead of reporting it missing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'opencode-system-test-'));
+  try {
+    const bin = join(dir, '.opencode', 'bin');
+    const opencode = join(bin, 'opencode');
+    mkdirSync(bin, { recursive: true });
+    // Real delay is the subject here: the binary must outlast the first
+    // probe timeout yet answer within the slow-retry budget.
+    writeFileSync(opencode, '#!/bin/sh\nsleep 0.3\necho opencode v2.6.7\n', {
+      mode: 0o755,
+    });
+    expect(
+      findOpenCode(
+        { ...process.env, HOME: dir, PATH: '/usr/bin:/bin' },
+        { versionTimeoutMs: 50, slowRetryTimeoutMs: 5000 },
+      ),
+    ).toEqual({
+      path: opencode,
+      version: 'opencode v2.6.7',
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('prefers an unknown preview on PATH over another supported host', () => {
   const dir = mkdtempSync(join(tmpdir(), 'opencode-system-test-'));
   try {
