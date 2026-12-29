@@ -1,8 +1,10 @@
-// The closing delimiter must be a whole line (`---` plus optional trailing
+// Both delimiters must be whole lines (`---` plus optional trailing
 // spaces/tabs): a line that merely starts with `---`, such as `----` or
-// `---foo`, is content, not the end of the block.
+// `---foo`, is content, not a delimiter. Trailing whitespace is accepted
+// on the opening line exactly as on the closing one — editors that pad
+// lines must not make the whole block invisible.
 export const FRONTMATTER_PATTERN =
-  /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+  /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 /**
  * Parse `---` delimited frontmatter from a string.
