@@ -11,6 +11,7 @@ import {
   MarketplacePackageManifestSchema,
   MarketplacePackageManifestV3Schema,
   MarketplaceVersionSchema,
+  resolveMarketplaceBuiltin,
 } from './schemas';
 
 const common = {
@@ -433,6 +434,26 @@ describe('legacy marketplace builtin names', () => {
       expect(String(warn.mock.calls[0]?.[0])).toContain(
         "'librarian' was merged into 'explorer'",
       );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('prototype-named builtins pass through unchanged, without a rename warning', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const name of [
+        'toString',
+        'constructor',
+        '__proto__',
+        'hasOwnProperty',
+      ]) {
+        expect(resolveMarketplaceBuiltin(name)).toBe(name);
+        expect(ActivatedMarketplaceBuiltinSchema.safeParse(name).success).toBe(
+          false,
+        );
+      }
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
     }
