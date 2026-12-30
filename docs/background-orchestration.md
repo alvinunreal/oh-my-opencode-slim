@@ -34,6 +34,12 @@ clear work directly when it already has the context. Context-heavy documentation
 and summaries stay with the owner holding that context instead of forcing a new
 specialist to rediscover it.
 
+The default Orchestrator keeps progress updates brief. When wrapping up
+multi-step work, it should check the full request, including any revisions,
+and give a final answer you can read without scrolling back. For example,
+if the last step was running tests, the answer should also say what changed
+and what remains unverified.
+
 For delegated work:
 
 1. Identify dependencies and the final evidence needed. Use only enough planning
