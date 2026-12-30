@@ -42,8 +42,12 @@ export function replaceInterviewStateBlocks(
 }
 
 export function hasInterviewStateBlock(text: string): boolean {
-  const lower = text.toLowerCase();
-  return lower.includes(OPEN_TAG) && lower.includes(CLOSE_TAG);
+  // A complete region needs an opening tag before a closing tag: a message
+  // that merely mentions both tags in reverse order carries no state and
+  // must not read as a malformed block.
+  const open = indexOfTag(text, OPEN_TAG_PATTERN, 0);
+  if (open < 0) return false;
+  return indexOfTag(text, CLOSE_TAG_PATTERN, open + OPEN_TAG.length) >= 0;
 }
 
 const OPEN_TAG_PREFIX_PATTERN = /<interview_state/i;
@@ -261,8 +265,7 @@ function parseAssistantState(
   const blocks = locateInterviewStateBlocks(text);
   const parsed = parseInterviewStateJson(blocks[blocks.length - 1]?.json ?? '');
   if (!parsed) {
-    const lower = text.toLowerCase();
-    if (lower.includes(OPEN_TAG) && lower.includes(CLOSE_TAG)) {
+    if (hasInterviewStateBlock(text)) {
       return {
         state: null,
         error: 'Failed to parse interview state',

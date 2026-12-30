@@ -3,6 +3,7 @@ import {
   buildFallbackState,
   findLatestAssistantState,
   flattenMessage,
+  hasInterviewStateBlock,
 } from './parser';
 
 function parseStateFromAssistantText(text: string, maxQuestions?: number) {
@@ -79,6 +80,22 @@ describe('parseAssistantState', () => {
     const result = parseStateFromAssistantText('No state block here.');
     expect(result.state).toBeNull();
     expect(result.latestAssistantError).toBe('Missing <interview_state> block');
+  });
+
+  test('reversed tag mentions are not a state block', () => {
+    const text =
+      'The block ends with </interview_state> and starts with <interview_state>.';
+    expect(hasInterviewStateBlock(text)).toBe(false);
+    const result = parseStateFromAssistantText(text);
+    expect(result.state).toBeNull();
+    expect(result.latestAssistantError).toBe('Missing <interview_state> block');
+  });
+
+  test('hasInterviewStateBlock accepts case-variant complete regions', () => {
+    expect(
+      hasInterviewStateBlock('<INTERVIEW_STATE>{}</Interview_State>'),
+    ).toBe(true);
+    expect(hasInterviewStateBlock('<interview_state>{oops}')).toBe(false);
   });
 
   test('returns error for invalid JSON inside block', () => {
