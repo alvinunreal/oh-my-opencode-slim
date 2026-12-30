@@ -1,8 +1,18 @@
 import type { TimerHandle, TimerSeamOptions } from '../../utils/timer-seam';
 
 export function autoAnswerText(timeoutMs: number): string {
-  const minutes = Math.round(timeoutMs / 60_000);
-  return `No user response within ${minutes} minute${minutes === 1 ? '' : 's'}; decide yourself and continue.`;
+  // State the configured duration exactly: questionTimeoutMs accepts any
+  // millisecond value at or above one minute, so rounding to whole minutes
+  // would tell the agent a false elapsed time (90s reported as 2 minutes).
+  const totalSeconds = Math.round(timeoutMs / 1_000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  const parts: string[] = [];
+  if (minutes > 0) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  if (seconds > 0 || parts.length === 0) {
+    parts.push(`${seconds} second${seconds === 1 ? '' : 's'}`);
+  }
+  return `No user response within ${parts.join(' ')}; decide yourself and continue.`;
 }
 
 export function createQuestionTimeout<Payload>(
