@@ -43,9 +43,14 @@ export const MarketplaceBuiltinSchema = z.enum([
  * `explorer` (which inherited librarian's role and MCPs). Warned once per
  * process.
  */
-const MARKETPLACE_BUILTIN_RENAMES: Record<string, string> = {
-  librarian: 'explorer',
-};
+// Null-prototype so a builtin named e.g. `toString` or `__proto__` falls
+// through unchanged instead of resolving an Object.prototype member.
+const MARKETPLACE_BUILTIN_RENAMES: Record<string, string> = Object.assign(
+  Object.create(null),
+  {
+    librarian: 'explorer',
+  },
+);
 
 /**
  * Pure legacy→merged builtin resolver. Store manifests are byte-faithful
