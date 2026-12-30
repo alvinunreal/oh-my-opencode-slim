@@ -1400,13 +1400,29 @@ async function lifecycle(host: Host, mode: Mode, results: Evidence[]) {
           (request) => request.body.model === 'child' && request.plan,
         )?.body;
       assert(parent && child, 'No rendered parent/child requests');
+      const systemText = (request: ModelRequest) =>
+        JSON.stringify(
+          request.messages.filter(({ role }) => role === 'system'),
+        );
+      const parentSystem = systemText(parent);
+      assert.match(parentSystem, /Separate investigation from review/);
+      assert.match(parentSystem, /You own final acceptance/);
+      assert.match(
+        systemText(child),
+        /Leave review and sign-off to the caller/,
+      );
       const parentTools = (parent.tools ?? [])
         .map((tool) => tool.function?.name)
         .filter(Boolean);
       const childTools = (child.tools ?? [])
         .map((tool) => tool.function?.name)
         .filter(Boolean);
-      assert(parentTools.includes('subagent'));
+      const roster = parent.tools?.find(
+        (tool) => tool.function?.name === 'subagent',
+      )?.function?.description;
+      assert(roster, 'Missing parent subagent roster');
+      assert.match(roster, /\n- explorer: .*not code review or sign-off/);
+      assert.match(roster, /\n- oracle: Code review and readiness advice/);
       const expected = native
         ? ['task_cancel', 'task_reply', 'task_status']
         : [];

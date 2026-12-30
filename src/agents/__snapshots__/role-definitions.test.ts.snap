@@ -3,12 +3,12 @@
 exports[`specialist role definitions matches golden factory prompts and descriptions 1`] = `
 [
   {
-    "description": "Read-only codebase recon, parallel searches, official docs, current APIs and tricky bugs. Do known-file reads and use facts already in context directly.",
+    "description": "Trace bugs; search code, official docs and current APIs in parallel. Read-only findings, not code review or sign-off. Use known paths and facts directly.",
     "name": "explorer",
-    "promptSha256": "26114d217ba616b7e38027bc29f39407d2ac14297e9abab7edb353da1072ad39",
+    "promptSha256": "58c519a30244438c0a21d712d2cff3d570e0d1a97ff7ef45cbe4f76d485ac18a",
   },
   {
-    "description": "Escalate major architecture, high-risk trade-offs, simplification, or debugging after two failed fixes. Not for routine verification.",
+    "description": "Code review and readiness advice, including read-only audits. Major architecture, high-risk trade-offs, simplification or debugging after two failed fixes. Not for routine verification.",
     "name": "oracle",
     "promptSha256": "d548d97c6c50e7f2474745e2aebaffd2e0a0ab401cf0f90cc96a3e34a9280637",
   },
