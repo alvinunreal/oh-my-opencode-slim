@@ -732,6 +732,30 @@ describe('executeSuite', () => {
     expect(result.skipped).toBe(4);
   });
 
+  test('dropping an empty output keeps transcripts paired with their trial', async () => {
+    const result = await executeSuite(
+      'orchestrator-natural-routing',
+      {
+        'substantial-updates-to-fixer': [
+          '',
+          'delegating to @fixer for implementation',
+        ],
+      },
+      {
+        'substantial-updates-to-fixer': [
+          { messages: [], agentInvocations: [] },
+          { messages: [], agentInvocations: [{ agent: 'fixer' }] },
+        ],
+      },
+    );
+    const routed = result.results.find(
+      (r) => r.evalId === 'substantial-updates-to-fixer',
+    );
+
+    expect(routed?.runs).toBe(1);
+    expect(routed?.passed).toBe(true);
+  });
+
   test('supports multi-run outputs', async () => {
     const outputs: Record<string, string[]> = {
       'trivial-should-handle-directly': [
