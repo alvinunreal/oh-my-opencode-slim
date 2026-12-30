@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
+import { resolveXdgDir } from '../utils/env';
 
 export interface MarketplacePaths {
   rootDir: string;
@@ -10,11 +11,13 @@ export interface MarketplacePaths {
 }
 
 export function getMarketplacePaths(rootDir?: string): MarketplacePaths {
-  const xdgDataHome = process.env.XDG_DATA_HOME?.trim();
-  const dataHome =
-    xdgDataHome && isAbsolute(xdgDataHome)
-      ? xdgDataHome
-      : join(homedir(), '.local', 'share');
+  // Same XDG resolution as every other consumer (config paths, dashboard):
+  // leading padding stripped, absolute paths preserved verbatim so a
+  // trailing-space directory name is not silently redirected.
+  const dataHome = resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    join(homedir(), '.local', 'share'),
+  );
   const root =
     rootDir ??
     join(dataHome, 'opencode', 'storage', 'oh-my-opencode-slim', 'marketplace');
