@@ -179,9 +179,15 @@ export async function executeSuite(
 
   for (const evalCase of evals) {
     const raw = outputs[evalCase.id];
-    const outputList = (
-      raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]
-    ).filter((output) => output.trim().length > 0);
+    const rawList = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
+    // Outputs and transcripts are parallel per trial: dropping an empty
+    // output must drop its transcript slot too, or every later trial is
+    // scored against the previous trial's transcript.
+    const evalTranscripts = transcripts?.[evalCase.id] ?? [];
+    const keptTrials = rawList
+      .map((output, index) => ({ output, transcript: evalTranscripts[index] }))
+      .filter(({ output }) => output.trim().length > 0);
+    const outputList = keptTrials.map(({ output }) => output);
 
     if (outputList.length === 0) {
       results.push({
@@ -200,9 +206,16 @@ export async function executeSuite(
         error: `no output for eval "${evalCase.id}"`,
       });
     } else {
-      const evalTranscripts = transcripts?.[evalCase.id] ?? [];
       results.push(
-        await executeEvalCase(evalCase, outputList, evalTranscripts),
+        await executeEvalCase(
+          evalCase,
+          outputList,
+          evalTranscripts.length === 0
+            ? []
+            : keptTrials.map(
+                ({ transcript }) => transcript ?? { messages: [] },
+              ),
+        ),
       );
     }
   }
