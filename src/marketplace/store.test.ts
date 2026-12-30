@@ -166,6 +166,67 @@ ${body}`,
 }
 
 describe('MarketplaceStore', () => {
+  test('diagnoses a legacy trimmed-XDG store instead of reading it as empty', () => {
+    const base = tempRoot();
+    const originalDataHome = process.env.XDG_DATA_HOME;
+    const suffix = join(
+      'opencode',
+      'storage',
+      'oh-my-opencode-slim',
+      'marketplace',
+    );
+    // Pre-upgrade resolution trimmed XDG_DATA_HOME, so a trailing-space
+    // data home stored packages under the trimmed tree.
+    const legacyRoot = join(base, 'Data', suffix);
+    const currentRoot = join(base, 'Data ', suffix);
+    try {
+      const legacyStore = createStore({ rootDir: legacyRoot });
+      const installed = legacyStore.install(bundle('1.0.0'));
+      const legacyLockfile = readFileSync(legacyStore.paths.lockfilePath);
+      const legacyPackage = readFileSync(join(installed.path, 'package.json'));
+
+      process.env.XDG_DATA_HOME = join(base, 'Data ');
+      const upgraded = createStore();
+      expect(upgraded.paths.rootDir).toBe(currentRoot);
+      let diagnostic: unknown;
+      try {
+        upgraded.list();
+      } catch (error) {
+        diagnostic = error;
+      }
+      expect(diagnostic).toBeInstanceOf(MarketplaceLockfileError);
+      const message = (diagnostic as Error).message;
+      expect(message).toContain(JSON.stringify(legacyRoot));
+      expect(message).toContain(JSON.stringify(currentRoot));
+      // Nothing was silently dropped or overwritten: the legacy lockfile
+      // and package bytes are untouched, and no new lockfile was written.
+      expect(readFileSync(legacyStore.paths.lockfilePath)).toEqual(
+        legacyLockfile,
+      );
+      expect(readFileSync(join(installed.path, 'package.json'))).toEqual(
+        legacyPackage,
+      );
+      expect(existsSync(upgraded.paths.lockfilePath)).toBe(false);
+      // The diagnostic also surfaces through inspection (status path).
+      expect(upgraded.inspectAll().lockfileError).toContain(
+        JSON.stringify(legacyRoot),
+      );
+
+      // Following the diagnostic (move legacy contents into the current
+      // root) restores access to the previously installed package.
+      renameSync(legacyStore.paths.lockfilePath, upgraded.paths.lockfilePath);
+      renameSync(legacyStore.paths.packagesDir, upgraded.paths.packagesDir);
+      expect(upgraded.list().map((entry) => entry.manifest.id)).toEqual([
+        'community/example',
+      ]);
+      expect(upgraded.verify('community/example').valid).toBe(true);
+    } finally {
+      if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = originalDataHome;
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   test('updates only to a strictly newer semantic version', () => {
     const root = tempRoot();
     try {
