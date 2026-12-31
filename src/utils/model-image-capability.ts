@@ -29,6 +29,11 @@ export interface ModelImageCapabilityCache {
    *  keep their default). `modelExistsInCatalog` drops the memo on failure
    *  instead, so stale-pin checks retry on the next capture. */
   promise?: Promise<ImageCatalog | null>;
+  /** Scopes whose first image-bearing turn timed out as unknown. The
+   *  representation already sent for that scope (Observer routing) must
+   *  not flip to inline when the catalog later settles, or replaying the
+   *  same history would rewrite the already-sent prompt prefix. */
+  timedOutScopes?: Set<string>;
 }
 
 export interface ModelImageCapabilityDeps {
@@ -40,6 +45,10 @@ export interface ModelImageCapabilityDeps {
   readonly cache: ModelImageCapabilityCache;
   /** Scheduling seam for the catalog bound; defaults to platform timers. */
   readonly timers?: TimerSeam;
+  /** Conversation scope (session id) the answer will be rendered into.
+   *  A timeout pins unknown for this scope+model so replay keeps the
+   *  representation already sent; other scopes still get the late result. */
+  readonly scopeKey?: string;
 }
 
 type ImageCatalog = ReadonlyMap<
@@ -100,6 +109,8 @@ export async function modelAcceptsImageInput(
   deps: ModelImageCapabilityDeps,
 ): Promise<boolean | undefined> {
   if (!deps.modelDomain?.list) return undefined;
+  const scope = `${deps.scopeKey ?? ''}\0${ref.providerID}/${ref.id}`;
+  if (deps.cache.timedOutScopes?.has(scope)) return undefined;
   try {
     deps.cache.promise ??= fetchCatalog(deps);
     // Same bound as modelExistsInCatalog: this read is awaited inside the
@@ -115,7 +126,12 @@ export async function modelAcceptsImageInput(
   } catch (error) {
     if (error instanceof OperationTimeoutError) {
       // Slow is not failed: keep the in-flight fetch so a late-settling
-      // catalog serves the next call, without spawning a parallel one.
+      // catalog serves other scopes, without spawning a parallel one.
+      // This scope already sent the unknown (Observer) representation, so
+      // pin unknown for it — a late `true` must not flip replayed history
+      // from Observer text to inline image parts mid-prefix.
+      deps.cache.timedOutScopes ??= new Set();
+      deps.cache.timedOutScopes.add(scope);
       return undefined;
     }
     // A failed fetch is cached as unknown for the rest of the generation

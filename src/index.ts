@@ -2387,6 +2387,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
                         }
                       ).experimental_v2?.modelDomain,
                       cache: imageCapabilityCache,
+                      scopeKey: sessionID,
                     })
                   : undefined;
               const imageResult = imageRelay.processImageAttachments({

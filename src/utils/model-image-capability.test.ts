@@ -199,6 +199,7 @@ describe('modelAcceptsImageInput', () => {
     const deps: ModelImageCapabilityDeps = {
       cache: {},
       timers,
+      scopeKey: 'ses_timeout',
       modelDomain: {
         list: () => {
           calls++;
@@ -217,8 +218,6 @@ describe('modelAcceptsImageInput', () => {
     // Bounded like modelExistsInCatalog: slow reads as unknown, not a hang.
     await expect(pending).resolves.toBeUndefined();
 
-    // Slow is not failed: the in-flight fetch stays cached (no parallel
-    // refetch), so its late result serves the next call.
     release({
       data: [
         {
@@ -228,8 +227,17 @@ describe('modelAcceptsImageInput', () => {
         },
       ],
     });
+    // The timed-out scope already sent the unknown representation, so the
+    // late `true` must not flip it on replay; a fresh scope still gets it.
+    // Slow is not failed: one in-flight fetch, no parallel refetch.
     await expect(
       modelAcceptsImageInput({ providerID: 'p', id: 'vision' }, deps),
+    ).resolves.toBeUndefined();
+    await expect(
+      modelAcceptsImageInput(
+        { providerID: 'p', id: 'vision' },
+        { ...deps, scopeKey: 'ses_fresh' },
+      ),
     ).resolves.toBe(true);
     expect(calls).toBe(1);
   });
