@@ -8,12 +8,20 @@ import {
   extractHeaderMetadata,
   fetchWithRedirects,
   fetchWithUpgradeFallback,
+  isDocsLikeUrl,
   looksLikeTextBody,
   normalizeUrl,
   probeLlmsText,
 } from './network';
 
 describe('smartfetch/network', () => {
+  test('docs.rs host matching respects the label boundary', () => {
+    expect(isDocsLikeUrl(new URL('https://docs.rs/'))).toBe(true);
+    expect(isDocsLikeUrl(new URL('https://serde.docs.rs/'))).toBe(true);
+    expect(isDocsLikeUrl(new URL('https://fakdocs.rs/'))).toBe(false);
+    expect(isDocsLikeUrl(new URL('https://notdocs.rs/'))).toBe(false);
+  });
+
   test('sniffs repeated incomplete HTML tags without quadratic backtracking', () => {
     const input = new TextEncoder().encode('<meta '.repeat(200_000));
     const start = performance.now();
