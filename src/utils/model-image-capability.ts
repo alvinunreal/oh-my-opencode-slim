@@ -12,7 +12,8 @@
  * keep their conservative default.
  */
 
-import { withTimeout } from './session';
+import { OperationTimeoutError, withTimeout } from './session';
+import type { TimerSeam } from './timer-seam';
 
 /** In-process registry lookups are fast; anything slower is unknown. */
 const CATALOG_LOOKUP_TIMEOUT_MS = 2_000;
@@ -37,6 +38,8 @@ export interface ModelImageCapabilityDeps {
   };
   /** Caller-owned cache slot; each plugin generation passes a fresh one. */
   readonly cache: ModelImageCapabilityCache;
+  /** Scheduling seam for the catalog bound; defaults to platform timers. */
+  readonly timers?: TimerSeam;
 }
 
 type ImageCatalog = ReadonlyMap<
@@ -99,8 +102,22 @@ export async function modelAcceptsImageInput(
   if (!deps.modelDomain?.list) return undefined;
   try {
     deps.cache.promise ??= fetchCatalog(deps);
-    return (await deps.cache.promise)?.get(ref.providerID)?.get(ref.id);
-  } catch {
+    // Same bound as modelExistsInCatalog: this read is awaited inside the
+    // message transform, so a catalog that never settles must degrade to
+    // unknown instead of hanging the request.
+    const catalog = await withTimeout(
+      deps.cache.promise,
+      CATALOG_LOOKUP_TIMEOUT_MS,
+      'model catalog lookup timed out',
+      deps.timers,
+    );
+    return catalog?.get(ref.providerID)?.get(ref.id);
+  } catch (error) {
+    if (error instanceof OperationTimeoutError) {
+      // Slow is not failed: keep the in-flight fetch so a late-settling
+      // catalog serves the next call, without spawning a parallel one.
+      return undefined;
+    }
     // A failed fetch is cached as unknown for the rest of the generation
     // (no per-request retry); the config hook drops the promise so config
     // changes retry.
@@ -130,6 +147,7 @@ export async function modelExistsInCatalog(
       deps.cache.promise,
       CATALOG_LOOKUP_TIMEOUT_MS,
       'model catalog lookup timed out',
+      deps.timers,
     );
     // Empty or unparseable is unknown, not proof the model is gone.
     if (!catalog || catalog.size === 0) {

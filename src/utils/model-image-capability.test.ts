@@ -4,6 +4,7 @@ import {
   modelAcceptsImageInput,
   modelExistsInCatalog,
 } from './model-image-capability';
+import { createTimerHarness } from './test-timers';
 
 const REF = { providerID: 'p', id: 'm' } as const;
 
@@ -188,6 +189,48 @@ describe('modelAcceptsImageInput', () => {
     await expect(modelAcceptsImageInput(REF, deps)).resolves.toBeUndefined();
     await expect(modelAcceptsImageInput(REF, deps)).resolves.toBeUndefined();
     // No per-request retry: the failed fetch caches unknown for the generation.
+    expect(calls).toBe(1);
+  });
+
+  test('a catalog that never settles resolves undefined at the bound', async () => {
+    const timers = createTimerHarness();
+    let calls = 0;
+    let release!: (value: unknown) => void;
+    const deps: ModelImageCapabilityDeps = {
+      cache: {},
+      timers,
+      modelDomain: {
+        list: () => {
+          calls++;
+          return new Promise((resolve) => {
+            release = resolve;
+          });
+        },
+      },
+    };
+    const pending = modelAcceptsImageInput(
+      { providerID: 'p', id: 'vision' },
+      deps,
+    );
+    await timers.tick();
+    await timers.advance(2_000);
+    // Bounded like modelExistsInCatalog: slow reads as unknown, not a hang.
+    await expect(pending).resolves.toBeUndefined();
+
+    // Slow is not failed: the in-flight fetch stays cached (no parallel
+    // refetch), so its late result serves the next call.
+    release({
+      data: [
+        {
+          id: 'vision',
+          providerID: 'p',
+          capabilities: { input: ['text', 'image'] },
+        },
+      ],
+    });
+    await expect(
+      modelAcceptsImageInput({ providerID: 'p', id: 'vision' }, deps),
+    ).resolves.toBe(true);
     expect(calls).toBe(1);
   });
 });
