@@ -10,7 +10,6 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { URL } from 'node:url';
-import type { PluginInput } from '@opencode-ai/plugin';
 import { loadPluginConfig } from '../config/loader';
 import { InterviewOutputFolderSchema } from '../config/schema';
 import { log } from '../utils';
@@ -163,11 +162,23 @@ interface PendingClaim {
 
 export const DEFAULT_DASHBOARD_PORT = 43211;
 
+interface DashboardSessionSummary {
+  directory?: string;
+  time?: { updated?: number };
+  [key: string]: unknown;
+}
+
+interface DashboardSessionClient {
+  list(input: { query: Record<string, unknown> }): Promise<{
+    data?: DashboardSessionSummary[];
+  }>;
+}
+
 export interface DashboardConfig {
   port: number;
   outputFolder: string;
 
-  sessionClient?: Pick<PluginInput['client']['session'], 'list'>;
+  sessionClient?: DashboardSessionClient;
   /** Already-listening server to adopt instead of binding `port`. */
   server?: Server;
   onQueued?: (interviewId: string) => void;

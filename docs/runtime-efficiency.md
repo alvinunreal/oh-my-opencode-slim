@@ -79,13 +79,11 @@ hook, tool or utility barrels:
 
 - `backgroundJobs.mode: "native"` loads thin host-read controls and the child
   report; `"off"` loads neither implementation.
-- `autoUpdate: false` skips loading the v1 update implementation. On v2 the
-  v1 server updater is never loaded
-  (it cannot install there and its toast is a shim no-op); the host owns
-  package management and the TUI notice. Tool guards follow their existing
-  hook switches. When every post-tool consumer is off, the shared v1
-  `tool.execute.after` hook is absent; on v2 the bridge keeps that hook only
-  while it actually owns admission captures (routing enabled).
+- The native host owns package management; `autoUpdate: false` also suppresses
+  Slim's TUI update notice. Tool guards follow their existing hook switches.
+  When every post-tool consumer is off, the shared `tool.execute.after` hook
+  is absent; the native bridge keeps it only while it owns admission captures
+  (routing enabled).
 - Disabling both AST tools skips their shared implementation. ACP loads only
   when at least one enabled wrapper can use `acp_run`; disabling that tool also
   removes its unusable wrapper agents. Each wrapper can omit its generated
@@ -127,6 +125,17 @@ import target.
 These are cold-start savings. ESM modules already evaluated in a process cannot
 be unloaded by a later configuration change. Disposal stops owned work; start a
 fresh host process to measure the full memory benefit of a smaller feature set.
+
+## Native factory contracts
+
+Only the native setup entry is published. The shared factory has no legacy
+`config` or message-fetching `chat.headers` implementation: native registry
+finalization and the model-request header bridge own those paths. Tools use
+plain definitions and the project's existing Zod instance for both arguments
+and JSON Schema conversion; the plugin no longer installs a second tool SDK
+or its nested Zod/effect runtime. The old HTTP SDK remains a development-only
+dependency for the explicitly V1-only eval workflow, not a plugin transport.
+Published JavaScript and declaration graphs are checked for retired SDK imports.
 
 ## Prompt size
 

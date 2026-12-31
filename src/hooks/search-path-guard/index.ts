@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../../plugin-contract';
 
 import { log } from '../../utils/logger';
 

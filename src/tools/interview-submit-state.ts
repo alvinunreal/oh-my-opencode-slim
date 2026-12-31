@@ -1,8 +1,7 @@
-import { type ToolDefinition, tool } from '@opencode-ai/plugin';
+import { z } from 'zod';
 import type { createInterviewService } from '../interview/service';
 import type { InterviewAssistantState } from '../interview/types';
-
-const z = tool.schema;
+import type { ToolDefinition } from './types';
 
 export type InterviewSubmitStateService = Pick<
   ReturnType<typeof createInterviewService>,
@@ -32,35 +31,37 @@ export function createInterviewSubmitStateTool(
     options.maxQuestions ?? DEFAULT_MAX_QUESTIONS,
   );
 
-  const interview_submit_state = tool({
+  const INTERVIEW_SUBMIT_STATE_ARGS = {
+    state: z.object({
+      title: z
+        .string()
+        .optional()
+        .describe('Concise kebab-case title for the filename (kickoff only)'),
+      summary: z
+        .string()
+        .describe(
+          'Full specification on the kickoff turn; a one-line status afterwards',
+        ),
+      patch: z
+        .string()
+        .optional()
+        .describe('Unified diff against the current spec body only'),
+      questions: z
+        .array(
+          z.object({
+            id: z.string(),
+            question: z.string(),
+            options: z.array(z.string()).optional(),
+            suggested: z.string().optional(),
+          }),
+        )
+        .max(maxQuestions),
+    }),
+  };
+
+  const interview_submit_state = {
     description: `Submit the current interview state. Call this exactly once per interview turn with the full specification (kickoff) or a one-line status plus unified diff (later turns), and up to ${maxQuestions} questions. Do not print an <interview_state> block or any other prose.`,
-    args: {
-      state: z.object({
-        title: z
-          .string()
-          .optional()
-          .describe('Concise kebab-case title for the filename (kickoff only)'),
-        summary: z
-          .string()
-          .describe(
-            'Full specification on the kickoff turn; a one-line status afterwards',
-          ),
-        patch: z
-          .string()
-          .optional()
-          .describe('Unified diff against the current spec body only'),
-        questions: z
-          .array(
-            z.object({
-              id: z.string(),
-              question: z.string(),
-              options: z.array(z.string()).optional(),
-              suggested: z.string().optional(),
-            }),
-          )
-          .max(maxQuestions),
-      }),
-    },
+    args: INTERVIEW_SUBMIT_STATE_ARGS,
     async execute(args, toolContext) {
       const sessionID = toolContext?.sessionID;
       if (!sessionID) {
@@ -78,7 +79,7 @@ export function createInterviewSubmitStateTool(
       );
       return result.message;
     },
-  });
+  } satisfies ToolDefinition<typeof INTERVIEW_SUBMIT_STATE_ARGS>;
 
   return { interview_submit_state };
 }

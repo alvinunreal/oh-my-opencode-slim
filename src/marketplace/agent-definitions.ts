@@ -1,10 +1,10 @@
-import type { AgentConfig } from '@opencode-ai/sdk/v2';
 import type { AgentDefinition } from '../agents/orchestrator.js';
 import { createReadOnlyAgentPermission } from '../agents/permissions.js';
 import {
   createRoleAgent,
   ROLE_DEFINITIONS,
 } from '../agents/role-definitions.js';
+import type { AgentConfig } from '../agents/types';
 import { DEFAULT_AGENT_MCPS } from '../config/agent-mcps.js';
 import type { SpecialistRole } from '../config/agent-roles.js';
 import type {

@@ -8,6 +8,7 @@
  * steer on the current model for callers that pin a model in the body.
  */
 
+import type { PluginInput } from '../plugin-contract';
 import { isRecord } from '../utils/guards';
 import {
   INTERNAL_INITIATOR_METADATA_KEY,
@@ -364,7 +365,7 @@ export function createSessionListShim(
 export function buildPluginInput(
   ctx: V2Context,
   resolveDefaultAgent?: ExperimentalV2['resolveDefaultAgent'],
-): Record<string, unknown> & { experimental_v2: ExperimentalV2 } {
+): PluginInput & { experimental_v2: ExperimentalV2 } {
   const s = ctx.session;
   const permission = ctx.permission;
   const client = {

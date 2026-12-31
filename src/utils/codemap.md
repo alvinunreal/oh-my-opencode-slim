@@ -55,7 +55,7 @@ Centralized utilities and shared abstractions used across the oh-my-opencode-sli
 ## Flow
 
 ### Child Transcript Flow
-1. fetchChildTranscript() retrieves child session messages via SDK
+1. fetchChildTranscript() retrieves child session messages via the host client (`src/plugin-contract.ts`)
 2. classifyAssistantTurnEvidence() evaluates each turn for completion
 3. Host outcome and transcript attribution compose the current-round verdict; migrated v1 history uses classifyMigratedV1Round()
 
@@ -93,7 +93,7 @@ Centralized utilities and shared abstractions used across the oh-my-opencode-sli
 ### Dependencies
 
 - **Node.js built-ins**: `fs`, `fs/promises`, `os`, `path` for logging and file operations
-- **@opencode-ai/sdk**: PluginInput type for session utilities
+- **Local plugin contract** (`src/plugin-contract.ts`): `PluginInput` type for session utilities
 
 ### Export Chain
 

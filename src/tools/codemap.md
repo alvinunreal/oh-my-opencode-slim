@@ -18,7 +18,7 @@ These tools enable agents to perform file operations, manage background tasks, a
 
 ### Architecture Pattern: **Tool Factory Pattern**
 
-Each tool is implemented as a factory function that returns a `ToolDefinition` record compatible with the `@opencode-ai/plugin` SDK. The pattern provides:
+Each tool is a factory function returning a plain `ToolDefinition` object from `src/tools/types.ts` (`description`, `args`, `execute`). Argument schemas come from the project's own `zod`; the v2 setup layer converts each `args` shape to JSON Schema at registration, so tools carry no `@opencode-ai/plugin` runtime helper. The pattern provides:
 
 - **Encapsulation**: Tool creation logic and dependencies are isolated per tool
 - **Composition**: Tools are imported directly from their own modules or folders (no barrel; `src/tools/index.ts` was removed as dead code)
@@ -139,7 +139,8 @@ outcome is `interrupted`; no parent-agent pin or V1 prompt conversion is used.
 
 | Dependency | Purpose |
 |------------|---------|
-| `@opencode-ai/plugin` | Tool schema and execution framework |
+| `zod` | Tool argument schemas (`args` shapes; converted to JSON Schema at registration) |
+| `src/plugin-contract.ts` | Internal factory input for the native host adapter |
 | `Session Runtime Status` (`src/utils/session-runtime-status.ts`) | Combines the native `session.get` outcome with transcript evidence for `task_status` |
 | `Config System` (`src/config/`) | ACP agent configurations and presets |
 | `TUI State` (`src/tui-state.ts`) | Preset visualization in terminal UI |

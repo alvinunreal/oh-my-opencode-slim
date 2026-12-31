@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test';
-import type { PluginInput } from '@opencode-ai/plugin';
+import type { PluginInput } from '../plugin-contract';
 import { buildPluginInput } from '../v2/client-shim';
 import type { V2Context } from '../v2/types';
 import {

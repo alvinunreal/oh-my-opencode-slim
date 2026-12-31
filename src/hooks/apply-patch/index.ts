@@ -1,10 +1,9 @@
-import type { PluginInput } from '@opencode-ai/plugin';
 import { gte, major } from 'semver';
-
 import {
   MINIMUM_OPENCODE_VERSION,
   parseOpenCodeVersion,
 } from '../../config/opencode-version';
+import type { PluginInput } from '../../plugin-contract';
 import { log } from '../../utils/logger';
 import { ensureApplyPatchError } from './errors';
 import { rewritePatch } from './rewrite';

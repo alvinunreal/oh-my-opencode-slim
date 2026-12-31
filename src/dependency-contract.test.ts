@@ -8,6 +8,7 @@ type PackageManifest = {
   engines?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
   version?: string;
 };
 
@@ -18,9 +19,6 @@ async function readManifest(relativePath: string): Promise<PackageManifest> {
 }
 
 const rootManifest = await readManifest('../package.json');
-const openCodePluginManifest = await readManifest(
-  '../node_modules/@opencode-ai/plugin/package.json',
-);
 const openTuiSolidManifest = await readManifest(
   '../node_modules/@opentui/solid/package.json',
 );
@@ -32,19 +30,16 @@ describe('dependency compatibility contract', () => {
     );
   });
 
-  test('keeps OpenCode plugin and SDK on one exact version', () => {
-    const pluginVersion = rootManifest.dependencies?.['@opencode-ai/plugin'];
-    const sdkVersion = rootManifest.dependencies?.['@opencode-ai/sdk'];
-
-    expect(pluginVersion).toBeDefined();
-    expect(pluginVersion).toBe(sdkVersion);
-    expect(openCodePluginManifest.version).toBe(pluginVersion);
-    expect(openCodePluginManifest.dependencies?.['@opencode-ai/sdk']).toBe(
-      sdkVersion,
-    );
+  test('keeps the legacy eval SDK out of published runtime dependencies', () => {
+    expect(rootManifest.dependencies?.['@opencode-ai/plugin']).toBeUndefined();
+    expect(rootManifest.dependencies?.['@opencode-ai/sdk']).toBeUndefined();
+    expect(rootManifest.devDependencies?.['@opencode-ai/sdk']).toBeDefined();
+    expect(
+      rootManifest.devDependencies?.['@opencode-ai/plugin'],
+    ).toBeUndefined();
   });
 
-  test('pins one compatible OpenTUI and Solid family', () => {
+  test('pins one installed OpenTUI and Solid family', () => {
     const coreVersion = rootManifest.optionalDependencies?.['@opentui/core'];
     const solidVersion = rootManifest.optionalDependencies?.['@opentui/solid'];
     const solidJsVersion = rootManifest.optionalDependencies?.['solid-js'];
@@ -58,16 +53,6 @@ describe('dependency compatibility contract', () => {
     expect(openTuiSolidManifest.peerDependencies?.['solid-js']).toBe(
       solidJsVersion,
     );
-
-    for (const packageName of ['@opentui/core', '@opentui/solid']) {
-      const peerRange = openCodePluginManifest.peerDependencies?.[packageName];
-      const installedVersion = rootManifest.optionalDependencies?.[packageName];
-      expect(peerRange).toBeDefined();
-      expect(installedVersion).toBeDefined();
-      expect(
-        Bun.semver.satisfies(installedVersion ?? '', peerRange ?? ''),
-      ).toBe(true);
-    }
   });
 });
 
@@ -206,6 +191,27 @@ function eagerDependencies(entry: string): Set<string> {
   }
   return found;
 }
+
+describe('published entry dependency graphs', () => {
+  for (const entry of [
+    'plugin.ts',
+    'v2/tui.ts',
+    'cli/index.ts',
+    'marketplace-contract/index.ts',
+  ]) {
+    test(`${entry} excludes retired OpenCode SDK imports and declarations`, () => {
+      const graph = collectDependencyGraph(path.join(SRC_DIR, entry));
+      const offenders = [...graph.keys()].flatMap((file) =>
+        extractImportSpecifiers(readFileSync(file, 'utf8'))
+          .filter((specifier) =>
+            /^@opencode-ai\/(plugin|sdk)(\/|$)/.test(specifier),
+          )
+          .map((specifier) => [...importChain(graph, file), specifier]),
+      );
+      expect(offenders).toEqual([]);
+    });
+  }
+});
 
 describe('optional implementation loading', () => {
   test('server eager graph excludes disabled feature implementations and CLI I/O', () => {

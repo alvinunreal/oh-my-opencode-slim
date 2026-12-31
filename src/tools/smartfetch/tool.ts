@@ -1,11 +1,9 @@
 import os from 'node:os';
 import path from 'node:path';
-import {
-  type PluginInput,
-  type ToolDefinition,
-  tool,
-} from '@opencode-ai/plugin';
+import { z } from 'zod';
+import type { PluginInput } from '../../plugin-contract';
 import { detectInlineImageMime } from '../../utils/image-signatures';
+import type { ToolDefinition } from '../types';
 import { buildBinaryResultMessage, saveBinary } from './binary';
 import { buildCacheKey, CACHE, conditionalHeaders, lookup } from './cache';
 import {
@@ -51,7 +49,6 @@ import {
   wordCount,
 } from './utils';
 
-const z = tool.schema;
 const ARGS = {
   url: z.httpUrl(),
   format: z.enum(['text', 'markdown', 'html']).default('markdown'),
@@ -114,7 +111,7 @@ export function createWebfetchTool(
   const binaryDir =
     options.binaryDir || path.join(os.tmpdir(), 'opencode-smartfetch');
 
-  return tool({
+  return {
     description: WEBFETCH_DESCRIPTION,
     args: ARGS,
     async execute(rawArgs, ctx) {
@@ -481,5 +478,5 @@ export function createWebfetchTool(
         return header ? `${header}${content}` : content;
       });
     },
-  });
+  } satisfies ToolDefinition<typeof ARGS>;
 }

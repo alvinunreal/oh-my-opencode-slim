@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -21,7 +22,10 @@ const suspiciousPathPatterns = [
   /\/Users\/[^\s'"`]+(?:node_modules|oh-my-opencode-slim)[^\s'"`]*/,
   /\/home\/[^\s'"`]+(?:node_modules|oh-my-opencode-slim)[^\s'"`]*/,
 ];
-const suspiciousImportPatterns = [/from\s+["']vscode-jsonrpc\/node["']/];
+const suspiciousImportPatterns = [
+  /from\s+["']vscode-jsonrpc\/node["']/,
+  /(?:from\s*|import\s*\()\s*['"]@opencode-ai\/(?:plugin|sdk)(?:\/|['"])/,
+];
 
 const packagedRequiredFiles = [
   'package.json',
@@ -131,7 +135,7 @@ function verifyDistHasNoLeakedPaths() {
 
   if (leaks.length > 0) {
     fail(
-      `Built artifact contains machine-specific paths:\n${leaks.join('\n')}`,
+      `Built artifact contains forbidden paths or retired SDK imports:\n${leaks.join('\n')}`,
     );
   }
 }
@@ -229,6 +233,12 @@ function verifyFreshInstall(tarballPath: string) {
     run('bun', ['add', '--ignore-scripts', tarballTarget], {
       cwd: installDir,
     });
+
+    for (const retired of ['@opencode-ai/plugin', '@opencode-ai/sdk']) {
+      if (existsSync(path.join(installDir, 'node_modules', retired))) {
+        fail(`Installed runtime still includes the retired SDK: ${retired}`);
+      }
+    }
 
     const installedEntry = path.join(
       installDir,

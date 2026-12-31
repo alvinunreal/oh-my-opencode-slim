@@ -2042,9 +2042,7 @@ export function readTuiGates(directory: string, fresh = false): TuiGatesRead {
   };
 }
 
-// Mirrors the OpenCode v2 TUI context surface (dist/tui/context.d.ts);
-// declared locally because the pinned @opencode-ai/plugin dep ships v1
-// types only.
+// Minimal rendering fields consumed from the native OpenCode TUI context.
 interface V2TuiThemeTokens {
   categorical?: readonly { 400?: RGBA }[];
   hue?: {

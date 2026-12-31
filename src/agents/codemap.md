@@ -116,23 +116,11 @@ The council agent is a read-only synthesis specialist:
 
 The main plugin entry point (`src/index.ts`) consumes the agent system:
 
-```typescript
-import { createAgents, getAgentConfigs } from './agents';
-
-// During plugin initialization:
-const agentDefs = createAgents(config);
-const agents = getAgentConfigs(config);
-
-// Register with OpenCode SDK
-return {
-  name: 'oh-my-opencode-slim',
-  agent: agents, // SDK agent configs
-  tool: tools,  // Tools including council tools
-  mcp: mcps,    // MCP servers
-  config: async (opencodeConfig) => { /* merge agent configs */ },
-  event: async (input) => { /* session tracking, TUI state */ },
-};
-```
+The shared factory creates definitions once and returns a `registryBridge`.
+Native setup finalizes that bridge from host agent/MCP snapshots before
+projecting registrations; it does not mutate host configuration through a
+legacy `config` hook. `src/agents/types.ts` owns the narrow internal agent
+shape, and `src/plugin-contract.ts` describes the shared factory seam.
 
 ### Key Integration Points
 

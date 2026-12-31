@@ -6,11 +6,9 @@
  * exact status reads task evidence and pending permissions; task_reply verifies
  * the child/request pair before replying. No control persists lifecycle state.
  */
-import {
-  type PluginInput,
-  type ToolDefinition,
-  tool,
-} from '@opencode-ai/plugin';
+
+import { z } from 'zod';
+import type { PluginInput } from '../plugin-contract';
 
 import { diagnosticTail } from '../utils/child-transcript';
 import { isRecord } from '../utils/guards';
@@ -23,12 +21,11 @@ import {
 } from '../utils/session';
 import type { ExperimentalV2 } from '../v2/client-shim';
 import { delegationWording } from '../v2/delegation';
+import type { ToolDefinition } from './types';
 import {
   readUntrackedEvidence,
   verifyUntrackedOwnership,
 } from './untracked-task-observation';
-
-const z = tool.schema;
 
 /** Trailing assistant text exposed by `task_status`. */
 const RESULT_MAX_BYTES = 4_096;
@@ -494,13 +491,30 @@ export function createNativeTaskControlTools(
   const idDescription = 'Exact child session ID';
   const delegation = delegationWording();
 
-  const task_status = tool({
+  const TASK_STATUS_ARGS = {
+    sessionID: z.string().optional(),
+    search: z.string().optional(),
+  };
+
+  const TASK_CANCEL_ARGS = nativeTaskArgs(idDescription);
+
+  const TASK_REPLY_ARGS = {
+    ...nativeTaskArgs(idDescription),
+    request_id: z
+      .string()
+      .trim()
+      .min(1)
+      .describe('Pending permission request ID'),
+    reply: z
+      .enum(['once', 'always', 'reject'])
+      .optional()
+      .describe('Permission decision; defaults to once'),
+  };
+
+  const task_status = {
     description:
       'Lost follow-up ID? Search child titles ("" lists). Missed notice? Read state/result by sessionID. Never poll.',
-    args: {
-      sessionID: z.string().optional(),
-      search: z.string().optional(),
-    },
+    args: TASK_STATUS_ARGS,
     async execute(args, toolContext) {
       const parentSessionID = toolContext?.sessionID;
       if (!parentSessionID) {
@@ -577,12 +591,12 @@ export function createNativeTaskControlTools(
       }
       return boundedStatusOutput(stateLines, permissionLines, resultText);
     },
-  });
+  } satisfies ToolDefinition<typeof TASK_STATUS_ARGS>;
 
-  const task_cancel = tool({
+  const task_cancel = {
     description:
       'Interrupt a child session without deleting it. The host owns cleanup and the completion notification.',
-    args: nativeTaskArgs(idDescription),
+    args: TASK_CANCEL_ARGS,
     async execute(args, toolContext) {
       const parentSessionID = toolContext?.sessionID;
       if (!parentSessionID) throw new Error('task_cancel requires sessionID');
@@ -624,23 +638,12 @@ export function createNativeTaskControlTools(
       }
       return `${interruptionOutcome(result)} for ${requested}; session retained. Send a follow-up with ${delegation.tool}(${delegation.resumeParam}, prompt) when needed.`;
     },
-  });
+  } satisfies ToolDefinition<typeof TASK_CANCEL_ARGS>;
 
-  const task_reply = tool({
+  const task_reply = {
     description:
       'Reply to a pending permission request on an owned child session. The host confirms whether it is still pending.',
-    args: {
-      ...nativeTaskArgs(idDescription),
-      request_id: z
-        .string()
-        .trim()
-        .min(1)
-        .describe('Pending permission request ID'),
-      reply: z
-        .enum(['once', 'always', 'reject'])
-        .optional()
-        .describe('Permission decision; defaults to once'),
-    },
+    args: TASK_REPLY_ARGS,
     async execute(args, toolContext) {
       const parentSessionID = toolContext?.sessionID;
       if (!parentSessionID) throw new Error('task_reply requires sessionID');
@@ -714,7 +717,7 @@ export function createNativeTaskControlTools(
       }
       return `Permission ${requestID} on ${child.identity} replied with ${decision}.`;
     },
-  });
+  } satisfies ToolDefinition<typeof TASK_REPLY_ARGS>;
 
   return {
     task_cancel,

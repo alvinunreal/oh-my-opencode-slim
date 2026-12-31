@@ -33,7 +33,7 @@ from its owning module, that returns the hook points OpenCode invokes.
 
 | Category | Factories | Hook points |
 |---|---|---|
-| Prompt transforms | `createPhaseReminderHook`, `createCouncilInjectHook`, `createChatHeadersHook`, `processImageAttachments` | `experimental.chat.messages.transform`, `chat.headers` |
+| Prompt transforms | `createPhaseReminderHook`, `createCouncilInjectHook`, `processImageAttachments` | `experimental.chat.messages.transform` |
 | Tool interception | `createApplyPatchHook` (tool), `createSearchPathGuardHook` | `tool.execute.before` / `tool.execute.after` |
 | Council seat join | `createCouncilSeatHook` | native `subagent` executor preparation; before hook guards wrapper readiness |
 | Lifecycle/event | `createCacheMonitorHook` | `event` |
@@ -103,9 +103,12 @@ harness mirrors this wiring.
 
 ### Dependencies
 
-- **OpenCode SDK**: `MessageWithParts`, `MessageInfo`, and hook signature types
+- **Local plugin contracts** (`src/plugin-contract.ts`, `types.ts`): `MessageWithParts`, `MessageInfo`, and hook signature types
 - **Node.js**: `fs`, `crypto` (image attachments, tagged-part hashing)
 - **Utils**: `logger`, `guards`, task parsing, internal-initiator parts
+- **Header helpers**: `chat-headers.ts` exports the Copilot `x-initiator`
+  constants/provider predicate consumed by the native v2 `model.request`
+  bridge; it owns no hook or per-request transcript read.
 
 ### Error Handling
 

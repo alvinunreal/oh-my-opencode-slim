@@ -60,7 +60,7 @@ export interface EvalSessionClient {
 export function createEvalClient(
   serveUrl: string,
   directory: string,
-): ReturnType<typeof createOpencodeClient> {
+): EvalSessionClient {
   return createOpencodeClient({
     baseUrl: serveUrl,
     directory,

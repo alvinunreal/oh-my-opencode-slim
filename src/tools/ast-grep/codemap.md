@@ -77,7 +77,7 @@ The implementation follows a layered architecture:
 
 ## Integration
 
-- **Consumed by**: OpenCode plugin system via `@opencode-ai/plugin` tool registration
+- **Consumed by**: `src/index.ts` registration through the local `ToolDefinition` contract (`src/tools/types.ts`); `zod` arg shapes are converted to JSON Schema by the v2 setup layer
 - **Depends on**:
   - `@ast-grep/cli` (for fallback binary resolution)
   - `crossSpawn` utility for cross-platform process handling

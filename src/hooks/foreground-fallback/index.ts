@@ -12,8 +12,8 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
-import type { PluginInput } from '@opencode-ai/plugin';
 import { ProviderModelIdSchema } from '../../config/model-id-schema';
+import type { PluginInput } from '../../plugin-contract';
 import { responseError, stringifyError } from '../../utils/child-transcript';
 import { isRecord } from '../../utils/guards';
 import { createInternalAgentTextPart } from '../../utils/internal-initiator';
