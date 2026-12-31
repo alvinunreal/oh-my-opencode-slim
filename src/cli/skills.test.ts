@@ -62,22 +62,20 @@ describe('skills permissions', () => {
   });
 
   it('records a skill named __proto__ as an own permission entry', () => {
+    const name = '__proto__';
     const granted = getSkillPermissionsForAgent('explorer', [
-      '__proto__',
+      name,
       'real-skill',
     ]);
-    expect(Object.hasOwn(granted, '__proto__')).toBe(true);
-    expect(granted['__proto__']).toBe('allow');
+    expect(Object.hasOwn(granted, name)).toBe(true);
+    expect(granted[name]).toBe('allow');
     expect(granted['real-skill']).toBe('allow');
 
     // The exclusion must land too: under a `*` grant, dropping it would
     // silently grant the very skill the config excluded.
-    const excluded = getSkillPermissionsForAgent('explorer', [
-      '*',
-      '!__proto__',
-    ]);
-    expect(Object.hasOwn(excluded, '__proto__')).toBe(true);
-    expect(excluded['__proto__']).toBe('deny');
+    const excluded = getSkillPermissionsForAgent('explorer', ['*', `!${name}`]);
+    expect(Object.hasOwn(excluded, name)).toBe(true);
+    expect(excluded[name]).toBe('deny');
     expect(excluded['*']).toBe('allow');
     // The record itself is not prototype-polluted.
     expect(Object.getPrototypeOf(excluded)).toBe(Object.prototype);

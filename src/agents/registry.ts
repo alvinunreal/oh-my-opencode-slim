@@ -1,5 +1,5 @@
 import type { AgentConfig as SDKAgentConfig } from '@opencode-ai/sdk/v2';
-import { getSkillPermissionsForAgent } from '../cli/skills';
+import { getSkillPermissionsForAgent, setSkillPermission } from '../cli/skills';
 import {
   AGENT_ALIASES,
   type AgentOverrideConfig,
@@ -316,7 +316,7 @@ function projectMarketplacePermission(
   };
   for (const [skill, effect] of Object.entries(grants)) {
     if (skill === '*') continue;
-    skillPermissions[skill] =
+    const resolved =
       effect === 'deny'
         ? 'deny'
         : existingSkills === undefined
@@ -325,6 +325,7 @@ function projectMarketplacePermission(
               existingSkills as Record<string, unknown> | string,
               skill,
             );
+    setSkillPermission(skillPermissions, skill, resolved);
   }
   projected.skill = skillPermissions;
   const allowedMcps = new Set(mcps);

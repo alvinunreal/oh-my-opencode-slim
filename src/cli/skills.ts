@@ -31,8 +31,8 @@ function getDefaultGrantedSkillNames(agentName: string): string[] {
  * setter, which ignores string values — the grant (or, worse, an explicit
  * exclusion under a `*` grant) would silently never land in the record.
  */
-function setSkillPermission(
-  permissions: Record<string, 'allow' | 'ask' | 'deny'>,
+export function setSkillPermission(
+  permissions: Record<string, unknown>,
   name: string,
   value: 'allow' | 'ask' | 'deny',
 ): void {

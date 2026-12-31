@@ -2529,6 +2529,20 @@ describe('marketplace agent customization', () => {
     ).not.toHaveProperty('mcps');
   });
 
+  test('preserves an explicit __proto__ Marketplace skill grant', () => {
+    const options = installed({ skills: ['__proto__'] });
+    const registry = build(runtimeFor({}), mcpHost('host-mcp'), {
+      ...options,
+      marketplace: {
+        ...options.marketplace,
+        availableSkillNames: ['__proto__', 'skill-a'],
+      },
+    });
+    const policy = registry.nativePolicies['market-agent'];
+    expect(policy.decide('skill', '__proto__')).toBe('allow');
+    expect(policy.decide('skill', 'skill-a')).toBe('deny');
+  });
+
   test('uses native skill inventory for admission', () => {
     const options = installed();
     const runtime = runtimeFor({});

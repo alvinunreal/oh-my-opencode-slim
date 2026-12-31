@@ -1,5 +1,5 @@
 import type { AgentConfig as SDKAgentConfig } from '@opencode-ai/sdk/v2';
-import { getSkillPermissionsForAgent } from '../cli/skills';
+import { getSkillPermissionsForAgent, setSkillPermission } from '../cli/skills';
 import {
   AGENT_ALIASES,
   type AgentOverrideConfig,
@@ -650,7 +650,7 @@ function resolveSkillRules(
         : {};
   for (const [rule, effect] of Object.entries(authored)) {
     delete defaults[rule];
-    defaults[rule] = effect as 'allow' | 'ask' | 'deny';
+    setSkillPermission(defaults, rule, effect as 'allow' | 'ask' | 'deny');
   }
   return defaults;
 }
