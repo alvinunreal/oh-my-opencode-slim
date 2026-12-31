@@ -22,6 +22,14 @@ describe('smartfetch/network', () => {
     expect(isDocsLikeUrl(new URL('https://notdocs.rs/'))).toBe(false);
   });
 
+  test('docs host matching ignores a trailing root dot', () => {
+    expect(
+      isDocsLikeUrl(new URL('https://project.readthedocs.io./en/latest/')),
+    ).toBe(true);
+    expect(isDocsLikeUrl(new URL('https://serde.docs.rs./'))).toBe(true);
+    expect(isDocsLikeUrl(new URL('https://fakdocs.rs./'))).toBe(false);
+  });
+
   test('sniffs repeated incomplete HTML tags without quadratic backtracking', () => {
     const input = new TextEncoder().encode('<meta '.repeat(200_000));
     const start = performance.now();
