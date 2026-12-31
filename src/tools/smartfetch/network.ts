@@ -43,7 +43,9 @@ export function normalizeUrl(input: string): {
 }
 
 export function isDocsLikeUrl(url: URL): boolean {
-  const host = url.hostname.toLowerCase();
+  // A trailing root dot is the same host (`project.readthedocs.io.`), but
+  // it defeats every suffix check below, so strip it before classifying.
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
   return (
     // docs.rs itself is the docs index; its subdomains match via the
     // '.docs.rs' suffix. A bare 'docs.rs' suffix would also match
