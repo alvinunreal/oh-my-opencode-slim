@@ -45,6 +45,10 @@ export function normalizeUrl(input: string): {
 export function isDocsLikeUrl(url: URL): boolean {
   const host = url.hostname.toLowerCase();
   return (
+    // docs.rs itself is the docs index; its subdomains match via the
+    // '.docs.rs' suffix. A bare 'docs.rs' suffix would also match
+    // lookalike hosts such as fakdocs.rs.
+    host === 'docs.rs' ||
     DOCS_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ||
     DOCS_HOST_PREFIXES.some((prefix) => host.startsWith(prefix))
   );

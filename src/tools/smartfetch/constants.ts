@@ -4,7 +4,7 @@ export const DOCS_HOST_SUFFIXES = [
   '.gitbook.io',
   '.netlify.app',
   '.vercel.app',
-  'docs.rs',
+  '.docs.rs',
 ];
 
 export const DOCS_HOST_PREFIXES = ['docs.', 'developer.', 'dev.', 'wiki.'];
