@@ -14,7 +14,14 @@ function getDefaultOpenCodeConfigDir(): string {
 }
 
 function getCustomOpenCodeConfigDir(): string | undefined {
-  const configDir = process.env.OPENCODE_CONFIG_DIR?.trim();
+  // Same verbatim rule as the XDG consumers (resolveXdgDir): leading
+  // padding is stripped and a whitespace-only value counts as unset, but
+  // the rest of the path is preserved — a trailing space can be part of
+  // the directory name, and trimming it would point config at a sibling
+  // directory. Relative values stay allowed, as before.
+  const configDir = resolveXdgDir(process.env.OPENCODE_CONFIG_DIR, '', {
+    allowRelative: true,
+  });
   return configDir || undefined;
 }
 

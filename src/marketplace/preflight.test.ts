@@ -124,6 +124,28 @@ describe('marketplace host preflight', () => {
     }
   });
 
+  test('reads OPENCODE_CONFIG_DIR verbatim, trailing space included', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-preflight-'));
+    // The trailing space is part of the directory name; trimming it
+    // would read the sibling directory instead.
+    const customDir = join(root, 'my config ');
+    try {
+      setConfigHome(root);
+      mkdirSync(customDir, { recursive: true });
+      writeFileSync(
+        join(customDir, 'opencode.json'),
+        JSON.stringify({
+          mcp: { custom: { type: 'remote', url: 'https://custom' } },
+        }),
+      );
+      process.env.OPENCODE_CONFIG_DIR = customDir;
+      expect(loadMergedOpenCodeConfig(root).mcp).toHaveProperty('custom');
+    } finally {
+      RuntimeConfig.reset(root);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('parses JSONC environment content and ignores malformed content', () => {
     const root = mkdtempSync(join(tmpdir(), 'marketplace-preflight-'));
     try {

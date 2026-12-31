@@ -61,6 +61,19 @@ describe('paths', () => {
     );
   });
 
+  test('OPENCODE_CONFIG_DIR is preserved verbatim like the XDG dirs', () => {
+    // A trailing space can be part of the directory name; trimming it
+    // would point config at a sibling directory.
+    process.env.OPENCODE_CONFIG_DIR = '/custom/my config ';
+    expect(getConfigJson()).toBe('/custom/my config /opencode.json');
+    // Leading padding is stripped, whitespace-only counts as unset.
+    process.env.OPENCODE_CONFIG_DIR = '  /custom/directory';
+    expect(getConfigJson()).toBe('/custom/directory/opencode.json');
+    process.env.OPENCODE_CONFIG_DIR = '   ';
+    process.env.XDG_CONFIG_HOME = '/tmp/xdg-config';
+    expect(getConfigJson()).toBe('/tmp/xdg-config/opencode/opencode.json');
+  });
+
   test('getLiteConfig() respects OPENCODE_CONFIG_DIR', () => {
     process.env.OPENCODE_CONFIG_DIR = '/custom/directory';
     expect(getLiteConfig()).toBe('/custom/directory/oh-my-opencode-slim.json');
