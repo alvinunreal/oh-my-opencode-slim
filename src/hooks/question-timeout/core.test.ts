@@ -21,6 +21,25 @@ test('replies once at the deadline with the configured minutes', async () => {
   );
 });
 
+test('auto-answer states a non-whole-minute timeout exactly', () => {
+  // Mutation: round the duration to whole minutes (90s reported as 2).
+  expect(autoAnswerText(90_000)).toBe(
+    'No user response within 1 minute 30 seconds; decide yourself and continue.',
+  );
+  expect(autoAnswerText(61_000)).toBe(
+    'No user response within 1 minute 1 second; decide yourself and continue.',
+  );
+  expect(autoAnswerText(90_500)).toBe(
+    'No user response within 1 minute 30 seconds 500 milliseconds; decide yourself and continue.',
+  );
+  expect(autoAnswerText(60_001)).toBe(
+    'No user response within 1 minute 1 millisecond; decide yourself and continue.',
+  );
+  expect(autoAnswerText(60_000)).toBe(
+    'No user response within 1 minute; decide yourself and continue.',
+  );
+});
+
 test('settlement cancels the timer', async () => {
   // Mutation: omit clearTimeout or keep the settled request ID in the map.
   const timers = createTimerHarness();
