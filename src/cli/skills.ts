@@ -26,6 +26,25 @@ function getDefaultGrantedSkillNames(agentName: string): string[] {
 }
 
 /**
+ * Record one permission entry as an own data property. Plain assignment
+ * would route a skill named `__proto__` through the Object.prototype
+ * setter, which ignores string values — the grant (or, worse, an explicit
+ * exclusion under a `*` grant) would silently never land in the record.
+ */
+export function setSkillPermission(
+  permissions: Record<string, unknown>,
+  name: string,
+  value: 'allow' | 'ask' | 'deny',
+): void {
+  Object.defineProperty(permissions, name, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/**
  * Default or configured Skill permissions for an OMOS agent or Marketplace
  * package capability list. Exclusions (`!name`, `!*`) always win regardless of
  * list order.
@@ -42,11 +61,11 @@ export function getSkillPermissionsForAgent(
     };
     if (!wildcardDenied) {
       for (const name of allow) {
-        if (name !== '*') permissions[name] = 'allow';
+        if (name !== '*') setSkillPermission(permissions, name, 'allow');
       }
     }
     for (const name of deny) {
-      permissions[name] = 'deny';
+      setSkillPermission(permissions, name, 'deny');
     }
     return permissions;
   }
@@ -55,7 +74,7 @@ export function getSkillPermissionsForAgent(
     '*': agentName === 'orchestrator' ? 'allow' : 'deny',
   };
   for (const name of getDefaultGrantedSkillNames(agentName)) {
-    permissions[name] = 'allow';
+    setSkillPermission(permissions, name, 'allow');
   }
   return permissions;
 }
