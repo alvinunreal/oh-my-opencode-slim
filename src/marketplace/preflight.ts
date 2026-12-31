@@ -51,12 +51,26 @@ function customConfigDir(): string | undefined {
   return configured || undefined;
 }
 
+/**
+ * Pre-verbatim (trimmed) OPENCODE_CONFIG_DIR, when it differs. Earlier
+ * versions trimmed the value, so an existing install may keep its config
+ * in the trimmed sibling; it is read first so the verbatim directory
+ * overrides it once config exists there (see src/config/paths.ts).
+ */
+function legacyConfigDir(): string | undefined {
+  const configured = customConfigDir();
+  const legacy = configured?.trim();
+  return legacy && legacy !== configured ? legacy : undefined;
+}
+
 function configDirectories(project?: string): string[] {
   const directories = [join(configHome(), 'opencode')];
   const opencodeHome = join(home(), '.opencode');
   try {
     if (statSync(opencodeHome).isDirectory()) directories.push(opencodeHome);
   } catch {}
+  const legacy = legacyConfigDir();
+  if (legacy) directories.push(legacy);
   const configured = customConfigDir();
   if (configured) directories.push(configured);
   if (project && process.env.OPENCODE_DISABLE_PROJECT_CONFIG !== 'true') {
@@ -120,7 +134,11 @@ function configFiles(project?: string): string[] {
   }
 
   for (const directory of configDirectories(project)) {
-    if (directory.endsWith('.opencode') || directory === customConfigDir()) {
+    if (
+      directory.endsWith('.opencode') ||
+      directory === customConfigDir() ||
+      directory === legacyConfigDir()
+    ) {
       files.push(
         join(directory, 'opencode.json'),
         join(directory, 'opencode.jsonc'),
