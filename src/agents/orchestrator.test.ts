@@ -34,6 +34,11 @@ describe('orchestrator prompt', () => {
       'commands, exit statuses',
       'Summaries are claims, not evidence',
       'same child',
+      'routine user replies and progress updates brief',
+      'Delegation briefs are exempt',
+      'check results against the full request',
+      'Make the final answer stand alone',
+      'even if reported earlier',
     ]) {
       expect(prompt).toContain(policy);
     }
