@@ -37,8 +37,12 @@ export function normalizeCompanionDirectory(directory: string): string {
   } catch {
     resolved = path.resolve(directory);
   }
-  const normalized =
-    resolved.replace(/[\\/]+$/, '') || path.parse(resolved).root;
+  // A drive root keeps its separator: stripping `C:\\` to `C:` would name
+  // the drive-relative current directory instead of the root.
+  const driveRoot = /^([A-Za-z]:)[\\/]+$/.exec(resolved);
+  const normalized = driveRoot
+    ? `${driveRoot[1]}\\`
+    : resolved.replace(/[\\/]+$/, '') || path.parse(resolved).root;
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 

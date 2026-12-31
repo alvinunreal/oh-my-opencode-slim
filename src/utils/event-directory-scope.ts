@@ -20,8 +20,15 @@ import { isRecord } from './guards';
 const LIVE_DIRECTORIES_KEY = 'oh-my-opencode-slim.live-directories';
 const MAX_TRACKED_SESSIONS = 512;
 
-/** Trim trailing separators so `/a/b` and `/a/b/` compare equal. */
+/**
+ * Trim trailing separators so `/a/b` and `/a/b/` compare equal. A Windows
+ * drive root keeps its separator in canonical form: stripping `C:\` to `C:`
+ * would collide with the drive-relative `C:` (current directory on C:),
+ * which is a different directory.
+ */
 export function normalizeScopeDirectory(directory: string): string {
+  const driveRoot = /^([A-Za-z]:)[\\/]+$/.exec(directory);
+  if (driveRoot) return `${driveRoot[1]}\\`;
   return directory.replace(/[\\/]+$/, '') || directory;
 }
 

@@ -106,4 +106,19 @@ describe('config-change coordinator', () => {
     expect(result.ok).toBe(true);
     expect(calls).toBe(1);
   });
+
+  test('a drive root does not share a key with drive-relative', async () => {
+    let calls = 0;
+    registerConfigChangeListener('C:\\', () => {
+      calls += 1;
+    });
+
+    const relative = await notifyConfigChanged('C:', 'x');
+    expect(relative.ok).toBe(false);
+    expect(calls).toBe(0);
+
+    const root = await notifyConfigChanged('C:/', 'x');
+    expect(root.ok).toBe(true);
+    expect(calls).toBe(1);
+  });
 });

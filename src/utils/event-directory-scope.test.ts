@@ -25,6 +25,15 @@ describe('event-directory-scope', () => {
     expect(normalizeScopeDirectory('/')).toBe('/');
   });
 
+  test('keeps a Windows drive root distinct from drive-relative', () => {
+    expect(normalizeScopeDirectory('C:\\')).toBe('C:\\');
+    expect(normalizeScopeDirectory('C:/')).toBe('C:\\');
+    expect(normalizeScopeDirectory('C:')).toBe('C:');
+    expect(normalizeScopeDirectory('C:\\')).not.toBe(
+      normalizeScopeDirectory('C:'),
+    );
+  });
+
   test('keeps a directory live until every claim is released', () => {
     resetLiveDirectoriesForTests();
     expect(liveDirectoryCountForTests()).toBe(0);
