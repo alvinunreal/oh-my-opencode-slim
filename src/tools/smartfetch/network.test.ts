@@ -506,6 +506,53 @@ describe('smartfetch/network', () => {
     expect(filename).toBe('report final.pdf');
   });
 
+  test('reads an RFC 8187 filename* in a non-UTF-8 charset', () => {
+    const filename = (header: string) =>
+      extractHeaderMetadata(
+        new Headers({ 'content-disposition': header }),
+        'https://example.com/download',
+      ).filename;
+    // ISO-8859-1: %E9 is é. The extended value wins over the basic one.
+    expect(
+      filename(
+        "attachment; filename=fallback.pdf; filename*=ISO-8859-1'en'caf%E9.pdf",
+      ),
+    ).toBe('café.pdf');
+    expect(filename("attachment; filename*=ISO-8859-1''caf%E9.pdf")).toBe(
+      'café.pdf',
+    );
+    // windows-1252: %93/%94 are the curly quotes, kept as decoded.
+    expect(
+      filename("attachment; filename*=windows-1252''%93report%94.pdf"),
+    ).toBe('“report”.pdf');
+  });
+
+  test('falls back when filename* charset or encoding is invalid', () => {
+    const filename = (header: string) =>
+      extractHeaderMetadata(
+        new Headers({ 'content-disposition': header }),
+        'https://example.com/download',
+      ).filename;
+    // Unsupported charset label.
+    expect(
+      filename(
+        "attachment; filename=fallback.pdf; filename*=x-unknown-charset''caf%E9.pdf",
+      ),
+    ).toBe('fallback.pdf');
+    // Malformed percent sequence.
+    expect(
+      filename(
+        "attachment; filename=fallback.pdf; filename*=ISO-8859-1''caf%ZZ.pdf",
+      ),
+    ).toBe('fallback.pdf');
+    // Bytes invalid in the declared charset (lone %E9 is not UTF-8).
+    expect(
+      filename(
+        "attachment; filename=fallback.pdf; filename*=UTF-8''caf%E9.pdf",
+      ),
+    ).toBe('fallback.pdf');
+  });
+
   const raw = `${'é'.repeat(180)}.pdf`;
   const latinName = extractHeaderMetadata(
     new Headers({ 'content-disposition': `attachment; filename="${raw}"` }),
