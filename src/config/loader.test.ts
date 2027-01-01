@@ -2515,6 +2515,47 @@ describe('deepMerge behavior', () => {
     });
   });
 
+  test('a model-only council override keeps inherited prompt and variant', () => {
+    const userOpencodeDir = path.join(userConfigDir, 'opencode');
+    fs.mkdirSync(userOpencodeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(userOpencodeDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        council: {
+          presets: {
+            review: {
+              alpha: {
+                model: 'openai/gpt-6',
+                variant: 'high',
+                prompt: 'Be terse.',
+              },
+            },
+          },
+        },
+      }),
+    );
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        council: {
+          presets: {
+            review: { alpha: { model: 'google/gemini-3-pro' } },
+          },
+        },
+      }),
+    );
+
+    const config = loadPluginConfig(projectDir);
+    expect(config.council?.presets.review.alpha).toMatchObject({
+      model: 'google/gemini-3-pro',
+      variant: 'high',
+      prompt: 'Be terse.',
+    });
+  });
+
   test('an ACP orchestratorPrompt false survives merging and sanitization', () => {
     const userOpencodeDir = path.join(userConfigDir, 'opencode');
     fs.mkdirSync(userOpencodeDir, { recursive: true });

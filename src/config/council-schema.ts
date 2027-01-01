@@ -50,10 +50,14 @@ export const CouncillorConfigSchema = z
   })
   .transform((c) => {
     const models = normalizeCouncillorModels(c.model, c.variant);
+    // Omit absent fields instead of emitting explicit `undefined` keys:
+    // layered config merging (deepMerge) would otherwise read them as
+    // clearing overrides and drop a lower layer's prompt/variant when a
+    // higher layer changes only the model.
     return {
       model: models[0].id,
-      variant: c.variant,
-      prompt: c.prompt,
+      ...(c.variant !== undefined ? { variant: c.variant } : {}),
+      ...(c.prompt !== undefined ? { prompt: c.prompt } : {}),
       models,
     };
   });
