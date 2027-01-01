@@ -2,7 +2,6 @@ import * as fs from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { resolveXdgDir } from './env';
 import { redactSecretsForLog } from './redact';
 
 const LOG_PREFIX = 'oh-my-opencode-slim.';
@@ -37,14 +36,18 @@ function getLogDir(): string {
   // A set-but-blank OPENCODE_LOG_DIR (empty or whitespace-only, as
   // templated env files produce) is not a directory: empty made
   // mkdirSync throw into the stderr fallback, whitespace created a
-  // literal spaces-named directory in the cwd. Resolve it like the
-  // XDG dirs — blank falls back to the default, non-blank values
-  // (relative included) are kept verbatim.
-  return resolveXdgDir(
-    process.env.OPENCODE_LOG_DIR,
-    path.join(os.homedir(), '.local/share/opencode/log'),
-    { allowRelative: true },
-  );
+  // literal spaces-named directory in the cwd. Blank falls back to
+  // the default; a non-blank value (relative included) is kept
+  // verbatim — the selected directory is also the log-cleanup scope,
+  // so it must never be rewritten (no leading-space stripping).
+  // The default is only evaluated when actually needed: resolving
+  // the home directory eagerly could throw at startup even with a
+  // valid override.
+  const override = process.env.OPENCODE_LOG_DIR;
+  if (override !== undefined && override.trim() !== '') {
+    return override;
+  }
+  return path.join(os.homedir(), '.local/share/opencode/log');
 }
 
 function cleanupOldLogs(logDir: string): void {
