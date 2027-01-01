@@ -564,6 +564,49 @@ describe('checkForUpdate', () => {
 });
 
 describe('registerUpdateNotice', () => {
+  interface SlotClaimRecord {
+    append: string;
+    render: () => unknown;
+    stopCalls: number;
+    active: boolean;
+  }
+
+  /** A fake context whose `ui.slot` records every claim and its stopper. */
+  function makeSlotContext() {
+    const claims: SlotClaimRecord[] = [];
+    const context = {
+      ui: {
+        toast: { show: () => {} },
+        slot: (claim: { append: string; render: () => unknown }) => {
+          const record: SlotClaimRecord = {
+            ...claim,
+            stopCalls: 0,
+            active: true,
+          };
+          claims.push(record);
+          return () => {
+            record.stopCalls += 1;
+            record.active = false;
+          };
+        },
+      },
+    };
+    return { context, claims };
+  }
+
+  function outdatedOptions(moduleUrl: URL) {
+    return {
+      delayMs: 0,
+      moduleUrl,
+      fetchImpl: () =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ version: '3.0.5' }),
+        }),
+      renderBadge: () => ({}),
+    };
+  }
+
   test('never throws for an empty context and dispose is safe', async () => {
     let dispose: (() => void) | undefined;
     expect(() => {
@@ -836,5 +879,101 @@ describe('registerUpdateNotice', () => {
     dispose();
     await wait(80);
     expect(fetched).toBe(0);
+  });
+
+  test('independent UIs and unusable registrations leave a live badge alone', async () => {
+    const root = makeTempRoot();
+    const moduleUrl = writeInstall(path.join(root, 'running'), '3.0.4');
+    const first = makeSlotContext();
+    const second = makeSlotContext();
+    const options = outdatedOptions(moduleUrl);
+    const stops: Array<() => void> = [];
+    try {
+      stops.push(registerUpdateNotice(first.context, options));
+      await waitFor(() => first.claims.length === 1);
+      stops.push(registerUpdateNotice({}, options));
+      stops.push(
+        registerUpdateNotice(first.context, {
+          ...options,
+          renderBadge: undefined,
+        }),
+      );
+      stops.push(registerUpdateNotice(second.context, options));
+      await waitFor(() => second.claims.length === 1);
+      expect(first.claims[0]?.stopCalls).toBe(0);
+      expect(second.claims[0]?.stopCalls).toBe(0);
+    } finally {
+      for (const stop of stops) stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('registering twice against the same slot leaves exactly one active badge', async () => {
+    const root = makeTempRoot();
+    const { context, claims } = makeSlotContext();
+    const moduleUrl = writeInstall(path.join(root, 'running'), '3.0.4');
+    let disposeFirst: (() => void) | undefined;
+    let disposeSecond: (() => void) | undefined;
+
+    try {
+      disposeFirst = registerUpdateNotice(context, outdatedOptions(moduleUrl));
+      await waitFor(() => claims.length === 1);
+      expect(claims[0]?.active).toBe(true);
+
+      // Re-setup without disposing the first registration: the module-level
+      // guard must retire the first claim before the second one is made.
+      disposeSecond = registerUpdateNotice(
+        { ...context },
+        outdatedOptions(moduleUrl),
+      );
+      await waitFor(() => claims.length === 2);
+
+      expect(claims[0]?.stopCalls).toBe(1);
+      expect(claims[0]?.active).toBe(false);
+      expect(claims[1]?.stopCalls).toBe(0);
+      expect(claims[1]?.active).toBe(true);
+      expect(claims.filter((claim) => claim.active)).toEqual([claims[1]]);
+    } finally {
+      disposeSecond?.();
+      disposeFirst?.();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('disposing the active registration then the stale one is idempotent', async () => {
+    const root = makeTempRoot();
+    const { context, claims } = makeSlotContext();
+    const moduleUrl = writeInstall(path.join(root, 'running'), '3.0.4');
+    let disposeFirst: (() => void) | undefined;
+    let disposeSecond: (() => void) | undefined;
+
+    try {
+      disposeFirst = registerUpdateNotice(context, outdatedOptions(moduleUrl));
+      await waitFor(() => claims.length === 1);
+      disposeSecond = registerUpdateNotice(
+        { ...context },
+        outdatedOptions(moduleUrl),
+      );
+      await waitFor(() => claims.length === 2);
+
+      disposeSecond();
+      expect(claims[1]?.stopCalls).toBe(1);
+      expect(claims[1]?.active).toBe(false);
+      expect(claims[0]?.stopCalls).toBe(1);
+
+      // The stale disposer must not re-stop the first claim, stop the
+      // second claim again, or clear the active registration's pointer.
+      disposeFirst();
+      expect(claims[0]?.stopCalls).toBe(1);
+      expect(claims[1]?.stopCalls).toBe(1);
+
+      disposeSecond();
+      expect(claims[0]?.stopCalls).toBe(1);
+      expect(claims[1]?.stopCalls).toBe(1);
+    } finally {
+      disposeSecond?.();
+      disposeFirst?.();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

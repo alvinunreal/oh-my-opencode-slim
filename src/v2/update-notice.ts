@@ -336,6 +336,10 @@ function resolveMutedColor(theme?: UpdateNoticeTheme): unknown {
   return text?.muted ?? text?.subdued ?? text?.default;
 }
 
+// Repeated setup can wrap the same UI in a fresh context. Each UI owns
+// its own footer slot and must only retire its own previous registration.
+const activeBadges = new WeakMap<object, () => void>();
+
 /**
  * Wire the notice into a v2 TUI plugin. Returns a disposer, so `setup` can
  * keep its teardown symmetric. Synchronous by design: it only schedules the
@@ -346,6 +350,13 @@ export function registerUpdateNotice(
   options: UpdateNoticeOptions = {},
 ): () => void {
   const ctx = (context ?? {}) as UpdateNoticeContext;
+  const owner =
+    typeof ctx.ui?.slot === 'function' &&
+    typeof options.renderBadge === 'function'
+      ? ctx.ui
+      : undefined;
+  if (owner) activeBadges.get(owner)?.();
+
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopBadge: (() => void) | undefined;
@@ -401,6 +412,7 @@ export function registerUpdateNotice(
   };
 
   const run = async (): Promise<void> => {
+    if (disposed) return;
     try {
       const check = await checkForUpdate(ctx, options);
       if (disposed) return;
@@ -415,7 +427,7 @@ export function registerUpdateNotice(
         return;
       }
       showToast(check);
-      registerBadge(check);
+      if (!disposed) registerBadge(check);
       log(`[v2][tui] update available: ${check.installed} -> ${check.notify}`);
     } catch {
       // A failed check is not news: the sidebar must outlive it.
@@ -430,8 +442,11 @@ export function registerUpdateNotice(
     });
   }, options.delayMs ?? UPDATE_NOTICE_DELAY_MS);
 
-  return () => {
+  const dispose = (): void => {
+    if (disposed) return;
     disposed = true;
+    if (owner && activeBadges.get(owner) === dispose)
+      activeBadges.delete(owner);
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
@@ -445,4 +460,7 @@ export function registerUpdateNotice(
       stopBadge = undefined;
     }
   };
+
+  if (owner) activeBadges.set(owner, dispose);
+  return dispose;
 }
