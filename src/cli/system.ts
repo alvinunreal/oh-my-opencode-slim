@@ -3,6 +3,15 @@ import { classifyOpenCodeVersion } from '../config/opencode-version';
 
 const VERSION_COMMAND_TIMEOUT_MS = 2000;
 
+/**
+ * Pick the line of `where` that can be started: not the extensionless npm
+ * wrapper, which is a shell script, and not a .ps1, which cmd.exe opens in the
+ * associated program instead of running it.
+ */
+export function selectWindowsExecutable(lines: string[]): string | null {
+  return lines.find((line) => /\.(cmd|exe|bat)$/i.test(line)) ?? null;
+}
+
 function resolvePathCommand(
   command: string,
   environment: NodeJS.ProcessEnv = process.env,
@@ -33,16 +42,7 @@ function resolvePathCommand(
       return null;
     }
 
-    // On Windows, prefer executable shims (.cmd, .exe, .ps1) over the
-    // extensionless npm wrapper that Node cannot spawn directly.
-    if (isWindows) {
-      const executable = lines.find((line) =>
-        /\.(cmd|exe|ps1|bat)$/i.test(line),
-      );
-      return executable ?? lines[0];
-    }
-
-    return lines[0];
+    return isWindows ? selectWindowsExecutable(lines) : lines[0];
   } catch {
     return null;
   }
@@ -60,7 +60,6 @@ function getOpenCodePaths(
     ? [
         // npm global shims (created as .cmd on Windows)
         `${appData}\\npm\\opencode.cmd`,
-        `${appData}\\npm\\opencode.ps1`,
         // pnpm global
         `${localAppData}\\pnpm\\opencode.cmd`,
         // Yarn global
@@ -118,19 +117,30 @@ function getOpenCodePaths(
 export function findOpenCode(
   environment: NodeJS.ProcessEnv = process.env,
 ): { path: string; version: string } | null {
+  // With .PS1 in PATHEXT, `where` and cmd.exe would find opencode.ps1 as well.
+  const env =
+    process.platform === 'win32'
+      ? { ...environment, PATHEXT: '.COM;.EXE;.BAT;.CMD' }
+      : environment;
   const paths = [
-    resolvePathCommand('opencode', environment) ?? 'opencode',
+    resolvePathCommand('opencode', env),
+    // `where` answers in the console's code page, so a path such as
+    // C:\Users\李 明\bin arrives garbled. cmd.exe still finds the bare name.
+    'opencode',
     ...getOpenCodePaths(environment),
   ];
   let unsupported: { path: string; version: string } | undefined;
   for (const path of new Set(paths)) {
     if (!path) continue;
+    const shell = process.platform === 'win32' && !/\.exe$/i.test(path);
     try {
-      const result = spawnSync(path, ['--version'], {
+      // cmd.exe cuts an unquoted command at its first space, as in
+      // C:\Users\First Last\AppData\Roaming\npm\opencode.cmd.
+      const result = spawnSync(shell ? `"${path}"` : path, ['--version'], {
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: environment,
-        shell: process.platform === 'win32' && !/\.exe$/i.test(path),
+        env,
+        shell,
         timeout: VERSION_COMMAND_TIMEOUT_MS,
       });
       if (result.status === 0) {
