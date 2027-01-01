@@ -155,13 +155,13 @@ export async function checkAssertion(
             'references_read requires value (reference file path) to be set',
         };
       }
-      const READ_TOOLS: Record<string, true> = {
-        read: true,
-        file_read: true,
-      };
+      // A Set, not a plain object: READ_TOOLS['constructor'] and
+      // READ_TOOLS['__proto__'] would resolve through Object.prototype
+      // and count a non-read tool as a read (same shape as #2090).
+      const READ_TOOLS = new Set(['read', 'file_read']);
       const read = toolCalls.some((t) => {
         const name = t.name?.toLowerCase() ?? '';
-        if (!READ_TOOLS[name]) return false;
+        if (!READ_TOOLS.has(name)) return false;
         const argText = JSON.stringify(t.args ?? '').toLowerCase();
         return argText.includes(target);
       });
