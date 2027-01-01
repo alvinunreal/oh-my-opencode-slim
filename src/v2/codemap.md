@@ -91,8 +91,10 @@ shares native command-marker submission between command and Interview paths.
   message transforms.
   The host owns system construction and serialization in both hooks. Slim does
   not append another Orchestrator prompt or flatten native system parts.
-- With tagged injectors enabled, `compaction` strips their reminders without discarding native replay
-  metadata or results. Council follows the host checkpoint template instead of
+- With tagged injectors enabled, `compaction` strips stale reminders and
+  restores the enabled phase anchor only for text summaries. Native replacement
+  and unknown model selections stay strip-only because replay can lose tags.
+  Council follows the host checkpoint template instead of
   its normal report format. When tagged content is present, the context bridge
   copies the last eligible part for one ephemeral cache hint, skipping volatile
   messages. See [Cache Verification](../../docs/cache-verification.md).

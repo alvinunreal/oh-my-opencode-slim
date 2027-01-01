@@ -1690,6 +1690,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
     },
     fallbackService: foregroundFallback,
     'v2.hasPromptTags': Boolean(phaseReminder || councilInject || deepworkGoal),
+    'v2.phaseReminder': phaseReminder,
     'v2.hasCouncilInject': Boolean(councilInject),
     // Point the submit tool at the v2 interview bridge's service, which
     // captures the session transcript.
@@ -2463,6 +2464,7 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
   } as Hooks & {
     fallbackService?: ForegroundFallbackService;
     'v2.hasPromptTags': boolean;
+    'v2.phaseReminder'?: ReturnType<typeof createPhaseReminderHook>;
     'v2.hasCouncilInject': boolean;
     'v2.refreshProfiles': typeof refreshProfilesFromDisk;
     'v2.resolveDelegatedModel': typeof resolveV2DelegatedModel;

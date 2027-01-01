@@ -48,6 +48,7 @@ import type {
   ForegroundFallbackManager,
   ForegroundFallbackService,
 } from '../hooks/foreground-fallback';
+import type { createPhaseReminderHook } from '../hooks/phase-reminder';
 import {
   COUNCIL_INJECT_METADATA_KEY,
   GOAL_POINTER_METADATA_KEY,
@@ -855,9 +856,8 @@ export function createChatHeadersBridge(
 
 /**
  * Metadata keys whose tagged synthetic parts the compaction bridge
- * strips: phase reminders, the keyword-triggered Council Mode block, and
- * the deepwork goal pointer are regenerated on the next turn
- * (pure-function re-derivation over the surviving message history).
+ * strips before restoring the phase anchor. Council Mode and the deepwork
+ * goal pointer are regenerated only on the next primary turn.
  * Background job boards must survive to tell the summary which jobs are
  * running; internal wakes do not receive fresh boards. Untagged synthetic
  * parts (e.g. command-marker expansions) are also conversation content.
@@ -868,16 +868,61 @@ const COMPACTION_STRIP_METADATA_KEYS: readonly string[] = [
   GOAL_POINTER_METADATA_KEY,
 ];
 
+async function modelSelection(
+  domain: V2Context['model'],
+  ref: V2SessionContextEvent['model'],
+) {
+  if (!ref.providerID || !ref.id) return;
+  const catalog = await withTimeout(
+    domain.list(),
+    2_000,
+    'Model lookup timed out',
+  );
+  if (!isRecord(catalog) || !Array.isArray(catalog.data)) return;
+  const model = catalog.data.find(
+    (entry) =>
+      isRecord(entry) &&
+      entry.providerID === ref.providerID &&
+      entry.id === ref.id,
+  );
+  if (!isRecord(model)) return;
+  if (ref.variant === undefined || ref.variant === 'default') return { model };
+  const variant = Array.isArray(model.variants)
+    ? model.variants.find(
+        (entry: unknown) => isRecord(entry) && entry.id === ref.variant,
+      )
+    : undefined;
+  if (isRecord(variant)) return { model, variant };
+}
+
+// Both compaction paths run this hook before a result exists. Native
+// replacement can replay user text without its tags, so an unknown model
+// must stay strip-only. The catalog already includes provider defaults.
+async function usesTextSummary(
+  domain: V2Context['model'],
+  ref: V2SessionContextEvent['model'],
+): Promise<boolean> {
+  const selection = await modelSelection(domain, ref);
+  if (!selection) return false;
+  for (const settings of [
+    selection.variant?.settings,
+    selection.model.settings,
+  ]) {
+    if (settings === undefined) continue;
+    if (!isRecord(settings) || Array.isArray(settings)) return false;
+    const policy = settings.compaction;
+    if (policy !== undefined)
+      return isRecord(policy) && policy.type === 'summary';
+  }
+  return true; // OpenCode defaults to a text summary.
+}
+
 /**
  * Native `session.compaction` hook bridge.
  *
- * The host's session summarizer fires `compaction` with the request's
- * message list; without this bridge the summary would bake the plugin's
- * phase reminders into the compacted transcript permanently. The callback
- * strips ONLY tagged phase reminders, reusing `stripTaggedContent` from
- * cache-safe-injection (the same helper every injection strips with) —
- * user text, command markers, job boards, untagged synthetic parts, and
- * message order are untouched; reminder-only messages are dropped.
+ * The host prepares a fresh transcript for the summary, without running
+ * the context hook. Strip stale injections, then restore only the stable
+ * phase anchor so the summary can reuse the primary request's prefix.
  *
  * Deliberately read-only on the rest of the event: `system` is never
  * rewritten (open host bug: the compaction system prompt may be absent —
@@ -886,6 +931,8 @@ const COMPACTION_STRIP_METADATA_KEYS: readonly string[] = [
  */
 export function createSessionCompactionBridge(
   metadataKeys: readonly string[] = COMPACTION_STRIP_METADATA_KEYS,
+  restorePhase?: (event: V2SessionContextEvent) => Promise<void>,
+  modelDomain?: V2Context['model'],
 ): (event: V2SessionCompactionEvent) => Promise<void> {
   return async (event) => {
     try {
@@ -908,6 +955,17 @@ export function createSessionCompactionBridge(
         info.content = m.parts;
         return m.info;
       }) as V2SessionCompactionEvent['messages'];
+      if (
+        restorePhase &&
+        modelDomain &&
+        event.agent &&
+        event.result === undefined &&
+        (await usesTextSummary(modelDomain, event.model))
+      ) {
+        const request = { ...event, agent: event.agent };
+        await restorePhase(request);
+        event.messages = request.messages;
+      }
     } catch (err) {
       log('[v2] compaction bridge failed', String(err));
     }
@@ -2992,27 +3050,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             return options;
           }
           try {
-            const catalog = await withTimeout(
-              ctx.model.list(),
-              2_000,
-              'Model variant lookup timed out',
-            );
-            const models =
-              isRecord(catalog) && Array.isArray(catalog.data)
-                ? catalog.data
-                : [];
-            const model = models.find(
-              (entry) =>
-                isRecord(entry) &&
-                entry.providerID === providerID &&
-                entry.id === id,
-            );
-            const selected =
-              isRecord(model) && Array.isArray(model.variants)
-                ? model.variants.find(
-                    (entry: unknown) => isRecord(entry) && entry.id === variant,
-                  )
-                : undefined;
+            const selected = (await modelSelection(ctx.model, modelRef))
+              ?.variant;
             if (isRecord(selected) && selected.settings === undefined) {
               return options;
             }
@@ -3087,6 +3126,8 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           presetRoutingEnabled ||
           !permissionSnapshotReady ||
           staticRequestOptions.size > 0;
+        const sessionContext = (sessionID: string) =>
+          ctx.session.context({ sessionID });
         if (
           interviewBridge ||
           commandBefore ||
@@ -3105,7 +3146,7 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
             observeChatHeaders: chatHeaderStates
               ? (event) => observeChatHeaderState(chatHeaderStates, event)
               : undefined,
-            sessionContext: (sessionID) => ctx.session.context({ sessionID }),
+            sessionContext,
             messagesTransform,
             isCouncilCaller,
             refusalRecovery,
@@ -3170,11 +3211,22 @@ export function createV2Setup(): (ctx: V2Context) => Promise<V2Cleanup> {
           log('[v2] chat.headers bridge registered (session.model.request)');
         }
 
-        // Keep tagged injections and empty continuation wakes out of summaries.
+        // Fallback needs empty continuation wakes stripped even without tags.
         if (v1Hooks['v2.hasPromptTags'] === true || fallback) {
+          // Reuse agent attribution without replaying commands or other hooks.
+          const phase = v1Hooks['v2.phaseReminder'] as
+            | ReturnType<typeof createPhaseReminderHook>
+            | undefined;
+          const restorePhase = phase
+            ? createSessionContextHandler({
+                sessionContext,
+                messagesTransform: (_, output) =>
+                  phase['experimental.chat.messages.transform']({}, output),
+              })
+            : undefined;
           const reg = await ctx.session.hook(
             'compaction',
-            createSessionCompactionBridge(),
+            createSessionCompactionBridge(undefined, restorePhase, ctx.model),
           );
           disposers.push(() => reg.dispose());
           log('[v2] compaction bridge registered (session.compaction)');
