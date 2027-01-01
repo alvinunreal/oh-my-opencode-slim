@@ -176,3 +176,9 @@ lifecycle state. Both can trigger a warning, but neither is blocked.
 
 Disable with `disabled_hooks: ["tool-loop-guard"]` (see
 [Hooks](configuration.md#hooks)).
+
+---
+
+## Opt-in Claude-Mem Tool (`claude_mem`)
+
+Registered only when `claudeMem: true` (or `claudeMem: { enabled: true }`) is set in plugin configuration and `"claude_mem"` is not in `disabled_tools`. Talks directly to the local [Claude-Mem](https://github.com/thedotmack/claude-mem) worker (`http://127.0.0.1:37777` by default) using progressive disclosure (`search` -> `timeline` -> `get`) plus `health` and opt-in `save` (with `<private>` tag stripping and secret redaction), strict project isolation, and graceful offline degradation.
