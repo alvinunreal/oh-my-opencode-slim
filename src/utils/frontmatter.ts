@@ -3,7 +3,7 @@
 // `---foo`, is content, not the end of the block. The content group is
 // optional so an empty block (`---\n---`) still matches, with no group.
 export const FRONTMATTER_PATTERN =
-  /^\uFEFF?---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
+  /^\uFEFF?---\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/;
 
 /**
  * Parse `---` delimited frontmatter from a string.
