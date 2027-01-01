@@ -140,6 +140,33 @@ describe('logger', () => {
     }
   });
 
+  test.each(['', '   '])(
+    'blank OPENCODE_LOG_DIR (%j) uses the default log directory',
+    async (blank) => {
+      process.env.OPENCODE_LOG_DIR = blank;
+      const homedirSpy = spyOn(os, 'homedir').mockReturnValue(tmpDir);
+      const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        initLogger();
+        log('blank log dir message');
+        await flushLoggerForTesting();
+
+        const defaultDir = path.join(tmpDir, '.local/share/opencode/log');
+        const [file] = logFiles(defaultDir);
+        expect(fs.readFileSync(path.join(defaultDir, file), 'utf-8')).toContain(
+          'blank log dir message',
+        );
+        expect(errorSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining('falling back to stderr'),
+        );
+      } finally {
+        errorSpy.mockRestore();
+        homedirSpy.mockRestore();
+      }
+    },
+  );
+
   test('falls back to stderr when appending a log entry fails', async () => {
     const logDir = path.join(tmpDir, 'log-dir');
     process.env.OPENCODE_LOG_DIR = logDir;
