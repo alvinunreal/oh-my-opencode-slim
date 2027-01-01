@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { stripComments } from 'jsonc-parser';
 import { DEFAULT_DISABLED_AGENTS } from './constants';
-import { COUNCIL_CONFIG_KEYS } from './council-schema';
+import { COUNCIL_CONFIG_KEYS, normalizeMergedCouncil } from './council-schema';
 import {
   UnsupportedHostConfigError,
   validateExplicitHostConfig,
@@ -784,7 +784,7 @@ export function mergePluginConfigs(
     interview: deepMerge(base.interview, override.interview),
     backgroundJobs: deepMerge(base.backgroundJobs, override.backgroundJobs),
     fallback: deepMerge(base.fallback, override.fallback),
-    council: deepMerge(base.council, override.council),
+    council: normalizeMergedCouncil(deepMerge(base.council, override.council)),
     marketplace: deepMerge(
       base.marketplace as Record<string, unknown> | undefined,
       override.marketplace as Record<string, unknown> | undefined,
