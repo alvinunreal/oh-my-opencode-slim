@@ -186,7 +186,6 @@ bun run build
    ```bash
    opencode models
    ```
-   في OpenCode v2 استخدم `opencode models` بدلًا من ذلك.
 3. **افتح ملف تهيئة الإضافة** في `~/.config/opencode/oh-my-opencode-slim.json`
 
 4. **حدّث النماذج التي تريدها لكل وكيل**
