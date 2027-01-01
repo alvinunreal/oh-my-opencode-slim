@@ -6,9 +6,11 @@ import {
 } from './html-extraction';
 import {
   cleanFetchedMarkdown,
+  cleanFetchedText,
   detectQualitySignals,
   extractFromHtml,
   extractHeadingsFromMarkdown,
+  trimBlankRuns,
   wordCount,
 } from './utils';
 
@@ -81,6 +83,21 @@ describe('smartfetch/utils', () => {
         extractedMain: true,
       }),
     ).not.toContain('very_short_content');
+  });
+
+  test('collapses CRLF and whitespace-only blank-line runs', () => {
+    // Fetched bodies keep the server's line endings; a CRLF blank run or
+    // blank lines carrying spaces/tabs must collapse like a bare-LF run.
+    expect(trimBlankRuns('a\n\n\n\nb')).toBe('a\n\nb');
+    expect(trimBlankRuns('a\r\n\r\n\r\n\r\nb')).toBe('a\n\nb');
+    expect(trimBlankRuns('a\n\n   \n\t\n\nb')).toBe('a\n\nb');
+    expect(cleanFetchedText('a\r\n\r\n\r\nb')).toBe('a\n\nb');
+    // A single blank line is not a run and stays verbatim.
+    expect(trimBlankRuns('a\n\nb')).toBe('a\n\nb');
+    expect(trimBlankRuns('a\r\n\r\nb')).toBe('a\r\n\r\nb');
+    // Collapsing must not eat the next line's indentation.
+    expect(trimBlankRuns('a\n\n\n    code')).toBe('a\n\n    code');
+    expect(trimBlankRuns('a\n\n   \n    code')).toBe('a\n\n    code');
   });
 
   test('SF-05: preserves inline whitespace separators without indenting block starts', async () => {

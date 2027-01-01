@@ -51,7 +51,12 @@ export function frontmatter(metadata: Record<string, unknown>): string {
 }
 
 export function trimBlankRuns(input: string): string {
-  return input.replace(/\n{3,}/g, '\n\n').trim();
+  // Fetched bodies keep the server's line endings, so a blank run may be
+  // CRLF-terminated or carry spaces/tabs on its blank lines; bare-LF runs
+  // are only the special case. Anchoring on the first line break keeps
+  // the scan linear on long whitespace with no newline, and ending the
+  // match at a line break preserves the next line's indentation.
+  return input.replace(/\r?\n(?:[ \t]*\r?\n){2,}/g, '\n\n').trim();
 }
 
 function mapOutsideCodeBlocks(
