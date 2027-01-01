@@ -266,6 +266,29 @@ describe('result formatting', () => {
         ).passed,
       ).toBe(false);
     });
+    test('references_read does not treat prototype-named tools as reads', async () => {
+      const assertion: Assertion = {
+        type: 'references_read',
+        value: 'references/full-guide.md',
+        description: 'test',
+      };
+      for (const name of ['constructor', '__proto__']) {
+        const transcript: Transcript = {
+          messages: [
+            {
+              role: 'assistant',
+              content: '',
+              toolCalls: [
+                { name, args: { filePath: 'references/full-guide.md' } },
+              ],
+            },
+          ],
+        };
+        expect(
+          (await checkAssertion(assertion, 'output', transcript)).passed,
+        ).toBe(false);
+      }
+    });
     test('references_read fails when value is empty', async () => {
       const assertion: Assertion = {
         type: 'references_read',
