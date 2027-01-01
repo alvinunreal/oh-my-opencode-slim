@@ -79,7 +79,7 @@ function savedFiles(saveDir: string): string[] {
 
 const AUTO = {
   imageRouting: 'auto' as const,
-  disabledAgents: new Set<string>(),
+  observerAgent: 'observer',
   log: () => {},
 };
 
@@ -149,7 +149,7 @@ describe('processImageAttachments routing', () => {
       messages: [message],
       workDir,
       imageRouting: 'direct',
-      disabledAgents: new Set(),
+      observerAgent: 'observer',
       log: () => {},
     });
 
@@ -166,7 +166,7 @@ describe('processImageAttachments routing', () => {
       messages: [message],
       workDir,
       imageRouting: 'auto',
-      disabledAgents: new Set(),
+      observerAgent: 'observer',
       modelAcceptsImages: true,
       log: () => {},
     });
@@ -184,7 +184,7 @@ describe('processImageAttachments routing', () => {
       messages: [message],
       workDir,
       imageRouting: 'auto',
-      disabledAgents: new Set(),
+      observerAgent: 'observer',
       modelAcceptsImages: false,
       log: () => {},
     });
@@ -242,6 +242,67 @@ describe('processImageAttachments routing', () => {
     );
   });
 
+  it('uses the resolved Observer identity for fresh relays without rewriting past text', () => {
+    const workDir = path.join(TEST_DIR, 'renamed-observer');
+    const earlier = makeUserMsg([IMG]);
+    processAuto([earlier], workDir);
+    const pastBytes = JSON.stringify(earlier);
+    const originalText = {
+      type: 'text',
+      text: 'Keep @observer and observer/example.png literal.',
+    };
+    const latest = makeUserMsg([originalText, IMG]);
+
+    expect(
+      processImageAttachments({
+        messages: [earlier, latest],
+        workDir,
+        ...AUTO,
+        observerAgent: 'vision',
+      }),
+    ).toBe(false);
+
+    expect(JSON.stringify(earlier)).toBe(pastBytes);
+    expect(nudgeText(earlier)).toContain('Delegate to @observer.');
+    expect(latest.parts[0]).toBe(originalText);
+    expect(latest.parts.at(-1)?.text).toBe(
+      `[Image saved to:\n- ${path.join(workDir, '.opencode', 'images', 's1', IMG_CONTENT_NAME)}\nDelegate to @vision.]`,
+    );
+    const renderedBytes = JSON.stringify([earlier, latest]);
+    processImageAttachments({
+      messages: [earlier, latest],
+      workDir,
+      ...AUTO,
+      observerAgent: 'different-eye',
+    });
+    expect(JSON.stringify([earlier, latest])).toBe(renderedBytes);
+  });
+
+  it('retains original images without filesystem work when Observer has no identity', () => {
+    const workDir = path.join(TEST_DIR, 'absent-observer');
+    const earlier = makeUserMsg([
+      {
+        type: 'text',
+        text: '[Image saved to:\n- /existing/image.png\nDelegate to @observer.]',
+      },
+    ]);
+    const latest = makeUserMsg([IMG]);
+    const before = JSON.stringify([earlier, latest]);
+
+    expect(
+      processImageAttachments({
+        messages: [earlier, latest],
+        workDir,
+        ...AUTO,
+        observerAgent: undefined,
+      }),
+    ).toBe(true);
+
+    expect(JSON.stringify([earlier, latest])).toBe(before);
+    expect(latest.parts[0]).toBe(IMG);
+    expect(existsSync(path.join(workDir, '.opencode'))).toBe(false);
+  });
+
   it('does not migrate the retired legacy wildcard gitignore', () => {
     const workDir = path.join(TEST_DIR, 'legacy-no-migration');
     mkdirSync(path.join(workDir, '.opencode'), { recursive: true });
@@ -252,7 +313,7 @@ describe('processImageAttachments routing', () => {
       messages: [message],
       workDir,
       imageRouting: 'direct',
-      disabledAgents: new Set(),
+      observerAgent: 'observer',
       log: () => {},
     });
 
@@ -458,7 +519,7 @@ describe('processImageAttachments routing', () => {
       messages: [earlier, latest],
       workDir: path.join(TEST_DIR, 'disabled-earlier'),
       imageRouting: 'auto',
-      disabledAgents: new Set(['observer']),
+      observerAgent: undefined,
       log: (message) => logMessages.push(message),
     });
 
@@ -471,7 +532,7 @@ describe('processImageAttachments routing', () => {
       messages: [earlier, newestImage],
       workDir: path.join(TEST_DIR, 'disabled-newest'),
       imageRouting: 'auto',
-      disabledAgents: new Set(['observer']),
+      observerAgent: undefined,
       log: (message) => logMessages.push(message),
     });
 
@@ -726,7 +787,7 @@ describe('v2.0.14+ Media.Asset parts (#1247)', () => {
       messages: [message],
       workDir: path.join(TEST_DIR, 'asset-disabled'),
       imageRouting: 'auto',
-      disabledAgents: new Set(['observer']),
+      observerAgent: undefined,
       log: (entry) => logMessages.push(entry),
     });
 
@@ -815,7 +876,7 @@ describe('v2.0.14+ Media.Asset parts (#1247)', () => {
       messages: [message],
       workDir: path.join(TEST_DIR, 'heic-disabled'),
       imageRouting: 'auto',
-      disabledAgents: new Set(['observer']),
+      observerAgent: undefined,
       log: (entry) => logMessages.push(entry),
     });
 
@@ -842,7 +903,7 @@ describe('v2.0.14+ Media.Asset parts (#1247)', () => {
       messages: [message],
       workDir,
       imageRouting: 'auto',
-      disabledAgents: new Set(['observer']),
+      observerAgent: undefined,
       log: (entry) => logMessages.push(entry),
     });
 

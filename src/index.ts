@@ -2393,7 +2393,8 @@ export const OhMyOpenCodeLite: Plugin = async (ctx) => {
                 messages: typedOutput.messages,
                 workDir: ctx.directory,
                 imageRouting: runtime.imageRouting,
-                disabledAgents: runtime.disabledAgents,
+                observerAgent:
+                  registryBridge.requireRegistry().identities.observer,
                 modelAcceptsImages: acceptsImages,
                 log,
                 view,

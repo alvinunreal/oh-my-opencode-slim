@@ -15,6 +15,7 @@ import {
 import { compilePermissionPolicy } from '../v2/permissions';
 import type { V2PermissionRule } from '../v2/types';
 import { createAgents, getAgentConfigsFromDefinitions } from './index';
+import { TASK_OBSERVER_DISPATCH_ONLY } from './permissions';
 import { buildResolvedAgentRegistry } from './registry';
 
 const DIR = 'runtime-test-final-agent-registry';
@@ -2394,6 +2395,402 @@ describe('finalized existing-agent registry', () => {
 });
 
 describe('nested-dispatch permission stance', () => {
+  test.each(['plugin', 'host'] as const)(
+    '%s Observer rename resolves advisory defaults without an orchestrator',
+    (source) => {
+      const literalPrompt = 'Keep @observer and observer/example.png literal.';
+      const runtime = runtimeFor({
+        backgroundJobs: { mode: 'off' },
+        disabled_agents: ['orchestrator'],
+        agents: {
+          observer: {
+            displayName: source === 'plugin' ? '@vision' : 'plugin-eye',
+          },
+          explorer: { prompt: literalPrompt },
+          oracle: { prompt: literalPrompt },
+          designer: { prompt: literalPrompt },
+        },
+        council: CouncilConfigSchema.parse({
+          presets: {
+            default: {
+              alpha: { model: 'provider/alpha', prompt: literalPrompt },
+              beta: { model: 'provider/beta' },
+            },
+          },
+        }),
+      });
+      const registry = build(
+        runtime,
+        source === 'host'
+          ? { agent: { observer: { displayName: '@vision' } } }
+          : {},
+      );
+      expect(registry.agentNames).not.toContain('orchestrator');
+      expect(registry.identities.observer).toBe('vision');
+      expect(Object.isFrozen(registry.identities)).toBe(true);
+      for (const configs of [
+        registry.finalAgentConfig,
+        registry.getSdkAgentProjection(),
+      ]) {
+        expect(configs.observer).toMatchObject({ hidden: true });
+        expect(configs.vision).not.toHaveProperty('hidden');
+        for (const name of [
+          'explorer',
+          'oracle',
+          'designer',
+          'councillor-alpha',
+          'councillor-beta',
+        ]) {
+          expect(configs[name]).toMatchObject({
+            permission: { task: { '*': 'deny', vision: 'allow' } },
+          });
+          expect(Object.keys(configs[name].permission.task)).toEqual([
+            '*',
+            'vision',
+          ]);
+          const policy = registry.nativePolicies[name];
+          expect(policy.decide('subagent', 'vision')).toBe('allow');
+          for (const target of ['observer', 'fixer', 'unrelated-agent']) {
+            expect(policy.decide('subagent', target)).toBe('deny');
+          }
+        }
+        for (const name of ['explorer', 'oracle', 'designer']) {
+          expect(configs[name].prompt).toBe(literalPrompt);
+        }
+        expect(configs['councillor-alpha'].prompt).toContain(literalPrompt);
+      }
+      for (const name of [
+        'fixer',
+        'observer',
+        'vision',
+        'council',
+        'councillor',
+      ]) {
+        expect(registry.nativePolicies[name].decide('subagent', 'vision')).toBe(
+          'deny',
+        );
+      }
+    },
+  );
+
+  test('registry retargets owned definition copies without changing shared factory maps', () => {
+    const runtime = runtimeFor({ disabled_agents: [] });
+    const definitions = createAgents(runtime);
+    const before = structuredClone(definitions);
+    const renamed = buildResolvedAgentRegistry(runtime, {
+      definitions,
+      hostSnapshot: { agent: { observer: { displayName: 'vision' } } },
+    });
+    const canonical = buildResolvedAgentRegistry(runtime, {
+      definitions,
+      hostSnapshot: {},
+    });
+
+    expect(definitions).toEqual(before);
+    const renamedProjection = renamed.getSdkAgentProjection();
+    for (const definition of definitions) {
+      expect(renamedProjection[definition.name].prompt).toBe(
+        definition.config.prompt,
+      );
+    }
+    expect(TASK_OBSERVER_DISPATCH_ONLY).toEqual({
+      '*': 'deny',
+      observer: 'allow',
+    });
+    expect(renamed.nativePolicies.oracle.decide('subagent', 'vision')).toBe(
+      'allow',
+    );
+    expect(renamed.nativePolicies.oracle.decide('subagent', 'observer')).toBe(
+      'deny',
+    );
+    expect(canonical.nativePolicies.oracle.decide('subagent', 'observer')).toBe(
+      'allow',
+    );
+    expect(renamed.identities.observer).toBe('vision');
+    expect(canonical.identities.observer).toBe('observer');
+  });
+
+  test('retargets no non-default task stanza in supplied definitions', () => {
+    for (const task of [
+      'deny',
+      { '*': 'deny', observer: 'ask' },
+      { observer: 'allow', '*': 'deny' },
+      { '*': 'deny', observer: 'allow', fixer: 'allow' },
+    ] as const) {
+      const runtime = runtimeFor({ disabled_agents: [] });
+      const definitions = createAgents(runtime);
+      const oracle = definitions.find(({ name }) => name === 'oracle');
+      if (!oracle) throw new Error('Missing oracle test role');
+      oracle.config.permission = { task };
+      const registry = buildResolvedAgentRegistry(runtime, {
+        definitions,
+        hostSnapshot: { agent: { observer: { displayName: 'vision' } } },
+      });
+      expect(registry.getSdkAgentProjection().oracle.permission.task).toEqual(
+        task,
+      );
+      expect(oracle.config.permission.task).toEqual(task);
+    }
+  });
+
+  test('disabled Observer identity stays reserved from Marketplace package names', () => {
+    const runtime = runtimeFor({ disabled_agents: ['observer'] });
+    expect(() =>
+      build(
+        runtime,
+        { mcp: { 'host-mcp': { type: 'local' } } },
+        marketplaceOptions(
+          ['team/observer-collision'],
+          marketplaceStore({
+            'team/observer-collision': marketplacePackage(
+              'team/observer-collision',
+              { agentName: 'observer' },
+            ),
+          }),
+        ),
+      ),
+    ).toThrow(/collision/i);
+  });
+
+  test('unsafe or reserved host Observer display names cannot broaden a generated grant', () => {
+    for (const displayName of ['*', 'observer', 'explorer', 'explore']) {
+      const runtime = runtimeFor({ disabled_agents: [] });
+      expect(() =>
+        build(runtime, { agent: { observer: { displayName } } }),
+      ).toThrow('conflicts with an agent name or alias');
+    }
+    const registry = build(runtimeFor({ disabled_agents: [] }), {
+      agent: { observer: { displayName: 'vision' } },
+    });
+    expect(registry.identities.observer).toBe('vision');
+  });
+
+  test('host Observer display name cannot claim another host agent identity', () => {
+    const runtime = runtimeFor({ disabled_agents: [] });
+    expect(() =>
+      build(runtime, {
+        agent: {
+          observer: { displayName: 'vision' },
+          vision: { mode: 'subagent' },
+        },
+      }),
+    ).toThrow('conflicts with an agent name or alias');
+  });
+
+  test.each(['original', 'reversed'] as const)(
+    'host Observer alias uses finalized display overrides in %s definition order',
+    (order) => {
+      const runtime = runtimeFor({
+        disabled_agents: [],
+        agents: {
+          inspector: { model: 'provider/inspector', displayName: 'vision' },
+        },
+      });
+      const definitions = createAgents(runtime);
+      const registry = buildResolvedAgentRegistry(runtime, {
+        definitions:
+          order === 'reversed' ? [...definitions].reverse() : definitions,
+        hostSnapshot: {
+          agent: {
+            observer: { displayName: 'vision' },
+            inspector: { displayName: 'custom-eye' },
+          },
+        },
+      });
+
+      expect(registry.identities).toMatchObject({
+        observer: 'vision',
+        inspector: 'custom-eye',
+      });
+      for (const configs of [
+        registry.finalAgentConfig,
+        registry.getSdkAgentProjection(),
+      ]) {
+        expect(configs.vision).toMatchObject({ displayName: 'vision' });
+        expect(configs['custom-eye']).toMatchObject({
+          displayName: 'custom-eye',
+          model: 'provider/inspector',
+        });
+        expect(configs.oracle.permission.task).toEqual({
+          '*': 'deny',
+          vision: 'allow',
+        });
+      }
+      expect(registry.nativePolicies.oracle.decide('subagent', 'vision')).toBe(
+        'allow',
+      );
+      for (const target of ['observer', 'inspector', 'custom-eye']) {
+        expect(registry.nativePolicies.oracle.decide('subagent', target)).toBe(
+          'deny',
+        );
+      }
+    },
+  );
+
+  test.each(['original', 'reversed'] as const)(
+    'host Observer alias cannot claim an aliased custom canonical name in %s definition order',
+    (order) => {
+      const runtime = runtimeFor({
+        disabled_agents: [],
+        agents: {
+          vision: { model: 'provider/custom', displayName: 'custom-eye' },
+        },
+      });
+      const definitions = createAgents(runtime);
+
+      expect(() =>
+        buildResolvedAgentRegistry(runtime, {
+          definitions:
+            order === 'reversed' ? [...definitions].reverse() : definitions,
+          hostSnapshot: { agent: { observer: { displayName: 'vision' } } },
+        }),
+      ).toThrow('conflicts with an agent name or alias');
+    },
+  );
+
+  test('an absent Observer definition removes only the generated grant', () => {
+    const runtime = runtimeFor({ disabled_agents: [] });
+    const definitions = createAgents(runtime).filter(
+      ({ name }) => name !== 'observer',
+    );
+    const registry = buildResolvedAgentRegistry(runtime, {
+      definitions,
+      hostSnapshot: { agent: { observer: { displayName: 'foreign-eye' } } },
+    });
+    expect(registry.identities.observer).toBeUndefined();
+    expect(registry.finalAgentConfig.observer).toEqual({
+      displayName: 'foreign-eye',
+    });
+    for (const name of ['explorer', 'oracle', 'designer']) {
+      expect(registry.getSdkAgentProjection()[name].permission.task).toEqual({
+        '*': 'deny',
+      });
+      for (const target of ['observer', 'foreign-eye', 'unrelated-agent']) {
+        expect(registry.nativePolicies[name].decide('subagent', target)).toBe(
+          'deny',
+        );
+      }
+    }
+  });
+
+  test('disabled Observer grants nothing even when the host retains a same-name agent', () => {
+    const registry = build(
+      runtimeFor({
+        backgroundJobs: { mode: 'off' },
+        disabled_agents: ['orchestrator', 'observer'],
+        council: CouncilConfigSchema.parse({
+          presets: { default: { alpha: { model: 'provider/alpha' } } },
+        }),
+      }),
+      { agent: { observer: { displayName: 'foreign-eye' } } },
+    );
+    expect(registry.identities.observer).toBeUndefined();
+    expect(registry.agentNames).not.toContain('observer');
+    for (const name of ['explorer', 'oracle', 'designer', 'councillor-alpha']) {
+      for (const target of ['observer', 'foreign-eye', 'unrelated-agent']) {
+        expect(registry.nativePolicies[name].decide('subagent', target)).toBe(
+          'deny',
+        );
+      }
+    }
+  });
+
+  test.each(['canonical', 'visible', 'legacy', 'seat'] as const)(
+    'authored %s legacy task maps remain unchanged, even when identical to the old default',
+    (source) => {
+      for (const task of [
+        { '*': 'deny', observer: 'allow' },
+        { observer: 'allow', '*': 'deny' },
+        { '*': 'deny', observer: 'ask', vision: 'deny', fixer: 'allow' },
+      ] as const) {
+        const runtime = runtimeFor({
+          disabled_agents: [],
+          agents: {
+            observer: { displayName: 'vision' },
+            oracle: { displayName: 'advisor' },
+            explorer: { displayName: 'scout' },
+          },
+          council: CouncilConfigSchema.parse({
+            presets: { default: { alpha: { model: 'provider/alpha' } } },
+          }),
+        });
+        const [hostKey, managedKey] = {
+          canonical: ['oracle', 'oracle'],
+          visible: ['advisor', 'advisor'],
+          legacy: ['librarian', 'explorer'],
+          seat: ['councillor-alpha', 'councillor-alpha'],
+        }[source];
+        const host = { agent: { [hostKey]: { permission: { task } } } };
+        const before = structuredClone(host);
+        const registry = build(runtime, host);
+        const expectedPolicy = compilePermissionPolicy({
+          baselineRules: adaptPermissions({ task }) as V2PermissionRule[],
+          hostRules: [],
+        });
+        expect(host).toEqual(before);
+        for (const configs of [
+          registry.finalAgentConfig,
+          registry.getSdkAgentProjection(),
+        ]) {
+          expect(configs[managedKey].permission.task).toEqual(task);
+          expect(Object.entries(configs[managedKey].permission.task)).toEqual(
+            Object.entries(task),
+          );
+        }
+        for (const target of ['observer', 'vision', 'fixer']) {
+          expect(
+            registry.nativePolicies[managedKey].decide('subagent', target),
+          ).toBe(expectedPolicy.decide('subagent', target));
+        }
+      }
+    },
+  );
+
+  test.each(['vision', '*'])(
+    'native subagent deny for %s retains final precedence over the generated grant',
+    (resource) => {
+      const hostRules: V2PermissionRule[] = [
+        { action: 'subagent', resource, effect: 'deny' },
+      ];
+      const registry = build(
+        runtimeFor({
+          disabled_agents: [],
+          agents: { observer: { displayName: 'vision' } },
+          council: CouncilConfigSchema.parse({
+            presets: { default: { alpha: { model: 'provider/alpha' } } },
+          }),
+        }),
+        {},
+        {
+          nativePermissionsByAgent: Object.fromEntries(
+            ['explorer', 'oracle', 'designer', 'councillor-alpha'].map(
+              (name) => [name, hostRules],
+            ),
+          ),
+        },
+      );
+      for (const name of [
+        'explorer',
+        'oracle',
+        'designer',
+        'councillor-alpha',
+      ]) {
+        expect(registry.getSdkAgentProjection()[name].permission.task).toEqual({
+          '*': 'deny',
+          vision: 'allow',
+        });
+        const policy = registry.nativePolicies[name];
+        expect(policy.rules.at(-1)).toEqual(hostRules[0]);
+        expect(policy.decide('subagent', 'vision')).toBe('deny');
+        expect(policy.decide('subagent', 'observer')).toBe('deny');
+        expect(policy.decide('subagent', 'fixer')).toBe('deny');
+      }
+      expect(hostRules).toEqual([
+        { action: 'subagent', resource, effect: 'deny' },
+      ]);
+    },
+  );
+
   test('host permission replacement does not synthesize another delegation rule', () => {
     const runtime = runtimeFor({ disabled_agents: [] });
     const registry = build(runtime, {

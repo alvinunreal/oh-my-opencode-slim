@@ -178,6 +178,17 @@ pasted images saved under `.opencode/images/<session>/` remain until you remove
 them. PDFs, remote-only images and tool-produced media are not automatically
 saved by this relay.
 
+Generated advisory dispatch grants and new image-relay nudges use Slim's resolved
+Observer identity: `agents.observer.displayName`, with a host `displayName`
+override taking precedence (for example, `vision` routes to `@vision`). Authored
+legacy task maps and native permission rules keep their existing precedence and
+are never retargeted. This identity resolution does not rewrite prompt text or
+already-rendered relay text. When Slim omits Observer, it generates no dispatch
+grant and the relay keeps attachments inline without saving them; a same-name
+host or Marketplace agent is not a fallback target. Host Observer aliases must be
+safe and unambiguous: wildcard, built-in/legacy aliases, and collisions with
+configured agent identities are rejected.
+
 ### Disable lists
 
 | Option | Effect |
