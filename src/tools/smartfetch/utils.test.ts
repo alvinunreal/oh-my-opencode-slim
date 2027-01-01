@@ -100,6 +100,13 @@ describe('smartfetch/utils', () => {
     expect(trimBlankRuns('a\n\n   \n    code')).toBe('a\n\n    code');
   });
 
+  test('preserves blank lines inside Markdown fences while cleaning prose', () => {
+    const code = '```python\nvalue = """a\n \n \nb"""\n```';
+    expect(cleanFetchedMarkdown(`before\n\n \n\n${code}\nafter`)).toBe(
+      `before\n\n${code}\nafter`,
+    );
+  });
+
   test('SF-05: preserves inline whitespace separators without indenting block starts', async () => {
     const html = `<html><body><article><p> \n <strong>Hello</strong> <em>world</em> !</p><p> \n <strong>Next</strong> block</p><p>${'Useful article content with enough detail for Readability. '.repeat(12)}</p></article></body></html>`;
     const article = await extractFromHtml(html, 'https://example.com/', true);
