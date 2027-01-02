@@ -7,12 +7,14 @@
  *
  * omos keeps no capability table of its own. The catalog is cached in a
  * caller-owned slot — each plugin generation passes a fresh holder, so
- * rebuilds clear it by construction, and the plugin config hook drops the
- * cached promise on config changes. `undefined` means unknown, and callers
- * keep their conservative default.
+ * rebuilds clear it by construction; the plugin config hook drops the cached
+ * promise on config changes. `undefined` means unknown, and callers keep their
+ * conservative default. Keep separate holders: image routing pins unknown for
+ * generation-stable relay projections, while stale-pin checks retry.
  */
 
 import { withTimeout } from './session';
+import type { TimerSeam } from './timer-seam';
 
 /** In-process registry lookups are fast; anything slower is unknown. */
 const CATALOG_LOOKUP_TIMEOUT_MS = 2_000;
@@ -24,9 +26,8 @@ export interface ModelImageCapabilityRef {
 }
 
 export interface ModelImageCapabilityCache {
-  /** Resolved catalog, or `null` after a failed fetch (unknown — callers
-   *  keep their default). `modelExistsInCatalog` drops the memo on failure
-   *  instead, so stale-pin checks retry on the next capture. */
+  /** Resolved catalog, or `null` after a failed fetch/timeout. Keep separate
+   *  slots: pin checks retry failed/empty reads; image routing stays sticky. */
   promise?: Promise<ImageCatalog | null>;
 }
 
@@ -37,6 +38,8 @@ export interface ModelImageCapabilityDeps {
   };
   /** Caller-owned cache slot; each plugin generation passes a fresh one. */
   readonly cache: ModelImageCapabilityCache;
+  /** Catalog lookup deadline; defaults to platform timers. */
+  readonly timers?: TimerSeam;
 }
 
 type ImageCatalog = ReadonlyMap<
@@ -92,21 +95,28 @@ async function fetchCatalog(
   return new Map();
 }
 
+/** One bounded catalog outcome per cache slot; `null` memoizes a fetch failure. */
+function catalogPromise(
+  deps: ModelImageCapabilityDeps,
+): Promise<ImageCatalog | null> {
+  deps.cache.promise ??= withTimeout(
+    fetchCatalog(deps),
+    CATALOG_LOOKUP_TIMEOUT_MS,
+    'model catalog lookup timed out',
+    deps.timers,
+  ).catch(() => null);
+  return deps.cache.promise;
+}
+
 export async function modelAcceptsImageInput(
   ref: ModelImageCapabilityRef,
   deps: ModelImageCapabilityDeps,
 ): Promise<boolean | undefined> {
   if (!deps.modelDomain?.list) return undefined;
-  try {
-    deps.cache.promise ??= fetchCatalog(deps);
-    return (await deps.cache.promise)?.get(ref.providerID)?.get(ref.id);
-  } catch {
-    // A failed fetch is cached as unknown for the rest of the generation
-    // (no per-request retry); the config hook drops the promise so config
-    // changes retry.
-    deps.cache.promise = Promise.resolve(null);
-    return undefined;
-  }
+  // Unknown stays sticky for this slot so late recovery cannot change
+  // already-relayed history.
+  const catalog = await catalogPromise(deps);
+  return catalog?.get(ref.providerID)?.get(ref.id);
 }
 
 /**
@@ -116,34 +126,25 @@ export async function modelAcceptsImageInput(
  * unknown (no catalog source, empty/unparseable payload, provider absent,
  * failed fetch, timeout) — callers keep their default. A missing provider
  * is not proof: v2 `model.list` omits disabled/unauthenticated providers,
- * so a temporarily unavailable provider must not retire a pin. Unknown
- * outcomes drop the cache memo so the next call retries (issue #1689).
+ * so a temporarily unavailable provider must not retire a pin. Failed,
+ * timed-out, empty and unparseable catalogs clear the memo for the next
+ * capture; absent providers stay unknown and memoized.
  */
 export async function modelExistsInCatalog(
   ref: ModelImageCapabilityRef,
   deps: ModelImageCapabilityDeps,
 ): Promise<boolean | undefined> {
   if (!deps.modelDomain?.list) return undefined;
-  try {
-    deps.cache.promise ??= fetchCatalog(deps);
-    const catalog = await withTimeout(
-      deps.cache.promise,
-      CATALOG_LOOKUP_TIMEOUT_MS,
-      'model catalog lookup timed out',
-    );
-    // Empty or unparseable is unknown, not proof the model is gone.
-    if (!catalog || catalog.size === 0) {
-      deps.cache.promise = undefined;
-      return undefined;
-    }
-    const models = catalog.get(ref.providerID);
-    if (!models) return undefined;
-    return models.has(ref.id);
-  } catch {
-    // Failed or timed out: unknown; drop the memo so the next call retries.
-    deps.cache.promise = undefined;
+  const pending = catalogPromise(deps);
+  const catalog = await pending;
+  // Empty or unparseable is unknown, not proof the model is gone.
+  if (!catalog || catalog.size === 0) {
+    if (deps.cache.promise === pending) deps.cache.promise = undefined;
     return undefined;
   }
+  const models = catalog.get(ref.providerID);
+  if (!models) return undefined;
+  return models.has(ref.id);
 }
 
 export type ChatModelAvailability = (
