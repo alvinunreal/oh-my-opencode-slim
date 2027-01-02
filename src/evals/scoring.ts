@@ -24,6 +24,26 @@ export async function executeEvalCase(
   outputs: string[],
   transcripts: Transcript[],
 ): Promise<EvalResult> {
+  if (evalCase.assertions.length === 0) {
+    // A case with no assertions has nothing to verify: every trial would
+    // vacuously pass and the pass rate would divide by zero. Score it as
+    // a failure (runs preserved, so suites count it as failed, not
+    // skipped) instead of inflating pass@k/pass^k.
+    return {
+      evalId: evalCase.id,
+      prompt: evalCase.prompt,
+      passed: false,
+      runs: outputs.length,
+      passRate: 0,
+      passAtK: 0,
+      passKk: 0,
+      partialScore: 0,
+      assertions: [],
+      output: outputs[outputs.length - 1],
+      error: 'no assertions defined for eval case',
+    };
+  }
+
   if (outputs.length === 0) {
     return {
       evalId: evalCase.id,
