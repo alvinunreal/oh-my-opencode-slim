@@ -300,6 +300,48 @@ describe('result formatting', () => {
         'references_read requires value (reference file path) to be set',
       );
     });
+    test('files_modified fails when value is empty or whitespace', async () => {
+      const transcript: Transcript = {
+        messages: [
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ name: 'write', args: { filePath: 'src/other.ts' } }],
+          },
+        ],
+      };
+      for (const value of ['', ' ']) {
+        const assertion: Assertion = {
+          type: 'files_modified',
+          value,
+          description: 'test',
+        };
+        const result = await checkAssertion(assertion, 'output', transcript);
+        expect(result.passed).toBe(false);
+        expect(result.evidence).toBe(
+          'files_modified requires value (file path) to be set',
+        );
+      }
+    });
+    test('files_modified trims a padded target path', async () => {
+      const assertion: Assertion = {
+        type: 'files_modified',
+        value: ' src/wanted.ts ',
+        description: 'test',
+      };
+      const transcript: Transcript = {
+        messages: [
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ name: 'write', args: { filePath: 'src/wanted.ts' } }],
+          },
+        ],
+      };
+      expect(
+        (await checkAssertion(assertion, 'output', transcript)).passed,
+      ).toBe(true);
+    });
     test('agent_routed passes when agent in transcript', async () => {
       const assertion: Assertion = {
         type: 'agent_routed',
