@@ -16,18 +16,34 @@ export function registerCompanionCleanup(cleanup: CompanionCleanup): void {
   companionCleanup = cleanup;
 }
 
+const STATE_FILE_SUFFIX = [
+  'opencode',
+  'storage',
+  'oh-my-opencode-slim',
+  'companion-state.json',
+] as const;
+
 export function stateFilePath(): string {
-  const base = resolveXdgDir(
-    process.env.XDG_DATA_HOME,
+  const base = resolveXdgDir(process.env.XDG_DATA_HOME, () =>
     path.join(os.homedir(), '.local', 'share'),
   );
-  return path.join(
-    base,
-    'opencode',
-    'storage',
-    'oh-my-opencode-slim',
-    'companion-state.json',
-  );
+  return path.join(base, ...STATE_FILE_SUFFIX);
+}
+
+/**
+ * State file the pre-verbatim resolution would have used for the current
+ * environment, when it differs from the current path. Earlier versions
+ * trimmed `XDG_DATA_HOME`, so an absolute value whose directory name ends
+ * in whitespace stored Companion state under the trimmed tree; upgrades
+ * must recover the durable records there instead of reading as empty
+ * (mirrors `getLegacyMarketplaceRootDir` in #2139). Returns undefined
+ * when both resolutions agree (the ordinary case).
+ */
+export function legacyStateFilePath(): string | undefined {
+  const trimmed = process.env.XDG_DATA_HOME?.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) return undefined;
+  const legacy = path.join(trimmed, ...STATE_FILE_SUFFIX);
+  return legacy === stateFilePath() ? undefined : legacy;
 }
 
 export function normalizeCompanionDirectory(directory: string): string {

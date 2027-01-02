@@ -92,8 +92,7 @@ export function getCompanionTarget(): string | null {
 }
 
 export function getCompanionBinaryPath(): string {
-  const base = resolveXdgDir(
-    process.env.XDG_DATA_HOME,
+  const base = resolveXdgDir(process.env.XDG_DATA_HOME, () =>
     path.join(homedir(), '.local', 'share'),
   );
   return path.join(

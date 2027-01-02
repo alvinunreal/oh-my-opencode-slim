@@ -52,4 +52,17 @@ describe('resolveXdgDir', () => {
       expect(resolveXdgDir(value, fallback)).toBe(fallback);
     },
   );
+
+  test('does not evaluate a thunk fallback for a valid absolute path', () => {
+    let evaluations = 0;
+    const lazyFallback = () => {
+      evaluations += 1;
+      return fallback;
+    };
+    expect(resolveXdgDir('/tmp/xdg ', lazyFallback)).toBe('/tmp/xdg ');
+    expect(evaluations).toBe(0);
+    expect(resolveXdgDir('relative/xdg', lazyFallback)).toBe(fallback);
+    expect(resolveXdgDir(undefined, lazyFallback)).toBe(fallback);
+    expect(evaluations).toBe(2);
+  });
 });
