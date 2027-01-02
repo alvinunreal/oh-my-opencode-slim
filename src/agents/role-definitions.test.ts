@@ -65,6 +65,13 @@ describe('specialist role definitions', () => {
       );
     }
     expect(SPECIALIST_DESCRIPTIONS.observer).toContain('full file path');
+    expect(SPECIALIST_DESCRIPTIONS.explorer).toContain(
+      'findings, not code review or sign-off',
+    );
+    expect(SPECIALIST_DESCRIPTIONS.oracle).toContain(
+      'Code review and readiness advice',
+    );
+    expect(SPECIALIST_DESCRIPTIONS.oracle).toContain('read-only audits');
     expect(SPECIALIST_DESCRIPTIONS.oracle).toContain(
       'Not for routine verification',
     );
@@ -82,6 +89,8 @@ describe('specialist role definitions', () => {
   test('default prompts keep role and guardrails, not tool catalogs', () => {
     const explorerPrompt = ROLE_DEFINITIONS.explorer.prompt;
     expect(explorerPrompt).toContain('codebase navigation');
+    expect(explorerPrompt).toContain('In mixed requests, report only findings');
+    expect(explorerPrompt).toContain('Leave review and sign-off to the caller');
     expect(explorerPrompt).toContain('link official docs');
     expect(explorerPrompt).toContain('READ-ONLY: inspect and report');
     expect(ROLE_DEFINITIONS.observer.prompt).toContain('never guess');

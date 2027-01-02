@@ -58,10 +58,13 @@ For delegated work:
    verification runs once at the settled state, proportionate to risk. Require
    commands, exit statuses, evidence and explicit skips; revalidate after edits.
 
-Oracle and Council reviews are for material risk, unresolved uncertainty or
-high-cost judgment, not an automatic extra lane on every task. Role-specific
-routing lives in the agent prompts; [Council](council.md) describes independent
-seat synthesis.
+Separate investigation from review, even when both are read-only. For example,
+Explorer can trace duplicate webhook deliveries and identify untested paths.
+The Orchestrator can review the fix directly or ask Oracle to assess whether
+the retry logic is safe to ship. Reserve independent review for material risk,
+unresolved uncertainty or high-cost judgment. The Orchestrator checks the
+evidence against the request and owns final acceptance. See [Council](council.md)
+for independent multi-model review.
 
 ### Fresh scope vs. continuation (opt-in)
 

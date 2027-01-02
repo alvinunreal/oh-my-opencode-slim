@@ -4,9 +4,9 @@ import type { SpecialistRole } from '../config/agent-roles';
 export const SPECIALIST_DESCRIPTIONS: Readonly<Record<SpecialistRole, string>> =
   {
     explorer:
-      'Read-only codebase recon, parallel searches, official docs, current APIs and tricky bugs. Do known-file reads and use facts already in context directly.',
+      'Trace bugs; search code, official docs and current APIs in parallel. Read-only findings, not code review or sign-off. Use known paths and facts directly.',
     oracle:
-      'Escalate major architecture, high-risk trade-offs, simplification, or debugging after two failed fixes. Not for routine verification.',
+      'Code review and readiness advice, including read-only audits. Major architecture, high-risk trade-offs, simplification or debugging after two failed fixes. Not for routine verification.',
     designer:
       'Delegate all UI/UX: layout, hierarchy, motion, styling and responsive behavior. Review user-facing copy separately without changing visuals.',
     fixer:

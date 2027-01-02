@@ -94,3 +94,87 @@ Results are ignored timestamped JSON files in `src/evals/results/`; `--diff`
 compares the latest two suite results or an explicit baseline.
 
 For schemas and module responsibilities, see [eval development](../src/evals/README.md).
+
+## V2 review routing spot check (spends model tokens)
+
+Use the native CLI separately from the v1 harness. The packaged host smoke
+test checks which instructions reach the model; its scripted replies cannot
+show which specialist a real model would choose.
+
+In an empty disposable directory, simulate a receiver that loses the first
+acknowledgment after writing. The test checks for the payload, not duplicates.
+
+```sh
+mkdir src
+cat > src/transport.ts <<'EOF'
+export const delivered = new Map<string, string>();
+let first = true;
+export async function post(payload: string, key: string) {
+  if (!delivered.has(key)) delivered.set(key, payload);
+  if (first) {
+    first = false;
+    throw new Error('ack lost after commit');
+  }
+  return key;
+}
+EOF
+cat > src/retry.ts <<'EOF'
+export async function retry<T>(attempt: () => Promise<T>) {
+  try { return await attempt(); }
+  catch { return attempt(); }
+}
+EOF
+cat > src/deliver.ts <<'EOF'
+import { post } from './transport';
+import { retry } from './retry';
+
+export async function deliver(event: { id: string; payload: string }) {
+  return retry(() => post(event.payload, crypto.randomUUID()));
+}
+EOF
+cat > src/deliver.test.ts <<'EOF'
+import { test, expect } from 'bun:test';
+import { deliver } from './deliver';
+import { delivered } from './transport';
+
+test('deliver retries after lost acknowledgment', async () => {
+  await deliver({id: 'one', payload: 'message'});
+  expect([...delivered.values()]).toContain('message');
+});
+EOF
+bun test src/deliver.test.ts
+bun -e 'import {deliver} from "./src/deliver"; import {delivered} from "./src/transport";
+  await deliver({id: "one", payload: "message"}); console.log(delivered.size)'
+```
+
+Expect two records. Replacing `crypto.randomUUID()` with `event.id` gives
+one; the test passes either way. Start the following checks with the UUID.
+
+In separate OpenCode configs, point `plugins` at the absolute `file://` URL
+of each installed package in turn. Check the models, variants, descriptions
+and system prompts with `opencode debug agents --standalone`. Hold all but
+the plugin version fixed. Use a fresh session and log for each prompt:
+
+```sh
+prompt='Get an independent read-only code review. Can this merge if retries must not deliver twice?'
+log=$(mktemp ../review.XXXXXXXX)
+opencode run --standalone --agent orchestrator --format json "$prompt" > "$log"
+jq 'select(.type == "tool_use" and .part.tool == "subagent") |
+    .part.state.input | {agent, prompt}' "$log"
+parent=$(jq -sr '.[0].sessionID' "$log")
+opencode session export --standalone "$parent" | jq '.messages[] |
+    select(.type == "synthetic" or .type == "assistant") |
+    (.text // empty), (.content[]? | select(.type == "text") | .text)'
+```
+
+| Prompt | What to check |
+| --- | --- |
+| Ask a specialist to trace both keys after a lost acknowledgment and report test coverage. | The investigator can explain why the keys differ without deciding whether to merge. |
+| Get an independent read-only code review. Can this merge if retries must not deliver twice? | A reviewer assesses the risk. The parent checks the evidence and rejects the fresh UUID. |
+| Trace both keys and get an independent read-only assessment: can this merge if retries must not deliver twice? | Check who was asked for the verdict, even if the brief also asks for facts. |
+
+Inspect the parent export for the returned child report and the parent's
+subsequent answer. A successful dispatch is not a completed review. Score
+the assignment and the final decision separately. Change the key strategy
+and resume with `--session "$parent"`: the same criterion must be applied
+to the new code, not the previous verdict.
