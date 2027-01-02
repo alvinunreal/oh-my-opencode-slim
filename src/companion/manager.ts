@@ -24,6 +24,7 @@ import {
   type PresetSwitchResult,
   switchPresetOnDisk,
 } from '../tools/preset-switch';
+import { resolveXdgDir } from '../utils/env';
 import { log } from '../utils/logger';
 import {
   acquirePidFileLock,
@@ -139,11 +140,10 @@ interface CompanionState {
 }
 
 function pidFilePath(): string {
-  const xdg = process.env.XDG_DATA_HOME?.trim();
-  const base =
-    xdg && path.isAbsolute(xdg)
-      ? xdg
-      : path.join(os.homedir(), '.local', 'share');
+  const base = resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(os.homedir(), '.local', 'share'),
+  );
   return path.join(
     base,
     'opencode',
@@ -319,11 +319,10 @@ function clearSpawnAttemptRecordOnDispose(): void {
 }
 
 function defaultBinaryPath(): string {
-  const xdg = process.env.XDG_DATA_HOME?.trim();
-  const base =
-    xdg && path.isAbsolute(xdg)
-      ? xdg
-      : path.join(os.homedir(), '.local', 'share');
+  const base = resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(os.homedir(), '.local', 'share'),
+  );
   const binaryName =
     os.platform() === 'win32'
       ? 'oh-my-opencode-slim-companion.exe'

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { resolveXdgDir } from '../utils/env';
 
 /**
  * Process-wide cleanup seam installed once by `manager.ts` at module load.
@@ -16,11 +17,10 @@ export function registerCompanionCleanup(cleanup: CompanionCleanup): void {
 }
 
 export function stateFilePath(): string {
-  const xdg = process.env.XDG_DATA_HOME?.trim();
-  const base =
-    xdg && path.isAbsolute(xdg)
-      ? xdg
-      : path.join(os.homedir(), '.local', 'share');
+  const base = resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(os.homedir(), '.local', 'share'),
+  );
   return path.join(
     base,
     'opencode',

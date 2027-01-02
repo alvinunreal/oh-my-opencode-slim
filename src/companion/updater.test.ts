@@ -43,6 +43,23 @@ describe('companion updater', () => {
     globalThis.fetch = originalFetch;
   });
 
+  test('keeps a trailing space in XDG_DATA_HOME verbatim', () => {
+    // A data-home directory name may legitimately end in a space; the
+    // shared resolveXdgDir preserves it, so the binary path must too
+    // instead of landing in a different tree than other consumers.
+    process.env.XDG_DATA_HOME = `${TEST_DIR} `;
+    expect(getCompanionBinaryPath()).toBe(
+      path.join(
+        `${TEST_DIR} `,
+        'opencode',
+        'storage',
+        'oh-my-opencode-slim',
+        'bin',
+        path.basename(getCompanionBinaryPath()),
+      ),
+    );
+  });
+
   test('skips disabled companion config', async () => {
     const result = await ensureCompanionVersion({
       config: { enabled: false },

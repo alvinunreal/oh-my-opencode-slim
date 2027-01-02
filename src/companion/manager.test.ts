@@ -299,6 +299,23 @@ describe('CompanionManager', () => {
     );
   });
 
+  it('keeps a trailing space in XDG_DATA_HOME verbatim for the state file', () => {
+    process.env.XDG_DATA_HOME = `${XDG_DIR} `;
+    try {
+      expect(stateFilePath()).toBe(
+        path.join(
+          `${XDG_DIR} `,
+          'opencode',
+          'storage',
+          'oh-my-opencode-slim',
+          'companion-state.json',
+        ),
+      );
+    } finally {
+      process.env.XDG_DATA_HOME = XDG_DIR;
+    }
+  });
+
   it('derives stable distinct manager ids per project directory', () => {
     const alpha = companionSessionIdForDirectory('/projects/alpha');
     const alphaNormalized = companionSessionIdForDirectory(

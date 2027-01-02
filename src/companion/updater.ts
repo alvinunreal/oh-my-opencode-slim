@@ -18,6 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { CompanionConfig } from '../config/schema';
 import { getErrorMessage } from '../hooks/apply-patch/errors';
 import { crossSpawn } from '../utils/compat';
+import { resolveXdgDir } from '../utils/env';
 import { log } from '../utils/logger';
 
 export interface CompanionManifest {
@@ -91,9 +92,10 @@ export function getCompanionTarget(): string | null {
 }
 
 export function getCompanionBinaryPath(): string {
-  const xdg = process.env.XDG_DATA_HOME?.trim();
-  const base =
-    xdg && path.isAbsolute(xdg) ? xdg : path.join(homedir(), '.local', 'share');
+  const base = resolveXdgDir(
+    process.env.XDG_DATA_HOME,
+    path.join(homedir(), '.local', 'share'),
+  );
   return path.join(
     base,
     'opencode',
