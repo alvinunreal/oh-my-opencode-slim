@@ -76,4 +76,21 @@ describe('parseFrontmatter', () => {
       key: 'value',
     });
   });
+  it('parses an empty frontmatter block as an empty record', () => {
+    expect(parseFrontmatter('---\n---\nbody')).toEqual({});
+    expect(parseFrontmatter('---\r\n---\r\nbody')).toEqual({});
+    expect(parseFrontmatter('---\n---')).toEqual({});
+  });
+
+  it('records a __proto__ key as an own property', () => {
+    const result = parseFrontmatter(
+      '---\n__proto__: kept\nname: test\n---\nbody',
+    );
+    expect(result).not.toBeNull();
+    expect(Object.hasOwn(result as object, '__proto__')).toBe(true);
+    expect(
+      Object.getOwnPropertyDescriptor(result as object, '__proto__')?.value,
+    ).toBe('kept');
+    expect(result?.name).toBe('test');
+  });
 });

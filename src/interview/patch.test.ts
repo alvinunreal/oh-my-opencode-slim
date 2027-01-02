@@ -370,6 +370,24 @@ describe('rewriteInterviewDocument', () => {
 });
 
 describe('document status updates', () => {
+  test('claiming empty frontmatter leaves later body metadata untouched', async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'interview-empty-'),
+    );
+    const markdownPath = path.join(directory, 'spec.md');
+    const body =
+      '## Current spec\n\nsessionID: someone-else\n---\n\n## Q&A history\n';
+    try {
+      await fs.writeFile(markdownPath, `---\n---\n${body}`);
+      await claimInterviewDocument(markdownPath, 'owner', 2);
+      expect(await fs.readFile(markdownPath, 'utf8')).toBe(
+        `---\nsessionID: owner\nbaseMessageCount: 2\n---\n${body}`,
+      );
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('reopens, completes, releases and reclaims a BOM-prefixed interview', async () => {
     const directory = await fs.mkdtemp(
       path.join(os.tmpdir(), 'interview-bom-'),
