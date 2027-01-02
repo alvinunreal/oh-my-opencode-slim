@@ -1,7 +1,13 @@
 /// <reference types="bun-types" />
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -59,6 +65,47 @@ describe('paths', () => {
     expect(getLiteConfig()).toBe(
       '/tmp/xdg-config/opencode/oh-my-opencode-slim.json',
     );
+  });
+
+  test('OPENCODE_CONFIG_DIR is preserved verbatim like the XDG dirs', () => {
+    // A trailing space can be part of the directory name; trimming it
+    // would point config at a sibling directory.
+    process.env.OPENCODE_CONFIG_DIR = '/custom/my config ';
+    expect(getConfigJson()).toBe('/custom/my config /opencode.json');
+    // Leading padding is stripped, whitespace-only counts as unset.
+    process.env.OPENCODE_CONFIG_DIR = '  /custom/directory';
+    expect(getConfigJson()).toBe('/custom/directory/opencode.json');
+    process.env.OPENCODE_CONFIG_DIR = '   ';
+    process.env.XDG_CONFIG_HOME = '/tmp/xdg-config';
+    expect(getConfigJson()).toBe('/tmp/xdg-config/opencode/opencode.json');
+  });
+
+  test('upgrade: existing config in the trimmed sibling keeps being used', () => {
+    // Pre-verbatim versions trimmed OPENCODE_CONFIG_DIR, so an existing
+    // install with a trailing-space value stored its config in the
+    // trimmed directory. It must not silently fall back to defaults or
+    // start writing a fresh config in the verbatim directory.
+    const root = mkdtempSync(join(tmpdir(), 'opencode-upgrade-'));
+    const legacyDir = join(root, 'my config');
+    const verbatimDir = join(root, 'my config ');
+    try {
+      mkdirSync(legacyDir, { recursive: true });
+      writeFileSync(join(legacyDir, 'opencode.json'), '{}');
+      writeFileSync(join(legacyDir, 'oh-my-opencode-slim.json'), '{}');
+      process.env.OPENCODE_CONFIG_DIR = verbatimDir;
+      expect(getConfigJson()).toBe(join(legacyDir, 'opencode.json'));
+      expect(getLiteConfig()).toBe(join(legacyDir, 'oh-my-opencode-slim.json'));
+      expect(existsSync(verbatimDir)).toBe(false);
+
+      // Once config exists in the verbatim directory, it wins.
+      mkdirSync(verbatimDir, { recursive: true });
+      writeFileSync(join(verbatimDir, 'oh-my-opencode-slim.json'), '{}');
+      expect(getLiteConfig()).toBe(
+        join(verbatimDir, 'oh-my-opencode-slim.json'),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('getLiteConfig() respects OPENCODE_CONFIG_DIR', () => {

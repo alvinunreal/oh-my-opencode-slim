@@ -13,9 +13,42 @@ function getDefaultOpenCodeConfigDir(): string {
   return join(userConfigDir, 'opencode');
 }
 
+const CONFIG_FILE_NAMES = [
+  'opencode.json',
+  'opencode.jsonc',
+  'oh-my-opencode-slim.json',
+  'oh-my-opencode-slim.jsonc',
+] as const;
+
+function hasConfigFile(dir: string): boolean {
+  return CONFIG_FILE_NAMES.some((name) => existsSync(join(dir, name)));
+}
+
 function getCustomOpenCodeConfigDir(): string | undefined {
-  const configDir = process.env.OPENCODE_CONFIG_DIR?.trim();
-  return configDir || undefined;
+  // Same verbatim rule as the XDG consumers (resolveXdgDir): leading
+  // padding is stripped and a whitespace-only value counts as unset, but
+  // the rest of the path is preserved — a trailing space can be part of
+  // the directory name, and trimming it would point config at a sibling
+  // directory. Relative values stay allowed, as before.
+  const configDir = resolveXdgDir(process.env.OPENCODE_CONFIG_DIR, '', {
+    allowRelative: true,
+  });
+  if (!configDir) return undefined;
+  // Upgrade path: earlier versions trimmed the value, so an existing
+  // install with a trailing-space OPENCODE_CONFIG_DIR keeps its config in
+  // the trimmed sibling. While the verbatim directory holds no config of
+  // its own, keep reading and writing the legacy directory instead of
+  // silently falling back to defaults or creating a fresh config
+  // elsewhere; once config exists in the verbatim directory it wins.
+  const legacyDir = configDir.trim();
+  if (
+    legacyDir !== configDir &&
+    !hasConfigFile(configDir) &&
+    hasConfigFile(legacyDir)
+  ) {
+    return legacyDir;
+  }
+  return configDir;
 }
 
 /**

@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseJsonc } from 'jsonc-parser';
+import { resolveXdgDir } from '../utils/env';
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -42,13 +43,35 @@ function configHome(): string {
   return process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config');
 }
 
+/** OPENCODE_CONFIG_DIR, verbatim like src/config/paths.ts resolves it. */
+function customConfigDir(): string | undefined {
+  const configured = resolveXdgDir(process.env.OPENCODE_CONFIG_DIR, '', {
+    allowRelative: true,
+  });
+  return configured || undefined;
+}
+
+/**
+ * Pre-verbatim (trimmed) OPENCODE_CONFIG_DIR, when it differs. Earlier
+ * versions trimmed the value, so an existing install may keep its config
+ * in the trimmed sibling; it is read first so the verbatim directory
+ * overrides it once config exists there (see src/config/paths.ts).
+ */
+function legacyConfigDir(): string | undefined {
+  const configured = customConfigDir();
+  const legacy = configured?.trim();
+  return legacy && legacy !== configured ? legacy : undefined;
+}
+
 function configDirectories(project?: string): string[] {
   const directories = [join(configHome(), 'opencode')];
   const opencodeHome = join(home(), '.opencode');
   try {
     if (statSync(opencodeHome).isDirectory()) directories.push(opencodeHome);
   } catch {}
-  const configured = process.env.OPENCODE_CONFIG_DIR?.trim();
+  const legacy = legacyConfigDir();
+  if (legacy) directories.push(legacy);
+  const configured = customConfigDir();
   if (configured) directories.push(configured);
   if (project && process.env.OPENCODE_DISABLE_PROJECT_CONFIG !== 'true') {
     const chain: string[] = [];
@@ -113,7 +136,8 @@ function configFiles(project?: string): string[] {
   for (const directory of configDirectories(project)) {
     if (
       directory.endsWith('.opencode') ||
-      directory === process.env.OPENCODE_CONFIG_DIR?.trim()
+      directory === customConfigDir() ||
+      directory === legacyConfigDir()
     ) {
       files.push(
         join(directory, 'opencode.json'),

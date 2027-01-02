@@ -124,6 +124,51 @@ describe('marketplace host preflight', () => {
     }
   });
 
+  test('reads OPENCODE_CONFIG_DIR verbatim, trailing space included', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-preflight-'));
+    // The trailing space is part of the directory name; trimming it
+    // would read the sibling directory instead.
+    const customDir = join(root, 'my config ');
+    try {
+      setConfigHome(root);
+      mkdirSync(customDir, { recursive: true });
+      writeFileSync(
+        join(customDir, 'opencode.json'),
+        JSON.stringify({
+          mcp: { custom: { type: 'remote', url: 'https://custom' } },
+        }),
+      );
+      process.env.OPENCODE_CONFIG_DIR = customDir;
+      expect(loadMergedOpenCodeConfig(root).mcp).toHaveProperty('custom');
+    } finally {
+      RuntimeConfig.reset(root);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('upgrade: reads existing config from the trimmed sibling', () => {
+    const root = mkdtempSync(join(tmpdir(), 'marketplace-preflight-'));
+    // Pre-verbatim versions trimmed OPENCODE_CONFIG_DIR, so the existing
+    // install's config lives in the trimmed directory, not the verbatim
+    // trailing-space one the env var names.
+    const legacyDir = join(root, 'my config');
+    try {
+      setConfigHome(root);
+      mkdirSync(legacyDir, { recursive: true });
+      writeFileSync(
+        join(legacyDir, 'opencode.json'),
+        JSON.stringify({
+          mcp: { legacy: { type: 'remote', url: 'https://legacy' } },
+        }),
+      );
+      process.env.OPENCODE_CONFIG_DIR = join(root, 'my config ');
+      expect(loadMergedOpenCodeConfig(root).mcp).toHaveProperty('legacy');
+    } finally {
+      RuntimeConfig.reset(root);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('parses JSONC environment content and ignores malformed content', () => {
     const root = mkdtempSync(join(tmpdir(), 'marketplace-preflight-'));
     try {
