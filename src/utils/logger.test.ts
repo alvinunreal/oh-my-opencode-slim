@@ -140,6 +140,80 @@ describe('logger', () => {
     }
   });
 
+  test.each(['', '   '])(
+    'blank OPENCODE_LOG_DIR (%j) uses the default log directory',
+    async (blank) => {
+      process.env.OPENCODE_LOG_DIR = blank;
+      const homedirSpy = spyOn(os, 'homedir').mockReturnValue(tmpDir);
+      const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        initLogger();
+        log('blank log dir message');
+        await flushLoggerForTesting();
+
+        const defaultDir = path.join(tmpDir, '.local/share/opencode/log');
+        const [file] = logFiles(defaultDir);
+        expect(fs.readFileSync(path.join(defaultDir, file), 'utf-8')).toContain(
+          'blank log dir message',
+        );
+        expect(errorSpy).not.toHaveBeenCalledWith(
+          expect.stringContaining('falling back to stderr'),
+        );
+      } finally {
+        errorSpy.mockRestore();
+        homedirSpy.mockRestore();
+      }
+    },
+  );
+
+  test('a valid OPENCODE_LOG_DIR never resolves the home directory', async () => {
+    // beforeEach already points OPENCODE_LOG_DIR at tmpDir. Home
+    // resolution must stay lazy: evaluating the default eagerly would
+    // throw here even though the override is usable.
+    const homedirSpy = spyOn(os, 'homedir').mockImplementation(() => {
+      throw new Error('home resolution failed');
+    });
+
+    try {
+      initLogger();
+      log('override log dir message');
+      await flushLoggerForTesting();
+
+      expect(homedirSpy).not.toHaveBeenCalled();
+      const [file] = logFiles(tmpDir);
+      expect(fs.readFileSync(path.join(tmpDir, file), 'utf-8')).toContain(
+        'override log dir message',
+      );
+    } finally {
+      homedirSpy.mockRestore();
+    }
+  });
+
+  test('a nonblank OPENCODE_LOG_DIR is preserved verbatim, leading spaces included', async () => {
+    // The selected directory is also the log-cleanup scope, so a
+    // nonblank value must not be rewritten (e.g. leading-space
+    // stripping would point cleanup at a different directory).
+    const originalCwd = process.cwd();
+    process.chdir(tmpDir);
+    process.env.OPENCODE_LOG_DIR = ' spaced-logs';
+
+    try {
+      initLogger();
+      log('spaced log dir message');
+      await flushLoggerForTesting();
+
+      const spacedDir = path.join(tmpDir, ' spaced-logs');
+      const [file] = logFiles(spacedDir);
+      expect(fs.readFileSync(path.join(spacedDir, file), 'utf-8')).toContain(
+        'spaced log dir message',
+      );
+      expect(fs.existsSync(path.join(tmpDir, 'spaced-logs'))).toBe(false);
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
   test('falls back to stderr when appending a log entry fails', async () => {
     const logDir = path.join(tmpDir, 'log-dir');
     process.env.OPENCODE_LOG_DIR = logDir;
