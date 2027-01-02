@@ -299,6 +299,127 @@ describe('CompanionManager', () => {
     );
   });
 
+  it('keeps a trailing space in XDG_DATA_HOME verbatim for the state file', () => {
+    process.env.XDG_DATA_HOME = `${XDG_DIR} `;
+    try {
+      expect(stateFilePath()).toBe(
+        path.join(
+          `${XDG_DIR} `,
+          'opencode',
+          'storage',
+          'oh-my-opencode-slim',
+          'companion-state.json',
+        ),
+      );
+    } finally {
+      process.env.XDG_DATA_HOME = XDG_DIR;
+    }
+  });
+
+  it('recovers durable legacy state on upgrade from a trimmed XDG path', () => {
+    // Pre-upgrade resolution trimmed XDG_DATA_HOME, so with a legitimate
+    // trailing space the existing installation lives under XDG_DIR while
+    // the corrected resolution uses `${XDG_DIR} `.
+    const legacyDir = path.join(
+      XDG_DIR,
+      'opencode',
+      'storage',
+      'oh-my-opencode-slim',
+    );
+    mkdirSync(path.join(legacyDir, 'bin'), { recursive: true });
+    writeFileSync(
+      path.join(legacyDir, 'companion-state.json'),
+      JSON.stringify({
+        version: 1,
+        sessions: [
+          {
+            session_id: 'legacy-session',
+            cwd: '/projects/offline',
+            active_agents: [],
+            status: 'idle',
+            pid: 999_999,
+          },
+        ],
+        known_projects: [
+          {
+            cwd: '/projects/offline',
+            last_seen: 123,
+            preset: {
+              current: 'fast',
+              available: ['fast'],
+              effective: 'fast',
+            },
+          },
+        ],
+        window_positions: { main: { x: 10, y: 20 } },
+        preset_requests: [
+          {
+            request_id: 'legacy-request',
+            session_id: 'legacy-session',
+            scope: 'effective',
+            preset: 'fast',
+          },
+        ],
+        config: {
+          enabled: true,
+          position: 'bottom-left',
+          size: 'large',
+          gifPack: 'default',
+          loopStyle: 'classic',
+          speed: 2,
+          debug: false,
+        },
+      }),
+    );
+    writeFileSync(path.join(legacyDir, 'companion.pid'), '999999\nlegacy');
+    const binaryName =
+      os.platform() === 'win32'
+        ? 'oh-my-opencode-slim-companion.exe'
+        : 'oh-my-opencode-slim-companion';
+    writeFileSync(path.join(legacyDir, 'bin', binaryName), 'legacy-binary');
+
+    process.env.XDG_DATA_HOME = `${XDG_DIR} `;
+    const m = make('upgraded-session', '/projects/current');
+    m.onLoad();
+
+    // The verbatim path is authoritative and now holds the recovered
+    // durable records alongside the newly opened project.
+    expect(stateFilePath()).toStartWith(`${XDG_DIR} `);
+    const state = readState();
+    expect(state.known_projects).toContainEqual({
+      cwd: '/projects/offline',
+      last_seen: 123,
+      preset: { current: 'fast', available: ['fast'], effective: 'fast' },
+    });
+    expect(
+      state.known_projects.some(
+        (project: { cwd: string }) => project.cwd === '/projects/current',
+      ),
+    ).toBe(true);
+    expect(state.window_positions).toEqual({ main: { x: 10, y: 20 } });
+    // Runtime state from the old generation is not carried over.
+    expect(
+      state.sessions.map((row: { session_id: string }) => row.session_id),
+    ).toEqual(['upgraded-session']);
+    expect(state.preset_requests).toBeUndefined();
+    // PID/lock files and the installed binary are not blindly copied:
+    // the updater reinstalls the binary at the new path.
+    const currentDir = path.dirname(stateFilePath());
+    expect(existsSync(path.join(currentDir, 'companion.pid'))).toBe(false);
+    expect(existsSync(`${stateFilePath()}.lock`)).toBe(false);
+    expect(existsSync(path.join(currentDir, 'bin', binaryName))).toBe(false);
+    expect(resolveCompanionBinaryPath()).toBeNull();
+    // Legacy files are left untouched for a still-running older version.
+    expect(
+      readFileSync(path.join(legacyDir, 'companion.pid'), 'utf8'),
+    ).toContain('legacy');
+    expect(
+      JSON.parse(
+        readFileSync(path.join(legacyDir, 'companion-state.json'), 'utf8'),
+      ).known_projects,
+    ).toHaveLength(1);
+  });
+
   it('derives stable distinct manager ids per project directory', () => {
     const alpha = companionSessionIdForDirectory('/projects/alpha');
     const alphaNormalized = companionSessionIdForDirectory(

@@ -24,14 +24,22 @@ export function isPluginDisabledByEnv(
  * padding is stripped, but the rest of an absolute path is preserved
  * verbatim — trailing spaces can be part of a legitimate directory
  * name, so they are never trimmed away.
+ *
+ * `fallback` may be a thunk so callers can defer computing it (e.g.
+ * `homedir()`) until the env value is actually unusable; a valid
+ * absolute value never evaluates the fallback.
  */
 export function resolveXdgDir(
   value: string | undefined,
-  fallback: string,
+  fallback: string | (() => string),
   options?: { allowRelative?: boolean },
 ): string {
-  if (!value) return fallback;
+  const resolveFallback = (): string =>
+    typeof fallback === 'function' ? fallback() : fallback;
+  if (!value) return resolveFallback();
   const unpadded = value.replace(/^\s+/, '');
-  if (!unpadded) return fallback;
-  return isAbsolute(unpadded) || options?.allowRelative ? unpadded : fallback;
+  if (!unpadded) return resolveFallback();
+  return isAbsolute(unpadded) || options?.allowRelative
+    ? unpadded
+    : resolveFallback();
 }

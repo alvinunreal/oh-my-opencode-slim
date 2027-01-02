@@ -24,6 +24,7 @@ import {
   type PresetSwitchResult,
   switchPresetOnDisk,
 } from '../tools/preset-switch';
+import { resolveXdgDir } from '../utils/env';
 import { log } from '../utils/logger';
 import {
   acquirePidFileLock,
@@ -38,6 +39,7 @@ import {
 } from './attachments';
 import {
   companionSessionIdForDirectory,
+  legacyStateFilePath,
   normalizeCompanionDirectory,
   registerCompanionCleanup,
   stateFilePath,
@@ -139,11 +141,9 @@ interface CompanionState {
 }
 
 function pidFilePath(): string {
-  const xdg = process.env.XDG_DATA_HOME?.trim();
-  const base =
-    xdg && path.isAbsolute(xdg)
-      ? xdg
-      : path.join(os.homedir(), '.local', 'share');
+  const base = resolveXdgDir(process.env.XDG_DATA_HOME, () =>
+    path.join(os.homedir(), '.local', 'share'),
+  );
   return path.join(
     base,
     'opencode',
@@ -319,11 +319,9 @@ function clearSpawnAttemptRecordOnDispose(): void {
 }
 
 function defaultBinaryPath(): string {
-  const xdg = process.env.XDG_DATA_HOME?.trim();
-  const base =
-    xdg && path.isAbsolute(xdg)
-      ? xdg
-      : path.join(os.homedir(), '.local', 'share');
+  const base = resolveXdgDir(process.env.XDG_DATA_HOME, () =>
+    path.join(os.homedir(), '.local', 'share'),
+  );
   const binaryName =
     os.platform() === 'win32'
       ? 'oh-my-opencode-slim-companion.exe'
@@ -422,6 +420,138 @@ function forgetStateFile(file: string): void {
   stateFileMemos.delete(file);
 }
 
+/** Legacy paths already diagnosed in this process (log once per path). */
+const diagnosedLegacyStatePaths = new Set<string>();
+/** Parsed legacy recoveries, keyed like `stateFileMemos`. */
+const legacyStateMemos = new Map<string, StateFileMemo>();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function recoveredLegacyConfig(
+  value: unknown,
+): CompanionState['config'] | undefined {
+  if (!isRecord(value)) return undefined;
+  const positions = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
+  const sizes = ['small', 'medium', 'large'];
+  if (
+    typeof value.enabled !== 'boolean' ||
+    !positions.includes(value.position as string) ||
+    !sizes.includes(value.size as string) ||
+    value.gifPack !== 'default' ||
+    value.loopStyle !== 'classic' ||
+    typeof value.speed !== 'number' ||
+    !Number.isFinite(value.speed) ||
+    typeof value.debug !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return value as unknown as CompanionState['config'];
+}
+
+/**
+ * Upgrade recovery for the pre-verbatim (trimmed `XDG_DATA_HOME`) tree.
+ *
+ * Only durable records are carried over — `known_projects` (offline
+ * preset switching), `window_positions`, and the mirrored `config`.
+ * Runtime state is deliberately not copied: `sessions` and
+ * `preset_requests` belong to the old process generation, and the
+ * PID/lock files and installed binary stay in the legacy tree untouched
+ * (the updater reinstalls the binary at the new path; copying a possibly
+ * running executable plus its version metadata would be unsafe). The
+ * recovered state is returned in memory and persisted to the current
+ * path by the next `writeState`, so nothing is moved or deleted and a
+ * still-running older version keeps its own files. Returns null when
+ * there is no usable legacy state.
+ */
+function recoverLegacyState(currentFile: string): CompanionState | null {
+  const legacyFile = legacyStateFilePath();
+  if (!legacyFile) return null;
+  const before = statStateFile(legacyFile);
+  if (!before) return null;
+  const memo = legacyStateMemos.get(legacyFile);
+  if (memo && sameStateIdentity(before, memo.identity)) return memo.state;
+
+  let parsed: Partial<CompanionState>;
+  try {
+    parsed = JSON.parse(
+      readFileSync(legacyFile, 'utf8'),
+    ) as Partial<CompanionState>;
+  } catch (err) {
+    log('[companion] legacy state recovery failed', String(err));
+    return null;
+  }
+  if (parsed?.version !== 1 || !Array.isArray(parsed.sessions)) return null;
+
+  const knownProjects = (
+    Array.isArray(parsed.known_projects) ? parsed.known_projects : []
+  )
+    .filter(
+      (project): project is CompanionKnownProject =>
+        isRecord(project) &&
+        typeof project.cwd === 'string' &&
+        project.cwd.length > 0 &&
+        typeof project.last_seen === 'number' &&
+        Number.isFinite(project.last_seen),
+    )
+    .map((project) => ({
+      cwd: project.cwd,
+      last_seen: project.last_seen,
+      ...(isRecord(project.preset) ? { preset: project.preset } : {}),
+    }))
+    .slice(-MAX_KNOWN_COMPANION_PROJECTS);
+  const windowPositions = isRecord(parsed.window_positions)
+    ? Object.fromEntries(
+        Object.entries(parsed.window_positions).filter(
+          (entry): entry is [string, { x: number; y: number }] =>
+            isRecord(entry[1]) &&
+            typeof entry[1].x === 'number' &&
+            Number.isFinite(entry[1].x) &&
+            typeof entry[1].y === 'number' &&
+            Number.isFinite(entry[1].y),
+        ),
+      )
+    : undefined;
+  const config = recoveredLegacyConfig(parsed.config);
+  const state: CompanionState = {
+    version: 1,
+    sessions: [],
+    ...(knownProjects.length > 0 ? { known_projects: knownProjects } : {}),
+    ...(windowPositions && Object.keys(windowPositions).length > 0
+      ? { window_positions: windowPositions }
+      : {}),
+    ...(config ? { config } : {}),
+  };
+
+  const after = statStateFile(legacyFile);
+  if (after && sameStateIdentity(before, after)) {
+    if (
+      legacyStateMemos.size >= MAX_STATE_FILE_MEMOS &&
+      !legacyStateMemos.has(legacyFile)
+    ) {
+      const oldest = legacyStateMemos.keys().next();
+      if (!oldest.done) legacyStateMemos.delete(oldest.value);
+    }
+    legacyStateMemos.set(legacyFile, { identity: after, state });
+  } else {
+    legacyStateMemos.delete(legacyFile);
+  }
+
+  if (!diagnosedLegacyStatePaths.has(legacyFile)) {
+    if (diagnosedLegacyStatePaths.size >= MAX_STATE_FILE_MEMOS) {
+      const oldest = diagnosedLegacyStatePaths.values().next();
+      if (!oldest.done) diagnosedLegacyStatePaths.delete(oldest.value);
+    }
+    diagnosedLegacyStatePaths.add(legacyFile);
+    // JSON.stringify keeps trailing whitespace in either path visible.
+    log(
+      `[companion] recovered durable Companion state from legacy trimmed-XDG path ${JSON.stringify(legacyFile)} for current path ${JSON.stringify(currentFile)}: known_projects, window_positions and config carry over on the next state write; sessions, preset_requests, PID/lock files and the installed binary are not copied (the updater reinstalls the binary at the new path) and legacy files are left untouched.`,
+    );
+  }
+  return state;
+}
+
 /**
  * Read the companion state file.
  *
@@ -431,6 +561,11 @@ function forgetStateFile(file: string): void {
  * re-checked afterwards so a file rewritten during the read is never cached
  * as if it were stable. Any stat/read/parse failure drops the memo and
  * returns the empty default state, so the next call retries from scratch.
+ * The one exception is a missing current file with a usable legacy
+ * (pre-verbatim trimmed-XDG) state file: its durable records are
+ * recovered in memory (see `recoverLegacyState`) instead of silently
+ * starting empty after an upgrade. A present-but-malformed current file
+ * never triggers recovery, so corruption is not masked or overwritten.
  */
 function readState(): CompanionState {
   const file = stateFilePath();
@@ -456,10 +591,15 @@ function readState(): CompanionState {
       return state;
     }
   } catch (err) {
+    forgetStateFile(file);
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return recoverLegacyState(file) ?? { version: 1, sessions: [] };
+    }
     log('[companion] state load failed', String(err));
+    return { version: 1, sessions: [] };
   }
-  // A missing, unreadable, or malformed file is never remembered: the next
-  // read must observe the repaired file instead of this fallback.
+  // A malformed file is never remembered: the next read must observe the
+  // repaired file instead of this fallback.
   forgetStateFile(file);
   return { version: 1, sessions: [] };
 }
