@@ -129,6 +129,15 @@ describe('redactSecretsForLog', () => {
     expect(out).toContain('@example.com/path');
   });
 
+  test('masks through the last authority @ even with punctuation or encoded hosts', () => {
+    for (const host of ['db.internal', '%65xample.com', '_service']) {
+      const url = `https://user:p@word_hidden:secret@${host}/@profile`;
+      const out = redactSecretsForLog(url);
+      expect(out).not.toContain('word_hidden');
+      expect(out).toEndWith(`@${host}/@profile`);
+    }
+  });
+
   test('still masks malformed credentials with raw delimiters', () => {
     for (const password of ['pa/ss', 'pa?ss', 'pa#ss', '1234/ss', '5173']) {
       const url = `https://user:${password}@example.com`;
@@ -136,6 +145,55 @@ describe('redactSecretsForLog', () => {
     }
     const nested = 'http://localhost:5173/?to=https://user:pass@example.com';
     expect(redactSecretsForLog(nested)).toBe(nested.replace('pass', '…'));
+    // Empty user name is valid userinfo (https://:password@host): the
+    // password must still be masked.
+    const emptyUser = 'https://:hunter2secret@example.com/path';
+    const emptyOut = redactSecretsForLog(emptyUser);
+    expect(emptyOut).not.toContain('hunter2secret');
+    expect(emptyOut).toContain('@example.com/path');
+    // A raw @ inside the password: URL parsing splits userinfo at the
+    // LAST @, so masking must not stop at the first one and leave the
+    // rest of the password in the log.
+    const rawAt =
+      'postgres://deploy:p@ssw0rd-verysecret@db.internal.io:5432/app';
+    const rawAtOut = redactSecretsForLog(rawAt);
+    expect(rawAtOut).not.toContain('ssw0rd-verysecret');
+    expect(rawAtOut).toContain('postgres://deploy:');
+    expect(rawAtOut).toContain('@db.internal.io:5432/app');
+    // ...but a raw-delimiter password before a dotted host still ends
+    // at the first @ when what follows is host + path (/@me is path).
+    const pathAt = 'https://user:pa/ss@example.com/@me';
+    expect(redactSecretsForLog(pathAt)).toBe('https://user:…@example.com/@me');
+    // Unicode (IDN) hostnames: a host starting with a non-ASCII label
+    // must not leave the whole password visible.
+    for (const host of ['例子.com', 'münchen.de']) {
+      const url = `https://user:hunter2secret@${host}/path`;
+      const out = redactSecretsForLog(url);
+      expect(out).not.toContain('hunter2secret');
+      expect(out).toContain(`@${host}/path`);
+    }
+    // An embedded @ followed by dotted text is still password, not a
+    // host: masking must not stop at the first label after that @.
+    const dottedAt =
+      'postgres://deploy:p@ss.word-secret@db.internal.io:5432/app';
+    const dottedOut = redactSecretsForLog(dottedAt);
+    expect(dottedOut).not.toContain('ss.word-secret');
+    expect(dottedOut).toContain('postgres://deploy:');
+    expect(dottedOut).toContain('@db.internal.io:5432/app');
+    // A trailing-dot (FQDN) host still masks, and a Unicode host:port
+    // URL with @ in the path is still not credentials.
+    const fqdn = 'https://user:hunter2secret@example.com./path';
+    expect(redactSecretsForLog(fqdn)).not.toContain('hunter2secret');
+    const unicodePort = 'https://例子.com:8080/@user/profile';
+    expect(redactSecretsForLog(unicodePort)).toBe(unicodePort);
+  });
+
+  test('masks Bearer credentials containing ~ (RFC 6750 b64token)', () => {
+    const credential = 'abcd~efghijklmnop';
+    const out = redactSecretsForLog(`Authorization: Bearer ${credential}`);
+    expect(out).toContain('Bearer');
+    expect(out).not.toContain(credential);
+    expect(out).not.toContain('efghijklmnop');
   });
 
   test('masks generic long opaque runs (32+ chars)', () => {

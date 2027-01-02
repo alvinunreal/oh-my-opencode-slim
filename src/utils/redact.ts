@@ -72,9 +72,12 @@ const REDACTION_RULES: RedactionRule[] = [
   // fragment (e.g. localhost:5173/@vite/client). Skip via lookahead so a
   // nested URL can still match. Otherwise mask even malformed passwords
   // containing raw / ? #, including ambiguous single-label user names.
+  // The username can be empty. After the first @, greedily look for the
+  // last @ before a path, query or fragment. Guessing where a hostname
+  // starts can expose passwords containing punctuation or Unicode.
   {
     pattern:
-      /[a-z][a-z0-9+.-]*:\/\/(?!(?:localhost|[\da-z-]+(?:\.[\da-z-]+)+|\[[\da-f:.]+\]):\d{1,5}[/?#])[^\s:@/]+:([^@\s]+)@/gi,
+      /[a-z][a-z0-9+.-]*:\/\/(?!(?:localhost|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+|\[[\da-f:.]+\]):\d{1,5}[/?#])[^\s:@/]*:([^\s@]*@[^\s/?#]*|[^\s@]+)@/giu,
     replace: (match, groups) =>
       groups.length === 0 || groups[0].length === 0
         ? maskWhole(match)
