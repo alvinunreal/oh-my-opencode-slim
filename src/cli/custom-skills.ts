@@ -9,6 +9,7 @@ import {
 import { basename, join, relative } from 'node:path';
 import { matchesListFilter, splitListFilter } from '../config/list-filter';
 import { getConfigDir } from '../config/paths';
+import { FRONTMATTER_PATTERN } from '../utils/frontmatter';
 import { CUSTOM_SKILLS } from './custom-skills-registry';
 
 export interface BundledSkillInfo {
@@ -46,10 +47,15 @@ function resolveSkillAutoinvoke(
   return undefined;
 }
 
-/** Parse the `---` frontmatter block of a SKILL.md into flat string values. */
+/**
+ * Parse the `---` frontmatter block of a SKILL.md into flat string values.
+ * The closing delimiter must be a whole line (`---` plus optional trailing
+ * spaces/tabs), mirroring `src/utils/frontmatter.ts`: a line that merely
+ * starts with `---`, such as `----` or `---foo`, is content.
+ */
 function parseFrontmatter(text: string): Record<string, string> {
   const out: Record<string, string> = {};
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  const m = text.startsWith('---') ? FRONTMATTER_PATTERN.exec(text) : null;
   if (!m) return out;
   for (const line of m[1].split(/\r?\n/)) {
     const kv = /^([\w-]+):\s*(.+)$/.exec(line);
@@ -64,7 +70,7 @@ function parseFrontmatter(text: string): Record<string, string> {
 
 /** Strip the frontmatter block so `content` is prompt body only. */
 export function stripFrontmatter(text: string): string {
-  return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+  return text.startsWith('---') ? text.replace(FRONTMATTER_PATTERN, '') : text;
 }
 
 /**
