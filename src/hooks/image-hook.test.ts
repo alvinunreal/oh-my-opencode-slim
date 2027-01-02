@@ -13,6 +13,11 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveImageRouting } from '../config/constants';
+import {
+  type ModelImageCapabilityDeps,
+  modelAcceptsImageInput,
+} from '../utils/model-image-capability';
+import { createTimerHarness } from '../utils/test-timers';
 import { isImagePart, processImageAttachments } from './image-hook';
 import type { MessageWithParts } from './types';
 
@@ -174,6 +179,59 @@ describe('processImageAttachments routing', () => {
     expect(result).toBe(false);
     expect(imagePartCount(message)).toBe(1);
     expect(existsSync(path.join(workDir, '.opencode'))).toBe(false);
+  });
+
+  it('v2 context replay keeps the Observer representation after a catalog timeout', async () => {
+    // Timeout -> unknown -> Observer routing for the first send. When the
+    // catalog later settles `true`, replaying the same original history in
+    // the same session must render byte-identically, not flip the image
+    // part back inline inside the already-sent prefix.
+    const workDir = path.join(TEST_DIR, 'v2-timeout-replay');
+    const timers = createTimerHarness();
+    let release!: (value: unknown) => void;
+    const deps: ModelImageCapabilityDeps = {
+      cache: {},
+      timers,
+      scopeKey: 's1',
+      modelDomain: {
+        list: () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      },
+    };
+    const render = async (): Promise<string> => {
+      const message = makeUserMsg([structuredClone(IMG)]);
+      const accepts = await modelAcceptsImageInput(
+        { providerID: 'p', id: 'vision' },
+        deps,
+      );
+      processImageAttachments({
+        messages: [message],
+        workDir,
+        ...AUTO,
+        modelAcceptsImages: accepts,
+      });
+      return JSON.stringify(message.parts);
+    };
+
+    const first = render();
+    await timers.tick();
+    await timers.advance(2_000);
+    const firstSent = await first;
+    expect(firstSent).toContain('[Image saved to:');
+    expect(firstSent).not.toContain('data:image/png');
+
+    release({
+      data: [
+        {
+          id: 'vision',
+          providerID: 'p',
+          capabilities: { input: ['text', 'image'] },
+        },
+      ],
+    });
+    expect(await render()).toBe(firstSent);
   });
 
   it('intercepts in auto mode when the model is known to lack image input', () => {
