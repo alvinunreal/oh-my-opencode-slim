@@ -25,6 +25,26 @@ describe('event-directory-scope', () => {
     expect(normalizeScopeDirectory('/')).toBe('/');
   });
 
+  test('keeps a Windows drive root distinct from drive-relative', () => {
+    expect(normalizeScopeDirectory('C:\\')).toBe('C:\\');
+    expect(normalizeScopeDirectory('C:/')).toBe('C:\\');
+    expect(normalizeScopeDirectory('C:')).toBe('C:');
+    expect(normalizeScopeDirectory('C:\\')).not.toBe(
+      normalizeScopeDirectory('C:'),
+    );
+  });
+
+  test('v2 envelope: drive-relative event is foreign to a drive-root instance', () => {
+    // Through the actual v2 event shape (`location.directory`), not just
+    // the normalizer: a `C:` location must not be claimed by the `C:\`
+    // instance when a distinct `C:` instance is live, and vice versa.
+    const root = makeScope('C:\\');
+    makeScope('C:');
+    expect(root.isForeign({ location: { directory: 'C:' } })).toBe(true);
+    expect(root.isForeign({ location: { directory: 'C:/' } })).toBe(false);
+    expect(root.isForeign({ location: { directory: 'C:\\' } })).toBe(false);
+  });
+
   test('keeps a directory live until every claim is released', () => {
     resetLiveDirectoriesForTests();
     expect(liveDirectoryCountForTests()).toBe(0);

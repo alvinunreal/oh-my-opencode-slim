@@ -15,6 +15,7 @@
  * instead of claiming success. There is deliberately no host-registry reload
  * here — session prompt/tool surfaces stay frozen.
  */
+import { normalizeScopeDirectory } from '../utils/event-directory-scope';
 import type { V2LiveRefreshResult } from './preset-manager';
 
 export type ConfigChangeListener = () =>
@@ -53,10 +54,6 @@ async function runListenerWithTimeout(
   }
 }
 
-function normalizeDirectory(directory: string): string {
-  return directory.replace(/[\\/]+$/, '') || directory;
-}
-
 /**
  * Register a re-read listener for one project directory. Returns an
  * idempotent unregister function.
@@ -65,7 +62,7 @@ export function registerConfigChangeListener(
   directory: string,
   listener: ConfigChangeListener,
 ): () => void {
-  const key = normalizeDirectory(directory);
+  const key = normalizeScopeDirectory(directory);
   let listeners = listenersByDirectory.get(key);
   if (!listeners) {
     listeners = new Set();
@@ -92,7 +89,9 @@ export async function notifyConfigChanged(
   reason: string,
   options?: NotifyConfigChangedOptions,
 ): Promise<V2LiveRefreshResult> {
-  const listeners = listenersByDirectory.get(normalizeDirectory(directory));
+  const listeners = listenersByDirectory.get(
+    normalizeScopeDirectory(directory),
+  );
   if (!listeners || listeners.size === 0) {
     return {
       ok: false,
