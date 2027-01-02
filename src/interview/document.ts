@@ -245,7 +245,7 @@ export async function claimInterviewDocument(
       ? document.replace(FRONTMATTER_PATTERN, (block) =>
           block
             .replace(OWNER_FIELDS, '')
-            .replace(/^(\uFEFF?---)(\r?\n)/, (_, delimiter, eol) =>
+            .replace(/^(\uFEFF?---[ \t]*)(\r?\n)/, (_, delimiter, eol) =>
               [
                 delimiter,
                 `sessionID: ${sessionID}`,

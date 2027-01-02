@@ -71,6 +71,29 @@ describe('parseFrontmatter', () => {
     expect(parseFrontmatter(input)).toEqual({ key: 'value' });
   });
 
+  it('accepts trailing spaces on the opening delimiter line', () => {
+    const input = '---  \nkey: value\n---\nbody';
+    expect(parseFrontmatter(input)).toEqual({ key: 'value' });
+  });
+
+  it('accepts a trailing tab on the opening delimiter line', () => {
+    const input = '---\t\nkey: value\n---\nbody';
+    expect(parseFrontmatter(input)).toEqual({ key: 'value' });
+  });
+
+  it('accepts trailing whitespace on both delimiters with CRLF and BOM', () => {
+    const input = '\uFEFF--- \t\r\nkey: value\r\n---  \r\nbody';
+    expect(parseFrontmatter(input)).toEqual({ key: 'value' });
+  });
+
+  it('returns null when the opening line is ----', () => {
+    expect(parseFrontmatter('----\nkey: value\n---\nbody')).toBeNull();
+  });
+
+  it('returns null when the opening line merely starts with ---', () => {
+    expect(parseFrontmatter('---foo\nkey: value\n---\nbody')).toBeNull();
+  });
+
   it('accepts a closing delimiter at end of input', () => {
     expect(parseFrontmatter('---\nkey: value\n---')).toEqual({
       key: 'value',

@@ -370,6 +370,26 @@ describe('rewriteInterviewDocument', () => {
 });
 
 describe('document status updates', () => {
+  test('claims a document with a padded opening delimiter', async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'interview-padded-frontmatter-'),
+    );
+    const markdownPath = path.join(directory, 'spec.md');
+    try {
+      const body = '## Current spec\r\n\r\n## Q&A history\r\n';
+      await fs.writeFile(
+        markdownPath,
+        `--- \t\r\ntitle: Spec\r\n---\r\n${body}`,
+      );
+      await claimInterviewDocument(markdownPath, 'owner', 3);
+      expect(await fs.readFile(markdownPath, 'utf8')).toBe(
+        `--- \t\r\nsessionID: owner\r\nbaseMessageCount: 3\r\ntitle: Spec\r\n---\r\n${body}`,
+      );
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test('reopens, completes, releases and reclaims a BOM-prefixed interview', async () => {
     const directory = await fs.mkdtemp(
       path.join(os.tmpdir(), 'interview-bom-'),
