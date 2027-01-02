@@ -670,6 +670,20 @@ describe('executeEvalCase', () => {
     expect(result.passRate).toBeCloseTo(1 / 3);
   });
 
+  test('fails a case with no assertions instead of vacuously passing', async () => {
+    const result = await executeEvalCase(
+      { ...evalCase, assertions: [] },
+      ['anything'],
+      [],
+    );
+    expect(result.passed).toBe(false);
+    expect(result.runs).toBe(1);
+    expect(result.passRate).toBe(0);
+    expect(result.passAtK).toBe(0);
+    expect(result.passKk).toBe(0);
+    expect(result.error).toContain('no assertions');
+  });
+
   test('returns error when no outputs provided', async () => {
     const result = await executeEvalCase(evalCase, [], []);
     expect(result.passed).toBe(false);
