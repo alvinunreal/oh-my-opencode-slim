@@ -464,6 +464,34 @@ export function isGenericBinaryMime(contentType: string) {
   return mimeOf(contentType) === 'application/octet-stream';
 }
 
+/**
+ * Decode an RFC 8187 extended parameter value: percent-decode to bytes,
+ * then decode those bytes with the declared charset. Throws on a malformed
+ * percent sequence, an unsupported charset, or bytes invalid in the charset
+ * (fatal), so the caller can fall back to the basic filename — the same
+ * contract `decodeURIComponent` gave the UTF-8-only path.
+ */
+function decodeExtendedFilename(charset: string, encoded: string): string {
+  const bytes: number[] = [];
+  for (let index = 0; index < encoded.length; index++) {
+    const char = encoded[index];
+    if (char === '%') {
+      const hex = encoded.slice(index + 1, index + 3);
+      if (!/^[0-9a-f]{2}$/i.test(hex)) {
+        throw new Error(`Malformed percent sequence: %${hex}`);
+      }
+      bytes.push(Number.parseInt(hex, 16));
+      index += 2;
+    } else {
+      // Unescaped characters are attr-chars (ASCII); keep their byte value.
+      bytes.push(char.charCodeAt(0) & 0xff);
+    }
+  }
+  return new TextDecoder(charset.trim(), { fatal: true }).decode(
+    Uint8Array.from(bytes),
+  );
+}
+
 function parseFilenameFromContentDisposition(value: string | null) {
   if (!value) return undefined;
   // Split only at parameter boundaries, never at semicolons in quoted strings.
@@ -491,11 +519,14 @@ function parseFilenameFromContentDisposition(value: string | null) {
         ? raw.slice(1, -1).replace(/\\(.)/g, '$1').trim()
         : raw;
     if (match[1].toLowerCase() === 'filename*') {
-      // RFC 8187: charset'language'percent-encoded value.
-      const extended = /^UTF-8'[^']*'(.+)$/i.exec(text);
+      // RFC 8187: charset'language'percent-encoded value. The charset is
+      // not always UTF-8 — servers still send ISO-8859-1 / windows-1252
+      // names — so decode the percent-encoded bytes with the declared
+      // charset instead of dropping the parameter.
+      const extended = /^([^']+)'[^']*'(.+)$/.exec(text);
       if (!extended) continue;
       try {
-        return decodeURIComponent(extended[1]);
+        return decodeExtendedFilename(extended[1], extended[2]);
       } catch {
         // An invalid extended value falls back to the basic filename.
       }
