@@ -184,7 +184,7 @@ describe('marketplace synchronous lease lifecycle', () => {
     });
   });
 
-  test('uses only a trimmed absolute XDG data home and restores environment', () => {
+  test('preserves trailing whitespace in an absolute XDG data home and restores environment', () => {
     const originalXdgDataHome = process.env.XDG_DATA_HOME;
     const fallback = join(homedir(), '.local', 'share');
     const absoluteXdg = join(tmpdir(), 'marketplace-xdg');
@@ -197,7 +197,7 @@ describe('marketplace synchronous lease lifecycle', () => {
     try {
       process.env.XDG_DATA_HOME = `  ${absoluteXdg}  `;
       expect(getMarketplacePaths().rootDir).toBe(
-        join(absoluteXdg, marketplaceSuffix),
+        join(`${absoluteXdg}  `, marketplaceSuffix),
       );
 
       process.env.XDG_DATA_HOME = '   ';

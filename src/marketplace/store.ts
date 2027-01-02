@@ -25,7 +25,11 @@ import {
   syncDirectory,
   writeAtomic,
 } from './lease.js';
-import { getMarketplacePaths, type MarketplacePaths } from './paths.js';
+import {
+  getLegacyMarketplaceRootDir,
+  getMarketplacePaths,
+  type MarketplacePaths,
+} from './paths.js';
 import {
   MARKETPLACE_DIGEST_DOMAIN,
   MARKETPLACE_DIGEST_DOMAIN_V3,
@@ -222,6 +226,7 @@ function removeTree(target: string): void {
 
 export class MarketplaceStore {
   readonly paths: MarketplacePaths;
+  private readonly legacyRootDir: string | undefined;
   private readonly pluginVersion: string;
   private readonly lockOptions: MarketplaceLockOptions;
   private pendingLeaseCleanup: MarketplaceLease | undefined;
@@ -238,6 +243,10 @@ export class MarketplaceStore {
     this.pluginVersion = pluginVersion.data;
     this.lockOptions = normalizeLockOptions(options.lock ?? {});
     this.paths = getMarketplacePaths(options.rootDir);
+    // An explicit root is the caller's choice; only the env-derived
+    // default can strand a pre-verbatim (trimmed XDG) store.
+    this.legacyRootDir =
+      options.rootDir === undefined ? getLegacyMarketplaceRootDir() : undefined;
   }
 
   install(
@@ -628,12 +637,26 @@ export class MarketplaceStore {
     }
   }
 
+  private assertNoLegacyStore(): void {
+    if (!this.legacyRootDir) return;
+    if (!pathExists(path.join(this.legacyRootDir, 'lock.json'))) return;
+    // JSON.stringify keeps trailing whitespace in either path visible.
+    // Moving the store automatically would race a still-running older
+    // version holding the legacy lease (we only hold the current root's),
+    // so fail closed with an explicit migration diagnostic instead of
+    // silently reading the upgraded store as empty.
+    throw new MarketplaceLockfileError(
+      `Marketplace store exists at legacy path ${JSON.stringify(this.legacyRootDir)} but no lockfile exists at current path ${JSON.stringify(this.paths.rootDir)}. Earlier versions trimmed XDG_DATA_HOME, so installed packages may only exist in the legacy directory. Refusing to treat the store as empty: stop OpenCode, move the contents of the legacy directory into the current directory, then retry.`,
+    );
+  }
+
   private readLockfile(): MarketplaceLockfile {
     let serialized: string;
     try {
       serialized = fs.readFileSync(this.paths.lockfilePath, 'utf8');
     } catch (error) {
       if (errnoCode(error) === 'ENOENT') {
+        this.assertNoLegacyStore();
         return {
           schemaVersion: MARKETPLACE_LOCKFILE_SCHEMA_VERSION,
           packages: {},
