@@ -63,11 +63,30 @@ export type CouncillorConfig = z.infer<typeof CouncillorConfigSchema>;
 /**
  * A named preset grouping several councillors.
  *
- * All keys are treated as councillor names mapping to councillor configs.
- * The legacy `master` key is rejected at the key level, so the restriction
- * is visible in the published JSON schema (propertyNames.pattern) too.
+ * All keys are treated as councillor names mapping to councillor configs,
+ * including `__proto__`, which is kept as an own property (see the rename
+ * below). The legacy `master` key is rejected at the key level, so the
+ * restriction is visible in the published JSON schema
+ * (propertyNames.pattern) too.
  */
-export const CouncilPresetSchema = z
+// Zod records skip an own `__proto__` key before key validation runs, so
+// that councillor would be silently dropped. Rename it to a sentinel the
+// record will carry, then restore the real name in the transform. Names
+// starting with NUL are escaped with one more NUL so the encoding stays
+// reversible for every possible councillor name.
+const PROTO_COUNCILLOR_SENTINEL = '\u0000__proto__';
+
+function encodeCouncillorName(name: string): string {
+  if (name === '__proto__') return PROTO_COUNCILLOR_SENTINEL;
+  return name.startsWith('\u0000') ? `\u0000${name}` : name;
+}
+
+function decodeCouncillorName(name: string): string {
+  if (name === PROTO_COUNCILLOR_SENTINEL) return '__proto__';
+  return name.startsWith('\u0000\u0000') ? name.slice(1) : name;
+}
+
+const CouncilPresetRecordSchema = z
   .record(
     z
       .string()
@@ -82,9 +101,10 @@ export const CouncilPresetSchema = z
     },
   )
   .transform((entries, ctx) => {
-    const councillors: Record<string, CouncillorConfig> = {};
+    const councillors: Array<[string, CouncillorConfig]> = [];
 
-    for (const [key, raw] of Object.entries(entries)) {
+    for (const [encoded, raw] of Object.entries(entries)) {
+      const key = decodeCouncillorName(encoded);
       const parsed = CouncillorConfigSchema.safeParse(raw);
       if (!parsed.success) {
         ctx.addIssue({
@@ -95,11 +115,23 @@ export const CouncilPresetSchema = z
         });
         return z.NEVER;
       }
-      councillors[key] = parsed.data;
+      councillors.push([key, parsed.data]);
     }
 
-    return councillors;
+    // fromEntries creates own properties even for `__proto__`, where
+    // index assignment would set the prototype and drop the councillor.
+    return Object.fromEntries(councillors) as Record<string, CouncillorConfig>;
   });
+
+export const CouncilPresetSchema = z.preprocess((raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, config]) => [
+      encodeCouncillorName(name),
+      config,
+    ]),
+  );
+}, CouncilPresetRecordSchema);
 
 /** Declared council keys; anything else is reported and dropped. */
 export const COUNCIL_CONFIG_KEYS: readonly string[] = [

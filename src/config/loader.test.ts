@@ -1403,6 +1403,52 @@ describe('onWarning callback', () => {
     expect(config.agents?.oracle?.model).toBe('root');
   });
 
+  test('keeps a councillor named __proto__ from a JSONC config file', () => {
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    // Written as raw JSONC text (not JSON.stringify of an object literal,
+    // which cannot carry an own __proto__ key) so the file goes through
+    // the real parseJsonConfigText loader path.
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.jsonc'),
+      [
+        '{',
+        '  // council seats',
+        '  "council": {',
+        '    "presets": {',
+        '      "default": {',
+        '        "__proto__": { "model": "openai/gpt-x" },',
+        '        "alpha": { "model": "openai/gpt-y" },',
+        '      },',
+        '    },',
+        '  },',
+        '}',
+      ].join('\n'),
+    );
+
+    const warnings: ConfigLoadWarning[] = [];
+    const config = loadPluginConfig(projectDir, {
+      silent: true,
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+    expect(warnings).toEqual([]);
+    const preset = config.council?.presets.default;
+    expect(preset).toBeDefined();
+    expect(Object.keys(preset ?? {})).toEqual(['__proto__', 'alpha']);
+    expect(Object.hasOwn(preset ?? {}, '__proto__')).toBe(true);
+    expect(
+      Object.getOwnPropertyDescriptor(preset ?? {}, '__proto__')?.value?.model,
+    ).toBe('openai/gpt-x');
+    expect(preset?.alpha?.model).toBe('openai/gpt-y');
+    // The seat is an own property, not a prototype mutation: neither the
+    // preset object nor Object.prototype gained the councillor's fields.
+    expect(Object.getPrototypeOf(preset)).toBe(Object.prototype);
+    expect((Object.prototype as Record<string, unknown>).model).toBeUndefined();
+    expect(({} as Record<string, unknown>).model).toBeUndefined();
+  });
+
   test('silent: true on missing preset still calls onWarning but not console.warn', () => {
     const projectDir = path.join(tempDir, 'project');
     const projectConfigDir = path.join(projectDir, '.opencode');
