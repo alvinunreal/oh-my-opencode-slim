@@ -927,3 +927,54 @@ describe('assertion: agent_invocations_count', () => {
     expect(result.passed).toBe(true);
   });
 });
+
+describe('assertion: count spec validation', () => {
+  const transcript = {
+    messages: [],
+    agentInvocations: [{ agent: 'fixer' }, { agent: 'explorer' }],
+  };
+  // A spec that is valid JSON but not a count spec used to fall through
+  // to min=0/max=Infinity and pass for any transcript.
+  const malformed = [
+    '"two"',
+    'true',
+    '[]',
+    '{}',
+    '{"max": null}',
+    '{"min": "1"}',
+    '{"minimum": 1}',
+    '{"min": 0, "maximum": 1}',
+    '{"max": 2, "minimum": 3}',
+    '{"min": 3, "max": 1}',
+    '-1',
+  ];
+
+  for (const type of ['subagent_count', 'agent_invocations_count'] as const) {
+    test(`${type} fails on malformed specs instead of passing`, async () => {
+      for (const value of malformed) {
+        const result = await checkAssertion(
+          { type, value, description: 'test' },
+          '',
+          transcript,
+        );
+        expect(result.passed).toBe(false);
+        expect(result.evidence).toContain('invalid value format');
+      }
+    });
+
+    test(`${type} still honors a valid range spec`, async () => {
+      const within = await checkAssertion(
+        { type, value: '{"min": 1, "max": 2}', description: 'test' },
+        '',
+        transcript,
+      );
+      expect(within.passed).toBe(true);
+      const above = await checkAssertion(
+        { type, value: '{"max": 1}', description: 'test' },
+        '',
+        transcript,
+      );
+      expect(above.passed).toBe(false);
+    });
+  }
+});

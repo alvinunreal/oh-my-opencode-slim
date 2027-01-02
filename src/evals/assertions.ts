@@ -15,6 +15,69 @@ function agentNameMatcher(value: string): (name: string) => boolean {
     : (name) => name.toLowerCase() === value.toLowerCase();
 }
 
+/**
+ * Count-spec parser shared by `subagent_count` /
+ * `agent_invocations_count`: a bare number is an exact count, an object
+ * needs at least one numeric `min`/`max` bound. Anything else (valid
+ * JSON that is not a spec, e.g. `"two"`, `[]`, `{}`, `{"max": null}`)
+ * is invalid — it used to fall through to min=0/max=Infinity and pass
+ * for any transcript.
+ */
+function parseCountSpec(
+  value: string,
+): { exact: number } | { min: number; max: number } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  const isCount = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (isCount(parsed)) return { exact: parsed };
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  if (Object.keys(parsed).some((key) => key !== 'min' && key !== 'max')) {
+    return null;
+  }
+  const { min, max } = parsed as { min?: unknown; max?: unknown };
+  if (min === undefined && max === undefined) return null;
+  if (min !== undefined && !isCount(min)) return null;
+  if (max !== undefined && !isCount(max)) return null;
+  const lo = min ?? 0;
+  const hi = max ?? Infinity;
+  return lo <= hi ? { min: lo, max: hi } : null;
+}
+
+function checkCount(
+  type: 'subagent_count' | 'agent_invocations_count',
+  value: string,
+  count: number,
+  noun: string,
+): { passed: boolean; evidence?: string } {
+  const spec = parseCountSpec(value);
+  if (!spec) {
+    return { passed: false, evidence: `${type}: invalid value format` };
+  }
+  if ('exact' in spec) {
+    return {
+      passed: count === spec.exact,
+      evidence:
+        count === spec.exact
+          ? undefined
+          : `expected ${spec.exact}${noun}, got ${count}`,
+    };
+  }
+  const passed = count >= spec.min && count <= spec.max;
+  return {
+    passed,
+    evidence: passed
+      ? undefined
+      : `expected ${spec.min}-${spec.max}${noun}, got ${count}`,
+  };
+}
+
 export async function checkAssertion(
   assertion: Assertion,
   output: string,
@@ -210,36 +273,13 @@ export async function checkAssertion(
 
     case 'subagent_count': {
       const invocations = transcript?.agentInvocations ?? [];
-      const uniqueAgents = new Set(invocations.map((i) => i.agent));
-      const count = uniqueAgents.size;
-      try {
-        const expected = JSON.parse(assertion.value) as
-          | { min?: number; max?: number }
-          | number;
-        if (typeof expected === 'number') {
-          return {
-            passed: count === expected,
-            evidence:
-              count === expected
-                ? undefined
-                : `expected ${expected} unique agents, got ${count}`,
-          };
-        }
-        const min = expected.min ?? 0;
-        const max = expected.max ?? Infinity;
-        const passed = count >= min && count <= max;
-        return {
-          passed,
-          evidence: passed
-            ? undefined
-            : `expected ${min}-${max} unique agents, got ${count}`,
-        };
-      } catch {
-        return {
-          passed: false,
-          evidence: 'subagent_count: invalid value format',
-        };
-      }
+      const count = new Set(invocations.map((i) => i.agent)).size;
+      return checkCount(
+        'subagent_count',
+        assertion.value,
+        count,
+        ' unique agents',
+      );
     }
 
     case 'background_task_completed': {
@@ -322,34 +362,7 @@ export async function checkAssertion(
 
     case 'agent_invocations_count': {
       const count = transcript?.agentInvocations?.length ?? 0;
-      try {
-        const expected = JSON.parse(assertion.value) as
-          | { min?: number; max?: number }
-          | number;
-        if (typeof expected === 'number') {
-          return {
-            passed: count === expected,
-            evidence:
-              count === expected
-                ? undefined
-                : `agent_invocations_count: expected ${expected}, got ${count}`,
-          };
-        }
-        const min = expected.min ?? 0;
-        const max = expected.max ?? Infinity;
-        const passed = count >= min && count <= max;
-        return {
-          passed,
-          evidence: passed
-            ? undefined
-            : `agent_invocations_count: expected ${assertion.value}, got ${count}`,
-        };
-      } catch {
-        return {
-          passed: false,
-          evidence: 'agent_invocations_count: invalid value format',
-        };
-      }
+      return checkCount('agent_invocations_count', assertion.value, count, '');
     }
 
     default:
