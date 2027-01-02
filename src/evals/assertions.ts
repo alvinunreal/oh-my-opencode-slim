@@ -38,6 +38,9 @@ function parseCountSpec(
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return null;
   }
+  if (Object.keys(parsed).some((key) => key !== 'min' && key !== 'max')) {
+    return null;
+  }
   const { min, max } = parsed as { min?: unknown; max?: unknown };
   if (min === undefined && max === undefined) return null;
   if (min !== undefined && !isCount(min)) return null;

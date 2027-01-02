@@ -943,6 +943,8 @@ describe('assertion: count spec validation', () => {
     '{"max": null}',
     '{"min": "1"}',
     '{"minimum": 1}',
+    '{"min": 0, "maximum": 1}',
+    '{"max": 2, "minimum": 3}',
     '{"min": 3, "max": 1}',
     '-1',
   ];
