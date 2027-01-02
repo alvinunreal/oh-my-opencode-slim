@@ -6,7 +6,9 @@ export function formatSearchResult(result: SgResult): string {
   }
 
   if (result.matches.length === 0) {
-    return 'No matches found.';
+    return result.truncated
+      ? `Report truncated (${result.truncatedReason}); no complete match fits in it.`
+      : 'No matches found.';
   }
 
   const lines: string[] = [];
@@ -32,7 +34,10 @@ export function formatSearchResult(result: SgResult): string {
   }
 
   const fileCount = byFile.size;
-  const summary = `Found ${result.totalMatches} matches in ${fileCount} files`;
+  const summary =
+    result.truncatedReason === 'max_output_bytes'
+      ? `Showing ${result.matches.length} ${result.matches.length === 1 ? 'match' : 'matches'} in ${fileCount} ${fileCount === 1 ? 'file' : 'files'}. Totals unavailable.`
+      : `Found ${result.totalMatches} matches in ${fileCount} files`;
   if (result.truncated) {
     lines.push(`\n${summary} (output truncated: ${result.truncatedReason})`);
   } else {

@@ -137,6 +137,65 @@ function validatePaths(cwd: string, paths: string[]): string | undefined {
     : undefined;
 }
 
+function recoverTruncatedMatchArray(raw: string): CliMatch[] | null {
+  const start = raw.search(/\S/);
+  if (start === -1 || raw[start] !== '[') return null;
+
+  // An empty report is far below the byte limit, so a cut array has a match.
+  const firstElementOffset = raw.slice(start + 1).search(/\S/);
+  if (
+    firstElementOffset === -1 ||
+    raw[start + 1 + firstElementOffset] !== '{'
+  ) {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let lastElementEnd = -1;
+
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      depth += 1;
+    } else if (ch === '}' || ch === ']') {
+      depth -= 1;
+      if (depth === 1 && ch === '}') {
+        lastElementEnd = i;
+      } else if (depth <= 0) {
+        break;
+      }
+    }
+  }
+
+  if (lastElementEnd === -1) {
+    return [];
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(
+      `${raw.slice(start, lastElementEnd + 1)}]`,
+    );
+    return Array.isArray(parsed) ? (parsed as CliMatch[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function runSg(
   options: RunOptions,
   dependencies: RunDependencies = {},
@@ -319,19 +378,8 @@ export async function runSg(
     matches = JSON.parse(outputToProcess) as CliMatch[];
   } catch {
     if (outputTruncated) {
-      try {
-        const lastValidIndex = outputToProcess.lastIndexOf('}');
-        if (lastValidIndex > 0) {
-          const bracketIndex = outputToProcess.lastIndexOf(
-            '},',
-            lastValidIndex,
-          );
-          if (bracketIndex > 0) {
-            const truncatedJson = `${outputToProcess.substring(0, bracketIndex + 1)}]`;
-            matches = JSON.parse(truncatedJson) as CliMatch[];
-          }
-        }
-      } catch {
+      const recovered = recoverTruncatedMatchArray(outputToProcess);
+      if (recovered === null) {
         return {
           matches: [],
           totalMatches: 0,
@@ -341,6 +389,7 @@ export async function runSg(
           rewritesApplied,
         };
       }
+      matches = recovered;
     } else {
       return { matches: [], totalMatches: 0, truncated: false };
     }

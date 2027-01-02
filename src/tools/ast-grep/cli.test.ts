@@ -12,8 +12,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { RunOptions } from './cli';
+import { DEFAULT_MAX_MATCHES } from './constants';
 import type { SgResult } from './types';
-import { formatReplaceResult } from './utils';
+import { formatReplaceResult, formatSearchResult } from './utils';
 
 const SOURCE = 'function add(a, b) {\n  console.log("add", a, b);\n}\n';
 
@@ -167,6 +168,43 @@ describe('runSg rewrite', () => {
       if (!updateAll) expect(output).toContain('dryRun=false');
     },
   );
+
+  test('recovers complete matches when JSON output exceeds the report limit', async () => {
+    const line = `console.log({ a: 1, b: 2, pad: "${'x'.repeat(200)}" });\n`;
+    writeFileSync(file, line.repeat(2000));
+
+    const result = await runSgInChild({
+      pattern: 'console.log($$$ARGS)',
+      lang: 'javascript',
+      paths: [file],
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('max_output_bytes');
+    expect(result.matches.length).toBe(DEFAULT_MAX_MATCHES);
+    expect(result.totalMatches).toBeGreaterThan(DEFAULT_MAX_MATCHES);
+    expect(result.matches[0].text).toContain('console.log({ a: 1, b: 2');
+  });
+
+  test('handles a single oversized match whose source text contains "},"', async () => {
+    const big = `console.log({ a: 1 }, "${'x'.repeat(1024 * 1024 + 1)}");\n`;
+    writeFileSync(file, big);
+
+    const result = await runSgInChild({
+      pattern: 'console.log($$$ARGS)',
+      lang: 'javascript',
+      paths: [file],
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.matches).toEqual([]);
+    expect(result.truncated).toBe(true);
+    expect(result.truncatedReason).toBe('max_output_bytes');
+    expect(formatSearchResult(result)).toBe(
+      'Report truncated (max_output_bytes); no complete match fits in it.',
+    );
+  });
 
   test('leaves the file alone without updateAll', async () => {
     const result = await runSgInChild({

@@ -1,6 +1,30 @@
 import { expect, test } from 'bun:test';
 import type { SgResult } from './types';
-import { formatReplaceResult } from './utils';
+import { formatReplaceResult, formatSearchResult } from './utils';
+
+test('byte-truncated searches count only the displayed matches and files', () => {
+  const match = {
+    file: 'a.js',
+    range: {
+      byteOffset: { start: 0, end: 5 },
+      start: { line: 0, column: 0 },
+      end: { line: 0, column: 5 },
+    },
+    lines: 'foo()',
+    text: 'foo()',
+    language: 'javascript',
+  };
+  const output = formatSearchResult({
+    matches: Array(500).fill(match),
+    totalMatches: 501,
+    truncated: true,
+    truncatedReason: 'max_output_bytes',
+  });
+
+  expect(output.split('\n').at(-1)).toContain(
+    'Showing 500 matches in 1 file. Totals unavailable.',
+  );
+});
 
 test('a truncated parse error does not erase successful writes', () => {
   const result: SgResult = {
