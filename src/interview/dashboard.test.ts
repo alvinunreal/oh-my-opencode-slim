@@ -507,6 +507,49 @@ describe('dashboard server', () => {
         cleanup();
       }
     });
+
+    test('GET /api/sessions rejects a malformed days window', async () => {
+      const { baseUrl, authToken, cleanup } = await startDashboard();
+      try {
+        const registered = await fetch(
+          `${baseUrl}/api/register?token=${authToken}`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              sessionID: 'session-days-window',
+              directory: '/test/directory',
+              pid: 12345,
+            }),
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+        expect(registered.status).toBe(200);
+
+        // A malformed window must not silently read as "no sessions":
+        // NaN, non-positive, and partially numeric values are rejected.
+        for (const days of ['abc', '3abc', '0', '-1', 'Infinity', '']) {
+          const response = await fetch(
+            `${baseUrl}/api/sessions?token=${authToken}&days=${days}`,
+          );
+          expect(response.status).toBe(400);
+        }
+
+        for (const suffix of ['', '&days=3', '&days=1.5']) {
+          const response = await fetch(
+            `${baseUrl}/api/sessions?token=${authToken}${suffix}`,
+          );
+          expect(response.status).toBe(200);
+          const data = (await response.json()) as {
+            sessions: Array<{ sessionID: string }>;
+          };
+          expect(data.sessions.map((s) => s.sessionID)).toContain(
+            'session-days-window',
+          );
+        }
+      } finally {
+        cleanup();
+      }
+    });
   });
 
   describe('auth methods', () => {

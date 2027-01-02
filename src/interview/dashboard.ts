@@ -805,7 +805,14 @@ export function createDashboardServer(config: DashboardConfig): {
         return;
       }
       const daysParam = url.searchParams.get('days');
-      const days = daysParam ? Number.parseInt(daysParam, 10) : 3;
+      // A present-but-malformed window (NaN, non-positive, or partially
+      // numeric like "3abc") must fail loudly: parseInt turned it into a
+      // NaN/future cutoff that silently filtered out every session.
+      const days = daysParam === null ? 3 : Number(daysParam);
+      if (!Number.isFinite(days) || days <= 0) {
+        sendJson(response, 400, { error: 'Invalid days' });
+        return;
+      }
       const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
       const result = [...sessions.values()]
         .filter((s) => s.registeredAt > cutoff)
