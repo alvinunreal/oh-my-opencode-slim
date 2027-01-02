@@ -84,7 +84,18 @@ export async function checkAssertion(
     case 'files_modified': {
       const toolCalls =
         transcript?.messages?.flatMap((m) => m.toolCalls ?? []) ?? [];
-      const target = assertion.value.toLowerCase();
+      // Trim before matching: an empty target is a substring of every
+      // serialized args blob (and a lone space matches JSON formatting),
+      // so an unset value would pass on any write to any file — the same
+      // false pass references_read already guards against. Trimming also
+      // lets a padded config value match the path it names.
+      const target = assertion.value.trim().toLowerCase();
+      if (!target) {
+        return {
+          passed: false,
+          evidence: 'files_modified requires value (file path) to be set',
+        };
+      }
       const WRITE_TOOLS = new Set([
         'write',
         'edit',
