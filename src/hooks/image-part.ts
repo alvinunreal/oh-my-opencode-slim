@@ -77,13 +77,24 @@ function hasImageFileExtension(filename: string | undefined): boolean {
   return Boolean(filename && IMAGE_FILE_EXTENSION_RE.test(filename));
 }
 
+/**
+ * Mime essence for identity checks: type/subtype only, lowercased.
+ * Mime types are case-insensitive and may carry parameters
+ * (`Image/PNG; charset=binary`), neither of which changes identity.
+ */
+function normalizeMime(mime: string | undefined): string | undefined {
+  const essence = mime?.split(';')[0]?.trim().toLowerCase();
+  return essence ? essence : undefined;
+}
+
 function isImageMime(mime: string | undefined): boolean {
-  return Boolean(mime?.startsWith('image/'));
+  return Boolean(normalizeMime(mime)?.startsWith('image/'));
 }
 
 /** Mime values that mean "the host could not classify this payload". */
 function isUnclassifiedMime(mime: string | undefined): boolean {
-  return mime === undefined || mime === 'application/octet-stream';
+  const normalized = normalizeMime(mime);
+  return normalized === undefined || normalized === 'application/octet-stream';
 }
 
 /** Base64 string or raw Uint8Array payload (flat dev shape) to bytes. */
@@ -99,9 +110,11 @@ function decodePayload(data: unknown): Buffer | null {
 }
 
 function parseDataUrl(url: string): { mime: string; data: string } | null {
-  const match = url.match(/^data:([^;]+);base64,(.+)$/);
+  // Scheme, mime, and the base64 marker are case-insensitive, and
+  // parameters may precede `;base64` (`data:image/png;charset=utf-8;base64,…`).
+  const match = url.match(/^data:([^;,]+)(?:;[^;,]*)*;base64,([\s\S]+)$/i);
   if (!match) return null;
-  return { mime: match[1], data: match[2] };
+  return { mime: match[1].trim().toLowerCase(), data: match[2] };
 }
 
 function imagePayload(part: Record<string, unknown>): {
