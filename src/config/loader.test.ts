@@ -2515,6 +2515,113 @@ describe('deepMerge behavior', () => {
     });
   });
 
+  test('a model-only council override keeps inherited prompt and variant', () => {
+    const userOpencodeDir = path.join(userConfigDir, 'opencode');
+    fs.mkdirSync(userOpencodeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(userOpencodeDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        council: {
+          presets: {
+            review: {
+              alpha: {
+                model: 'openai/gpt-6',
+                variant: 'high',
+                prompt: 'Be terse.',
+              },
+            },
+          },
+        },
+      }),
+    );
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        council: {
+          presets: {
+            review: { alpha: { model: 'google/gemini-3-pro' } },
+          },
+        },
+      }),
+    );
+
+    const config = loadPluginConfig(projectDir);
+    expect(config.council?.presets.review.alpha).toMatchObject({
+      model: 'google/gemini-3-pro',
+      variant: 'high',
+      prompt: 'Be terse.',
+    });
+  });
+
+  test('a model-array council override inherits the shared variant per entry', () => {
+    const userOpencodeDir = path.join(userConfigDir, 'opencode');
+    fs.mkdirSync(userOpencodeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(userOpencodeDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        council: {
+          default_preset: 'review',
+          presets: {
+            review: {
+              alpha: {
+                model: 'openai/gpt-6',
+                variant: 'high',
+                prompt: 'Be terse.',
+              },
+            },
+          },
+        },
+      }),
+    );
+    const projectDir = path.join(tempDir, 'project');
+    const projectConfigDir = path.join(projectDir, '.opencode');
+    fs.mkdirSync(projectConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectConfigDir, 'oh-my-opencode-slim.json'),
+      JSON.stringify({
+        council: {
+          presets: {
+            review: {
+              alpha: {
+                model: [
+                  { id: 'google/gemini-3-pro', variant: 'low' },
+                  'anthropic/claude-opus',
+                ],
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const config = loadPluginConfig(projectDir);
+    const expectedChain = [
+      { id: 'google/gemini-3-pro', variant: 'low' },
+      { id: 'anthropic/claude-opus', variant: 'high' },
+    ];
+    expect(config.council?.presets.review.alpha).toMatchObject({
+      variant: 'high',
+      prompt: 'Be terse.',
+    });
+    expect(config.council?.presets.review.alpha.models).toEqual(expectedChain);
+
+    // The runtime fallback chain consumes the merged entries directly, so
+    // the inherited variant must already be baked into them.
+    const runtimeDir = 'loader-test-council-array-variant';
+    RuntimeConfig.reset(runtimeDir);
+    try {
+      RuntimeConfig.init(runtimeDir, config);
+      expect(
+        RuntimeConfig.get(runtimeDir).modelArrays['councillor-alpha'],
+      ).toEqual(expectedChain);
+    } finally {
+      RuntimeConfig.reset(runtimeDir);
+    }
+  });
+
   test('an ACP orchestratorPrompt false survives merging and sanitization', () => {
     const userOpencodeDir = path.join(userConfigDir, 'opencode');
     fs.mkdirSync(userOpencodeDir, { recursive: true });

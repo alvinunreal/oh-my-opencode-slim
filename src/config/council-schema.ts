@@ -50,10 +50,14 @@ export const CouncillorConfigSchema = z
   })
   .transform((c) => {
     const models = normalizeCouncillorModels(c.model, c.variant);
+    // Omit absent fields instead of emitting explicit `undefined` keys:
+    // layered config merging (deepMerge) would otherwise read them as
+    // clearing overrides and drop a lower layer's prompt/variant when a
+    // higher layer changes only the model.
     return {
       model: models[0].id,
-      variant: c.variant,
-      prompt: c.prompt,
+      ...(c.variant !== undefined ? { variant: c.variant } : {}),
+      ...(c.prompt !== undefined ? { prompt: c.prompt } : {}),
       models,
     };
   });
@@ -148,3 +152,32 @@ export const CouncilConfigSchema = z
   }));
 
 export type CouncilConfig = z.infer<typeof CouncilConfigSchema>;
+
+/**
+ * Re-normalize every councillor's model chain after layered merging.
+ *
+ * Each layer is schema-parsed before merging, so a higher layer's model
+ * array is normalized without the shared `variant` it inherits from a
+ * lower layer. The runtime fallback chain consumes `models` entries
+ * directly, so bake the merged shared variant into entries that carry
+ * no explicit per-model variant of their own.
+ */
+export function normalizeMergedCouncil(
+  council: CouncilConfig | undefined,
+): CouncilConfig | undefined {
+  if (!council?.presets) return council;
+  // fromEntries keeps user-controlled names (even "__proto__") as own
+  // properties, matching deepMerge's defineOwn discipline.
+  const presets = Object.fromEntries(
+    Object.entries(council.presets).map(([presetName, preset]) => [
+      presetName,
+      Object.fromEntries(
+        Object.entries(preset).map(([seatName, cfg]) => {
+          const models = normalizeCouncillorModels(cfg.models, cfg.variant);
+          return [seatName, { ...cfg, model: models[0].id, models }];
+        }),
+      ),
+    ]),
+  ) as CouncilConfig['presets'];
+  return { ...council, presets };
+}
